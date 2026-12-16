@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"tsunagu/backend/internal/backup"
+	"tsunagu/backend/internal/backup/mihonpb"
 	tdb "tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/titles"
@@ -277,4 +278,70 @@ func mustList(t *testing.T, q *sqlcgen.Queries, mediaID int64) []sqlcgen.Chapter
 		t.Fatal(err)
 	}
 	return chapters
+}
+
+
+// An unresolved source must remain a remote source across export and re-import.
+// Mihon source ID zero is reserved for local-library entries.
+func TestUnavailableSourceExportImportRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	sourceQ := openTestDB(t)
+	input := &mihonpb.Backup{
+		Sources: []*mihonpb.BackupSource{{Name: "Legacy Source", SourceId: 999}},
+		Manga: []*mihonpb.BackupManga{{
+			Source: 999,
+			Url:    "/legacy/title",
+			Title:  "Unavailable Source Title",
+			Chapters: []*mihonpb.BackupChapter{{
+				Url: "/legacy/title/1", Name: "Chapter 1", ChapterNumber: 1,
+				Read: true, Bookmark: true,
+			}},
+		}},
+	}
+	firstImport, err := backup.Import(ctx, sourceQ, input)
+	if err != nil {
+		t.Fatalf("import unavailable source: %v", err)
+	}
+	if firstImport.MangaImported != 1 || firstImport.MangaSkipped != 0 {
+		t.Fatalf("first import result = %+v", firstImport)
+	}
+
+	exported, err := backup.Export(ctx, sourceQ)
+	if err != nil {
+		t.Fatalf("export unavailable source: %v", err)
+	}
+	if len(exported.Manga) != 1 || exported.Manga[0].Source != 999 {
+		t.Fatalf("exported manga/source = %+v; want one entry with source 999", exported.Manga)
+	}
+	if len(exported.Sources) != 1 || exported.Sources[0].SourceId != 999 ||
+		exported.Sources[0].Name != "Legacy Source" {
+		t.Fatalf("exported source metadata = %+v; want source 999 named Legacy Source", exported.Sources)
+	}
+
+	destinationQ := openTestDB(t)
+	secondImport, err := backup.Import(ctx, destinationQ, exported)
+	if err != nil {
+		t.Fatalf("re-import exported unavailable source: %v", err)
+	}
+	if secondImport.MangaImported != 1 || secondImport.MangaSkipped != 0 {
+		t.Fatalf("second import result = %+v; unresolved remote entry was not preserved", secondImport)
+	}
+
+	sourceID, mediaID, err := destinationQ.GetImportedUnavailableSource(ctx,
+		sqlcgen.GetImportedUnavailableSourceParams{LegacySourceID: 999, ExternalID: "/legacy/title"})
+	if err != nil {
+		t.Fatalf("find re-imported unavailable source: %v", err)
+	}
+	media, err := destinationQ.GetMedia(ctx, mediaID)
+	if err != nil || media.Title != "Unavailable Source Title" || !media.AddedAt.Valid {
+		t.Fatalf("re-imported media = %+v, err=%v", media, err)
+	}
+	chapters, err := destinationQ.ListChaptersBySource(ctx, sourceID)
+	if err != nil || len(chapters) != 1 || !chapters[0].Bookmarked {
+		t.Fatalf("re-imported source chapters = %+v, err=%v", chapters, err)
+	}
+	progress, err := destinationQ.ListReadingProgressByMedia(ctx, mediaID)
+	if err != nil || len(progress) != 1 || !progress[0].Completed {
+		t.Fatalf("re-imported reading progress = %+v, err=%v", progress, err)
+	}
 }

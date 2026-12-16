@@ -157,3 +157,49 @@ func (q *Queries) GetImportedUnavailableSource(ctx context.Context, arg GetImpor
 	err = q.db.QueryRowContext(ctx, getImportedUnavailableSource, arg.LegacySourceID, arg.ExternalID).Scan(&sourceID, &mediaID)
 	return sourceID, mediaID, err
 }
+
+
+const listUnavailableSourcesForBackup = `
+SELECT s.media_id, s.legacy_source_id, s.extension_name
+FROM media_sources s
+JOIN media m ON m.id = s.media_id
+WHERE s.kind = 'extension'
+  AND s.priority = 0
+  AND s.legacy_source_id IS NOT NULL
+  AND m.added_at IS NOT NULL
+  AND m.content_type != 'anime'
+ORDER BY s.media_id
+`
+
+type UnavailableSourceForBackup struct {
+	MediaID        int64
+	LegacySourceID int64
+	ExtensionName string
+}
+
+// ListUnavailableSourcesForBackup returns the active, unresolved Mihon sources
+// that must keep their original source IDs when the library is exported.
+func (q *Queries) ListUnavailableSourcesForBackup(ctx context.Context) ([]UnavailableSourceForBackup, error) {
+	rows, err := q.db.QueryContext(ctx, listUnavailableSourcesForBackup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []UnavailableSourceForBackup{}
+	for rows.Next() {
+		var item UnavailableSourceForBackup
+		if err := rows.Scan(&item.MediaID, &item.LegacySourceID, &item.ExtensionName); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
