@@ -177,6 +177,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 		}
 		media = m
 	} else {
+		var err error
 		ext, ok := extBySourceID[bm.Source]
 		if ok {
 			// An entry that is already a source of a title (even a fallback one) lands on that title.
