@@ -34,6 +34,11 @@ func ReadMihonFile(path string) (*mihonpb.Backup, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ReadMihonBytes(raw)
+}
+
+// ReadMihonBytes decodes the gzip-compressed protobuf used by .tachibk files.
+func ReadMihonBytes(raw []byte) (*mihonpb.Backup, error) {
 	data := raw
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		gr, err := gzip.NewReader(bytes.NewReader(raw))
