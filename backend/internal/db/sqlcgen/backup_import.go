@@ -134,7 +134,14 @@ UPDATE media SET added_at = ? WHERE id = ?`
 // UpdateImportedMediaDateAdded restores the library date after AddMediaToLibrary
 // has recorded the addition for Moku Sync.
 func (q *Queries) UpdateImportedMediaDateAdded(ctx context.Context, dateAdded sql.NullTime, mediaID int64) error {
-	_, err := q.db.ExecContext(ctx, updateImportedMediaDateAdded, dateAdded, mediaID)
+	// Keep imported dates in SQLite's canonical timestamp format. Passing a
+	// time.Time directly makes modernc store Go's String() representation,
+	// which SQLite date functions cannot parse reliably.
+	var value any
+	if dateAdded.Valid {
+		value = dateAdded.Time.UTC().Format("2006-01-02 15:04:05.000")
+	}
+	_, err := q.db.ExecContext(ctx, updateImportedMediaDateAdded, value, mediaID)
 	return err
 }
 
