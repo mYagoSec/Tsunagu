@@ -77,12 +77,25 @@ func TestImportDBInBatches(t *testing.T) {
 			{Url: "/legacy/one/1", Name: "Preserved Chapter", ChapterNumber: 1, Read: true, Bookmark: true},
 		},
 	})
+	localAuthor := "Local Author"
+	localDescription := "Local backup description"
+	localCover := "https://local.example/cover.jpg"
+	b.Manga = append(b.Manga, &mihonpb.BackupManga{
+		Source:       0,
+		Url:          "local:manga/local-title",
+		Title:        "Local Imported Title",
+		Author:       &localAuthor,
+		Description:  &localDescription,
+		ThumbnailUrl: &localCover,
+		DateAdded:    1710000000000,
+		Categories:   []int64{2},
+	})
 
 	res, err := backup.ImportDB(ctx, conn, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.MangaImported != titles+2 || res.MangaSkipped != 0 || res.CategoriesImported != 2 || len(res.Warnings) != 1 {
+	if res.MangaImported != titles+3 || res.MangaSkipped != 0 || res.CategoriesImported != 2 || len(res.Warnings) != 1 {
 		t.Fatalf("result = %+v", res)
 	}
 
@@ -177,10 +190,26 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("uninstalled source = %q, installed=%v", disabledPackage, disabledInstalled)
 	}
 
+	// Local-source entries keep the same metadata and original library date.
+	var localTitle string
+	var localCoverValue, localDescriptionValue, localAuthorValue sql.NullString
+	var localDate int
+	if err := conn.QueryRow(`SELECT title, cover_path, description, author,
+		CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE external_id = 'local:manga/local-title'`).
+		Scan(&localTitle, &localCoverValue, &localDescriptionValue, &localAuthorValue, &localDate); err != nil {
+		t.Fatal(err)
+	}
+	if localTitle != "Local Imported Title" || localCoverValue.String != localCover ||
+		localDescriptionValue.String != localDescription || localAuthorValue.String != localAuthor ||
+		localDate != 1710000000 {
+		t.Fatalf("local title metadata/date = %q, %+v, %+v, %+v, %d",
+			localTitle, localCoverValue, localDescriptionValue, localAuthorValue, localDate)
+	}
+
 	// Re-importing while the source is still absent must update neither the
 	// media count nor create a second orphan row.
 	againUnavailable, err := backup.ImportDB(ctx, conn, b)
-	if err != nil || againUnavailable.MangaImported != titles+2 ||
+	if err != nil || againUnavailable.MangaImported != titles+3 ||
 		againUnavailable.MangaSkipped != 0 || len(againUnavailable.Warnings) != 1 {
 		t.Fatalf("re-import without source = %+v, %v", againUnavailable, err)
 	}
@@ -220,7 +249,7 @@ func TestImportDBInBatches(t *testing.T) {
 	if err := conn.QueryRow(`SELECT COUNT(*) FROM media`).Scan(&mediaCount); err != nil {
 		t.Fatal(err)
 	}
-	if mediaCount != titles+2 {
+	if mediaCount != titles+3 {
 		t.Fatalf("media count after re-import = %d, want %d", mediaCount, titles+2)
 	}
 	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID); got != 1700086400 {
