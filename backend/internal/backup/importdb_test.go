@@ -191,12 +191,13 @@ func TestImportDBInBatches(t *testing.T) {
 	}
 
 	// Local-source entries keep the same metadata and original library date.
+	var localMediaID int64
 	var localTitle string
 	var localCoverValue, localDescriptionValue, localAuthorValue sql.NullString
 	var localDate int
-	if err := conn.QueryRow(`SELECT title, cover_path, description, author,
+	if err := conn.QueryRow(`SELECT id, title, cover_path, description, author,
 		CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE external_id = 'local:manga/local-title'`).
-		Scan(&localTitle, &localCoverValue, &localDescriptionValue, &localAuthorValue, &localDate); err != nil {
+		Scan(&localMediaID, &localTitle, &localCoverValue, &localDescriptionValue, &localAuthorValue, &localDate); err != nil {
 		t.Fatal(err)
 	}
 	if localTitle != "Local Imported Title" || localCoverValue.String != localCover ||
@@ -204,6 +205,10 @@ func TestImportDBInBatches(t *testing.T) {
 		localDate != 1710000000 {
 		t.Fatalf("local title metadata/date = %q, %+v, %+v, %+v, %d",
 			localTitle, localCoverValue, localDescriptionValue, localAuthorValue, localDate)
+	}
+	mustExecBackupImport(t, conn, `UPDATE media SET added_at = datetime(added_at, '+1 day') WHERE id = ?`, localMediaID)
+	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, localMediaID); got != 1710086400 {
+		t.Fatalf("local date fixture = %d, want 1710086400", got)
 	}
 
 	// Re-importing while the source is still absent must update neither the
@@ -254,6 +259,9 @@ func TestImportDBInBatches(t *testing.T) {
 	}
 	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID); got != 1700086400 {
 		t.Fatalf("re-import overwrote existing library date: %d", got)
+	}
+	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, localMediaID); got != 1710086400 {
+		t.Fatalf("re-import overwrote existing local library date: %d", got)
 	}
 }
 
