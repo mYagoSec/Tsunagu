@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"tsunagu/backend/internal/backup/mihonpb"
 	"tsunagu/backend/internal/chapternum"
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/localsource"
+	"tsunagu/backend/internal/titlematch"
 	"tsunagu/backend/internal/titles"
 )
 
@@ -77,19 +80,26 @@ func importWith(ctx context.Context, b *mihonpb.Backup, inTx func(func(*sqlcgen.
 	)
 	err := inTx(func(q *sqlcgen.Queries) error {
 		var err error
-		extBySourceID, accountByType, catFolderID, err = importSetup(ctx, q, b, &res)
+			extBySourceID, accountByType, catFolderID, err = importSetup(ctx, q, b, &res)
 		return err
 	})
 	if err != nil {
 		return res, err
 	}
+	sourceNameByID := make(map[int64]string, len(b.Sources))
+	for _, source := range b.Sources {
+		if source != nil && source.SourceId != 0 && source.Name != "" {
+			sourceNameByID[source.SourceId] = source.Name
+		}
+	}
+
 	for start := 0; start < len(b.Manga); start += importBatch {
 		end := min(start+importBatch, len(b.Manga))
 		batch := ImportResult{}
 		err := inTx(func(q *sqlcgen.Queries) error {
 			batch = ImportResult{}
 			for _, bm := range b.Manga[start:end] {
-				if err := importManga(ctx, q, bm, extBySourceID, accountByType, catFolderID, &batch); err != nil {
+				if err := importManga(ctx, q, bm, extBySourceID, accountByType, catFolderID, sourceNameByID, &batch); err != nil {
 					return err
 				}
 			}
@@ -108,7 +118,7 @@ func importWith(ctx context.Context, b *mihonpb.Backup, inTx func(func(*sqlcgen.
 
 func importSetup(ctx context.Context, q *sqlcgen.Queries, b *mihonpb.Backup, res *ImportResult) (map[int64]sqlcgen.Extension, map[string]sqlcgen.TrackerAccount, map[int64]int64, error) {
 
-	extensions, err := q.ListInstalledExtensionsWithSourceID(ctx)
+	extensions, err := q.ListExtensionsWithSourceIDForBackup(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -127,10 +137,10 @@ func importSetup(ctx context.Context, q *sqlcgen.Queries, b *mihonpb.Backup, res
 	}
 
 	catFolderID := make(map[int64]int64, len(b.Categories))
-	for i, c := range b.Categories {
+	for _, c := range b.Categories {
 		existing, err := q.GetCustomFolderByName(ctx, c.Name)
 		if err == nil {
-			catFolderID[int64(i)] = existing.ID
+			catFolderID[c.Order] = existing.ID
 			continue
 		}
 		if err != sql.ErrNoRows {
@@ -140,14 +150,14 @@ func importSetup(ctx context.Context, q *sqlcgen.Queries, b *mihonpb.Backup, res
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		catFolderID[int64(i)] = created.ID
+		catFolderID[c.Order] = created.ID
 		res.CategoriesImported++
 	}
 
 	return extBySourceID, accountByType, catFolderID, nil
 }
 
-func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupManga, extBySourceID map[int64]sqlcgen.Extension, accountByType map[string]sqlcgen.TrackerAccount, catFolderID map[int64]int64, res *ImportResult) error {
+func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupManga, extBySourceID map[int64]sqlcgen.Extension, accountByType map[string]sqlcgen.TrackerAccount, catFolderID map[int64]int64, sourceNameByID map[int64]string, res *ImportResult) error {
 	var media sqlcgen.Medium
 	var source sqlcgen.MediaSource
 
@@ -168,31 +178,128 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 		media = m
 	} else {
 		ext, ok := extBySourceID[bm.Source]
-		if !ok {
-			res.MangaSkipped++
-			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %q: matching source not installed", bm.Title))
-			return nil
-		}
+		if ok {
+			// An entry that is already a source of a title (even a fallback one) lands on that title.
+			m, src, err := titles.ForSource(ctx, q, titles.Listing{
+				Extension:   ext,
+				ExternalID:  bm.Url,
+				Title:       bm.Title,
+				CoverURL:    derefOr(bm.ThumbnailUrl, ""),
+				Description: derefOr(bm.Description, ""),
+				Status:      mangaStatusFromInt[bm.Status],
+				Author:      derefOr(bm.Author, ""),
+				Artist:      derefOr(bm.Artist, ""),
+				WithDetails: true,
+			})
+			if err != nil {
+				return err
+			}
+			media, source = m, src
+		} else {
+			// Keep the library entry even when the backup's extension is absent.
+			// Its legacy source ID can be linked to the extension if it is installed later.
+			sourceName := sourceNameByID[bm.Source]
+			if sourceName == "" {
+				sourceName = fmt.Sprintf("Unavailable source #%d", bm.Source)
+			}
 
-		// An entry that is already a source of a title (even a fallback one) lands on that title.
-		m, src, err := titles.ForSource(ctx, q, titles.Listing{
-			Extension:   ext,
-			ExternalID:  bm.Url,
-			Title:       bm.Title,
-			CoverURL:    derefOr(bm.ThumbnailUrl, ""),
-			Description: derefOr(bm.Description, ""),
-			Status:      mangaStatusFromInt[bm.Status],
-			Author:      derefOr(bm.Author, ""),
-			Artist:      derefOr(bm.Artist, ""),
-			WithDetails: true,
-		})
-		if err != nil {
-			return err
+			legacySourceID, existingMediaID, lookupErr := q.GetImportedUnavailableSource(ctx,
+				sqlcgen.GetImportedUnavailableSourceParams{LegacySourceID: bm.Source, ExternalID: bm.Url})
+			switch {
+			case lookupErr == nil:
+				media, err = q.GetMedia(ctx, existingMediaID)
+				if err != nil {
+					return err
+				}
+				source = sqlcgen.MediaSource{
+					ID: legacySourceID, MediaID: existingMediaID, Kind: "extension",
+					ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
+				}
+			case lookupErr == sql.ErrNoRows:
+				syncKey := sql.NullString{}
+				if bm.Url != "" {
+					syncKey = nullString(fmt.Sprintf("mihon-source:%d\x1f%s", bm.Source, bm.Url))
+				}
+				media, err = q.CreateImportedUnavailableMedia(ctx, sqlcgen.CreateImportedUnavailableMediaParams{
+					ExtensionName: sourceName,
+					ExternalID:    bm.Url,
+					ContentType:   "manga",
+					Title:         bm.Title,
+					CoverPath:     nullString(derefOr(bm.ThumbnailUrl, "")),
+					Description:   nullString(derefOr(bm.Description, "")),
+					Status:        nullString(mangaStatusFromInt[bm.Status]),
+					Author:        nullString(derefOr(bm.Author, "")),
+					Artist:        nullString(derefOr(bm.Artist, "")),
+					SyncKey:       syncKey,
+				})
+				if err != nil {
+					return err
+				}
+				sourceID, err := q.CreateImportedUnavailableSource(ctx, sqlcgen.CreateImportedUnavailableSourceParams{
+					MediaID:        media.ID,
+					ExtensionName:  sourceName,
+					ExternalID:     bm.Url,
+					Title:          bm.Title,
+					CoverURL:       nullString(derefOr(bm.ThumbnailUrl, "")),
+					Description:    nullString(derefOr(bm.Description, "")),
+					Status:         nullString(mangaStatusFromInt[bm.Status]),
+					Author:         nullString(derefOr(bm.Author, "")),
+					Artist:         nullString(derefOr(bm.Artist, "")),
+					LegacySourceID: bm.Source,
+				})
+				if err != nil {
+					return err
+				}
+				source = sqlcgen.MediaSource{
+					ID: sourceID, MediaID: media.ID, Kind: "extension",
+					ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
+				}
+				normalized := titlematch.Normalize(bm.Title)
+				if normalized != "" {
+					if err := q.AddTitleName(ctx, sqlcgen.AddTitleNameParams{
+						MediaID: media.ID, Name: bm.Title, Normalized: normalized,
+						Origin: "source", SourceID: sql.NullInt64{Int64: sourceID, Valid: true},
+					}); err != nil {
+						return err
+					}
+				}
+			default:
+				return fmt.Errorf("look up preserved Mihon source %d/%s: %w", bm.Source, bm.Url, lookupErr)
+			}
+
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"preserved %q with unavailable source %q (legacy source ID %d); it can be relinked when that source returns",
+				bm.Title, sourceName, bm.Source,
+			))
 		}
-		media, source = m, src
 	}
 	if _, err := q.AddMediaToLibrary(ctx, media.ID); err != nil {
 		return err
+	}
+	if bm.DateAdded > 0 {
+		if err := q.UpdateImportedMediaDateAdded(ctx, sql.NullTime{
+			Time: time.UnixMilli(bm.DateAdded), Valid: true,
+		}, media.ID); err != nil {
+			return err
+		}
+	}
+	if len(bm.Genre) > 0 {
+		if err := q.ClearGenresForMedia(ctx, media.ID); err != nil {
+			return err
+		}
+		for _, rawGenre := range bm.Genre {
+			genreName := strings.TrimSpace(rawGenre)
+			if genreName == "" {
+				continue
+			}
+			genre, err := q.CreateGenre(ctx, genreName)
+			if err != nil {
+				return err
+			}
+			if err := q.AddGenreToMedia(ctx, sqlcgen.AddGenreToMediaParams{MediaID: media.ID, GenreID: genre.ID}); err != nil {
+				return err
+			}
+		}
 	}
 
 	for _, catIdx := range bm.Categories {
