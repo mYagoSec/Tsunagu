@@ -174,6 +174,18 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("uninstalled source = %q, installed=%v", disabledPackage, disabledInstalled)
 	}
 
+	// Re-importing while the source is still absent must update neither the
+	// media count nor create a second orphan row.
+	againUnavailable, err := backup.ImportDB(ctx, conn, b)
+	if err != nil || againUnavailable.MangaImported != titles+2 ||
+		againUnavailable.MangaSkipped != 0 || len(againUnavailable.Warnings) != 1 {
+		t.Fatalf("re-import without source = %+v, %v", againUnavailable, err)
+	}
+	if n := scalarCount(t, conn, `SELECT COUNT(*) FROM media WHERE sync_key = ?`,
+		"mihon-source:999\\x1f/legacy/one"); n != 1 {
+		t.Fatalf("re-import without source created %d orphan titles, want 1", n)
+	}
+
 	// When the extension later appears and reports its old Mihon source ID,
 	// the preserved record is relinked without losing its media or chapters.
 	returned := mustCreateExtension(t, q, "com.example.returned", 999)
