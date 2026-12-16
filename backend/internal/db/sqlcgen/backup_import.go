@@ -41,6 +41,10 @@ func (q *Queries) ListExtensionsWithSourceIDForBackup(ctx context.Context) ([]Ex
 		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 	return items, nil
