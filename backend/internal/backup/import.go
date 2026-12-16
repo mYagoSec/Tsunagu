@@ -80,7 +80,7 @@ func importWith(ctx context.Context, b *mihonpb.Backup, inTx func(func(*sqlcgen.
 	)
 	err := inTx(func(q *sqlcgen.Queries) error {
 		var err error
-			extBySourceID, accountByType, catFolderID, err = importSetup(ctx, q, b, &res)
+		extBySourceID, accountByType, catFolderID, err = importSetup(ctx, q, b, &res)
 		return err
 	})
 	if err != nil {
@@ -203,7 +203,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 				sourceName = fmt.Sprintf("Unavailable source #%d", bm.Source)
 			}
 
-			legacySourceID, existingMediaID, lookupErr := q.GetImportedUnavailableSource(ctx,
+			existingSourceID, existingMediaID, lookupErr := q.GetImportedUnavailableSource(ctx,
 				sqlcgen.GetImportedUnavailableSourceParams{LegacySourceID: bm.Source, ExternalID: bm.Url})
 			switch {
 			case lookupErr == nil:
@@ -212,7 +212,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 					return err
 				}
 				source = sqlcgen.MediaSource{
-					ID: legacySourceID, MediaID: existingMediaID, Kind: "extension",
+					ID: existingSourceID, MediaID: existingMediaID, Kind: "extension",
 					ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
 				}
 			case lookupErr == sql.ErrNoRows:
