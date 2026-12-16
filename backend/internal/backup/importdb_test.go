@@ -188,6 +188,12 @@ func TestImportDBInBatches(t *testing.T) {
 		"mihon-source:999\x1f/legacy/one"); n != 1 {
 		t.Fatalf("re-import without source created %d orphan titles, want 1", n)
 	}
+	// Re-importing must not reset a library date that changed after the first restore.
+	mustExec(t, conn, `UPDATE media SET added_at = datetime(added_at, '+1 day') WHERE id = ?`, mediaID)
+	updatedDate := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID)
+	if updatedDate != 1700086400 {
+		t.Fatalf("test fixture updated date = %d, want 1700086400", updatedDate)
+	}
 
 	// When the extension later appears and reports its old Mihon source ID,
 	// the preserved record is relinked without losing its media or chapters.
@@ -216,6 +222,9 @@ func TestImportDBInBatches(t *testing.T) {
 	}
 	if mediaCount != titles+2 {
 		t.Fatalf("media count after re-import = %d, want %d", mediaCount, titles+2)
+	}
+	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID); got != 1700086400 {
+		t.Fatalf("re-import overwrote existing library date: %d", got)
 	}
 }
 
