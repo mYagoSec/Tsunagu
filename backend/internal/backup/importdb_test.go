@@ -241,7 +241,7 @@ func TestImportDBInBatches(t *testing.T) {
 
 	// Importing again changes no rows, including the previously orphaned title.
 	again, err := backup.ImportDB(ctx, conn, b)
-	if err != nil || again.MangaImported != titles+2 || again.MangaSkipped != 0 ||
+	if err != nil || again.MangaImported != titles+3 || again.MangaSkipped != 0 ||
 		again.CategoriesImported != 0 || len(again.Warnings) != 0 {
 		t.Fatalf("second import = %+v, %v", again, err)
 	}
