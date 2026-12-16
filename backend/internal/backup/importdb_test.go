@@ -218,7 +218,7 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("re-import without source created %d orphan titles, want 1", n)
 	}
 	// Re-importing must not reset a library date that changed after the first restore.
-	mustExec(t, conn, `UPDATE media SET added_at = datetime(added_at, '+1 day') WHERE id = ?`, mediaID)
+	mustExecBackupImport(t, conn, `UPDATE media SET added_at = datetime(added_at, '+1 day') WHERE id = ?`, mediaID)
 	updatedDate := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID)
 	if updatedDate != 1700086400 {
 		t.Fatalf("test fixture updated date = %d, want 1700086400", updatedDate)
@@ -254,6 +254,13 @@ func TestImportDBInBatches(t *testing.T) {
 	}
 	if got := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID); got != 1700086400 {
 		t.Fatalf("re-import overwrote existing library date: %d", got)
+	}
+}
+
+func mustExecBackupImport(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 }
 
