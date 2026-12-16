@@ -142,6 +142,9 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("unavailable-source metadata was not preserved: %q, %+v, %+v, %+v",
 			importedTitle, importedCover, importedDescription, importedAuthor)
 	}
+	if addedAt := scalarCount(t, conn, `SELECT CAST(strftime('%s', added_at) AS INTEGER) FROM media WHERE id = ?`, mediaID); addedAt != 1700000000 {
+		t.Fatalf("unavailable-source DateAdded = %d, want 1700000000", addedAt)
+	}
 	if n := scalarCount(t, conn, `SELECT COUNT(*) FROM media_genres mg JOIN genres g ON g.id = mg.genre_id
 		WHERE mg.media_id = ? AND g.name IN ('Action', 'Adventure')`, mediaID); n != 2 {
 		t.Fatalf("genres retained = %d, want 2", n)
