@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -83,7 +84,7 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 			}
 			continue
 		}
-		if zf.Mode()&0o170000 == 0o120000 {
+		if zf.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("symbolic links are not allowed in Moku backups")
 		}
 		if _, exists := files[name]; exists {
