@@ -133,3 +133,23 @@ func (q *Queries) UpdateImportedMediaDateAdded(ctx context.Context, dateAdded sq
 	_, err := q.db.ExecContext(ctx, updateImportedMediaDateAdded, dateAdded, mediaID)
 	return err
 }
+
+
+const getImportedUnavailableSource = `
+SELECT id, media_id
+FROM media_sources
+WHERE kind = 'extension' AND legacy_source_id = ? AND external_id = ?
+ORDER BY id
+LIMIT 1`
+
+type GetImportedUnavailableSourceParams struct {
+	LegacySourceID int64
+	ExternalID     string
+}
+
+// GetImportedUnavailableSource makes re-importing a backup idempotent while its
+// original extension is still unavailable.
+func (q *Queries) GetImportedUnavailableSource(ctx context.Context, arg GetImportedUnavailableSourceParams) (sourceID, mediaID int64, err error) {
+	err = q.db.QueryRowContext(ctx, getImportedUnavailableSource, arg.LegacySourceID, arg.ExternalID).Scan(&sourceID, &mediaID)
+	return sourceID, mediaID, err
+}
