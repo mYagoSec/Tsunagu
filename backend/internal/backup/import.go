@@ -169,6 +169,15 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %q: local-source entry with an unrecognized URL", bm.Title))
 			return nil
 		}
+		existingLocal, lookupErr := q.GetLocalMediaByExternalID(ctx, bm.Url)
+		switch {
+		case lookupErr == sql.ErrNoRows:
+			restoreAddedDate = true
+		case lookupErr == nil:
+			restoreAddedDate = !existingLocal.AddedAt.Valid
+		default:
+			return fmt.Errorf("look up local backup entry %q: %w", bm.Title, lookupErr)
+		}
 		m, err := upsertLocalMedia(ctx, q, ct, bm)
 		if err != nil {
 			return err
@@ -396,15 +405,25 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 // NULL extension_id never conflicts in SQLite, so dedupe local rows by external_id.
 func upsertLocalMedia(ctx context.Context, q *sqlcgen.Queries, contentType string, bm *mihonpb.BackupManga) (sqlcgen.Medium, error) {
 	existing, err := q.GetLocalMediaByExternalID(ctx, bm.Url)
-	if err == nil {
-		return existing, nil
+	if err == sql.ErrNoRows {
+		existing, err = q.CreateLocalMedia(ctx, sqlcgen.CreateLocalMediaParams{
+			ExternalID:  bm.Url,
+			ContentType: contentType,
+			Title:       bm.Title,
+		})
 	}
-	if err != sql.ErrNoRows {
+	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
-	return q.CreateLocalMedia(ctx, sqlcgen.CreateLocalMediaParams{
-		ExternalID:  bm.Url,
-		ContentType: contentType,
+
+	// Local entries also carry backup metadata; don't reduce them to a bare title.
+	return q.UpdateMediaDetails(ctx, sqlcgen.UpdateMediaDetailsParams{
 		Title:       bm.Title,
+		CoverPath:   nullString(derefOr(bm.ThumbnailUrl, "")),
+		Description: nullString(derefOr(bm.Description, "")),
+		Status:      nullString(mangaStatusFromInt[bm.Status]),
+		Author:      nullString(derefOr(bm.Author, "")),
+		Artist:      nullString(derefOr(bm.Artist, "")),
+		ID:          existing.ID,
 	})
 }
