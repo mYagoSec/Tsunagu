@@ -160,6 +160,7 @@ func importSetup(ctx context.Context, q *sqlcgen.Queries, b *mihonpb.Backup, res
 func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupManga, extBySourceID map[int64]sqlcgen.Extension, accountByType map[string]sqlcgen.TrackerAccount, catFolderID map[int64]int64, sourceNameByID map[int64]string, res *ImportResult) error {
 	var media sqlcgen.Medium
 	var source sqlcgen.MediaSource
+	restoreAddedDate := false
 
 	if bm.Source == localSourceID {
 		ct, ok := localsource.ParseLocalExternalID(bm.Url)
@@ -196,6 +197,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 				return err
 			}
 			media, source = m, src
+			restoreAddedDate = !m.AddedAt.Valid
 		} else {
 			// Keep the library entry even when the backup's extension is absent.
 			// Its legacy source ID can be linked to the extension if it is installed later.
@@ -216,6 +218,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 					ID: existingSourceID, MediaID: existingMediaID, Kind: "extension",
 					ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
 				}
+				restoreAddedDate = !media.AddedAt.Valid
 			case lookupErr == sql.ErrNoRows:
 				syncKey := sql.NullString{}
 				if bm.Url != "" {
@@ -236,6 +239,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 				if err != nil {
 					return err
 				}
+				restoreAddedDate = true
 				sourceID, err := q.CreateImportedUnavailableSource(ctx, sqlcgen.CreateImportedUnavailableSourceParams{
 					MediaID:        media.ID,
 					ExtensionName:  sourceName,
@@ -277,7 +281,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 	if _, err := q.AddMediaToLibrary(ctx, media.ID); err != nil {
 		return err
 	}
-	if bm.DateAdded > 0 {
+	if bm.DateAdded > 0 && restoreAddedDate {
 		if err := q.UpdateImportedMediaDateAdded(ctx, sql.NullTime{
 			Time: time.UnixMilli(bm.DateAdded), Valid: true,
 		}, media.ID); err != nil {
