@@ -182,7 +182,7 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("re-import without source = %+v, %v", againUnavailable, err)
 	}
 	if n := scalarCount(t, conn, `SELECT COUNT(*) FROM media WHERE sync_key = ?`,
-		"mihon-source:999\\x1f/legacy/one"); n != 1 {
+		"mihon-source:999\x1f/legacy/one"); n != 1 {
 		t.Fatalf("re-import without source created %d orphan titles, want 1", n)
 	}
 
