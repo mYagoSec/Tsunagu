@@ -1181,8 +1181,6 @@ func (r *mutationResolver) ImportMihonBackup(ctx context.Context, name string) (
 	if err != nil {
 		return nil, err
 	}
-	// Imported titles arrive unranked, and an unranked title passes every content filter.
-	go func() { _ = r.Cf.RecomputeAll(context.Background()) }()
 	return &model.BackupImportResult{
 		MangaImported:      int32(res.MangaImported),
 		MangaSkipped:       int32(res.MangaSkipped),
@@ -1744,16 +1742,12 @@ func (r *queryResolver) Library(ctx context.Context, filter *model.LibraryFilter
 	q := syncpkg.LibraryQuery{Limit: 100}
 	inLib := true
 	q.InLibrary = &inLib
-	q.ContentFilterRank = int(r.Cf.Level())
 	if filter != nil {
 		if filter.ContentType != nil {
 			q.ContentType = contentTypeToString(filter.ContentType)
 		}
 		if filter.InLibrary != nil {
 			q.InLibrary = filter.InLibrary
-		}
-		if filter.ContentFilter != nil && !*filter.ContentFilter {
-			q.ContentFilterRank = 0
 		}
 		if filter.UnreadOnly != nil {
 			q.UnreadOnly = *filter.UnreadOnly

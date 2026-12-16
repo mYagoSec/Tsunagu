@@ -1153,8 +1153,6 @@ type LibraryQuery struct {
 	Ascending      bool
 	Limit          int
 	Offset         int
-
-	ContentFilterRank int
 }
 
 func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Medium, int, error) {
@@ -1202,10 +1200,6 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 			args = append(args, id)
 		}
 		args = append(args, len(q.GenreIDs))
-	}
-	if q.ContentFilterRank > 0 {
-		where = append(where, "(m.content_block_rank IS NULL OR m.content_block_rank > ?)")
-		args = append(args, q.ContentFilterRank)
 	}
 	if q.UnreadOnly {
 		where = append(where, `EXISTS (

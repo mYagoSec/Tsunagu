@@ -27,8 +27,6 @@ type BackupImportHandler struct {
 	DB  *sql.DB
 	Cfg *config.Store
 	CoverCacheDir string
-	// Rerank runs after an import; imported titles arrive unranked, and an unranked title passes every content filter.
-	Rerank func()
 }
 
 func (h *BackupImportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,10 +107,6 @@ func (h *BackupImportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("import failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if h.Rerank != nil {
-		h.Rerank()
-	}
-
 	response := map[string]any{
 		"mangaImported":      res.MangaImported,
 		"mangaSkipped":       res.MangaSkipped,
