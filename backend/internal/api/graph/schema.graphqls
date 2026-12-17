@@ -124,6 +124,7 @@ type Media {
   addedAt: Time
   lastViewedAt: Time
   inLibrary: Boolean!
+  names: [TitleName!]! @goField(forceResolver: true)
   chapters: [Chapter!]! @goField(forceResolver: true)
   chapterCount: Int! @goField(forceResolver: true)
   unreadCount: Int! @goField(forceResolver: true)
@@ -140,6 +141,14 @@ type Media {
   metadata: MetadataMatch @goField(forceResolver: true)
   source: Extension @goField(forceResolver: true)
   downloadFolderPath: String @goField(forceResolver: true)
+}
+
+type TitleName {
+  name: String!
+  origin: String!
+  sourceId: ID
+  provider: String
+  kind: String
 }
 
 type MetadataMatch {
