@@ -48,12 +48,15 @@ func TestReachableRejectsGenericHTTP200(t *testing.T) {
 
 func TestExternalStatusReportsHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
-			http.NotFound(w, r)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/":
+			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v3.5.2"}`))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
 
@@ -69,6 +72,9 @@ func TestExternalStatusReportsHealth(t *testing.T) {
 	}
 	if status.URL == nil || *status.URL != server.URL {
 		t.Fatalf("url = %v, want %q", status.URL, server.URL)
+	}
+	if status.Version == nil || *status.Version != "v3.5.2" {
+		t.Fatalf("version = %v, want v3.5.2", status.Version)
 	}
 }
 
