@@ -162,7 +162,7 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 	if err := os.WriteFile(fixture, []byte(pythonSource), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\\nexec %q %q\\n", python, fixture)
+	script := fmt.Sprintf("#!/bin/sh\nexec %q %q\n", python, fixture)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
