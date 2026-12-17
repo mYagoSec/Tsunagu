@@ -6,6 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -45,6 +48,37 @@ func TestShutdownCancelsBackgroundTasks(t *testing.T) {
 	}
 	if err := manager.Install(context.Background()); err == nil {
 		t.Fatal("Install succeeded after manager shutdown")
+	}
+}
+
+func TestManagedStatusReportsStartingProcess(t *testing.T) {
+	asset, ok := platformAsset()
+	if !ok {
+		t.Skip("no managed FlareSolverr binary for this platform")
+	}
+
+	dir := t.TempDir()
+	binary := filepath.Join(dir, asset.binRel)
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("test placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(PinnedVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewManager(dir)
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.port = 0 // An unused port keeps the health check predictably unavailable.
+	manager.cmd = &exec.Cmd{} // The process has started, but has not opened its health endpoint yet.
+	manager.mu.Unlock()
+
+	status := manager.Status(context.Background())
+	if status.State != "STARTING" || status.Reachable {
+		t.Fatalf("managed status = state %q reachable %v, want STARTING and not reachable", status.State, status.Reachable)
 	}
 }
 
