@@ -423,6 +423,15 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 		installedVersionToStore := portableInstalledVersion(item)
 		installed := false
 		binaryPath := ""
+		// Remove any cached/runtime copy first. The sandbox considers same-sized
+		// files up to date, which is not sufficient for restoring an exact backup.
+		if clientErr == nil {
+			if _, unloadErr := client.UnloadExtension(ctx, item.PackageName); unloadErr != nil {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s could not be replaced: %v", item.PackageName, unloadErr))
+				stats.failed++
+				continue
+			}
+		}
 		switch {
 		case len(item.Bytes) > 0 && item.Enabled:
 			if clientErr != nil {
