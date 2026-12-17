@@ -187,6 +187,72 @@ func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
 	}
 }
 
+func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
+	f := newFixture(t)
+	ext := f.exts["src.a"]
+	ext.SourceID = 31001
+	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: ext, ExternalID: "/pt-work", Title: "Portuguese Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.chapters(src, 1)
+
+	variant := sqlcgen.ExtensionSourceVariant{
+		PackageName: ext.PackageName,
+		SourceID: ext.SourceID,
+		ExtensionID: sql.NullInt64{Int64: ext.ID, Valid: true},
+		Name: "Example Portuguese",
+		Lang: "pt-BR",
+		IconUrl: sql.NullString{String: "https://example.test/icon.png", Valid: true},
+		ContentType: "manga",
+		SupportsLatest: true,
+		IsPreferred: false,
+	}
+	if err := f.q.UpsertExtensionSourceVariant(f.ctx, variant); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata := func(row sqlcgen.ListSourcesOfTitlesRow, available bool) {
+		t.Helper()
+		if row.Available != available {
+			t.Errorf("source available = %v, want %v", row.Available, available)
+		}
+		if row.MediaSource.ExtensionName != "Example Portuguese" ||
+			!row.ExtensionLang.Valid || row.ExtensionLang.String != "pt-BR" ||
+			!row.ExtensionIconURL.Valid || row.ExtensionIconURL.String != "https://example.test/icon.png" {
+			t.Errorf("variant metadata was lost: name=%q lang=%+v icon=%+v",
+				row.MediaSource.ExtensionName, row.ExtensionLang, row.ExtensionIconURL)
+		}
+	}
+
+	assertVariantMetadata(rows[0], true)
+	if err := f.q.MarkExtensionSourceVariantsUnavailable(f.ctx, ext.PackageName); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list missing source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata(rows[0], false)
+
+	// When a later extension build registers this language again, the same catalog
+	// record becomes available without losing the title's original source identity.
+	if err := f.q.UpsertExtensionSourceVariant(f.ctx, variant); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list restored source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata(rows[0], true)
+}
+
 func TestForSourceFindsTheTitleThroughAnyOfItsSources(t *testing.T) {
 	f := newFixture(t)
 	m, _ := f.title("src.a", "/a", "Title A")
