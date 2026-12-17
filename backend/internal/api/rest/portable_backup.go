@@ -413,9 +413,14 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 		if id, ok := repositoryIDs[item.RepositoryIndexURL]; ok {
 			repositoryID = id
 		}
-		var apkURL string
+		var repositoryVersion, apkURL string
 		var jarURL, baseURL sql.NullString
-		_ = db.QueryRowContext(ctx, "SELECT apk_url, jar_url, base_url FROM extensions WHERE package_name = ?", item.PackageName).Scan(&apkURL, &jarURL, &baseURL)
+		_ = db.QueryRowContext(ctx, "SELECT version, apk_url, jar_url, base_url FROM extensions WHERE package_name = ?", item.PackageName).Scan(&repositoryVersion, &apkURL, &jarURL, &baseURL)
+		versionToStore := item.Version
+		if repositoryVersion != "" && item.RepositoryIndexURL != "local:sideload" {
+			versionToStore = repositoryVersion
+		}
+		installedVersionToStore := portableInstalledVersion(item)
 		installed := false
 		binaryPath := ""
 		switch {
@@ -479,6 +484,10 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 				continue
 			}
 			result, err := sy.InstallExtension(ctx, item.PackageName)
+			if err == nil {
+				versionToStore = result.Version
+				installedVersionToStore = result.Version
+			}
 			if err == nil && item.Enabled {
 				if clientErr != nil {
 					err = clientErr
@@ -508,8 +517,8 @@ SET repository_id = ?, name = ?, version = ?, content_type = ?, lang = ?,
     installed = TRUE, enabled = ?, installed_version = ?, source_id = ?,
     jar_path = CASE WHEN ? != '' THEN ? ELSE jar_path END
 WHERE package_name = ?`,
-				repositoryID, item.Name, item.Version, item.ContentType, item.Lang,
-				apkURL, jarURL, baseURL, item.Enabled, portableInstalledVersion(item), item.SourceID,
+				repositoryID, item.Name, versionToStore, item.ContentType, item.Lang,
+				apkURL, jarURL, baseURL, item.Enabled, installedVersionToStore, item.SourceID,
 				binaryPath, binaryPath, item.PackageName)
 			if err != nil {
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s was installed but its original metadata could not be restored: %v", item.PackageName, err))
