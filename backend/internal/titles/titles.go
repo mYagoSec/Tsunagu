@@ -78,6 +78,31 @@ func create(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medium,
 	if err != nil {
 		return sqlcgen.Medium{}, sqlcgen.MediaSource{}, err
 	}
+	// A different language variant of the same package entry is another source of
+	// the same title, not a duplicate library row. Reuse the existing media record
+	// and keep each chapter list attached to its own language-specific source row.
+	existing, lookupErr := q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
+		PackageName: l.Extension.PackageName,
+		ExternalID:  l.ExternalID,
+		// Zero deliberately matches any variant; exact source identity was already
+		// checked by ForSource before it called create.
+		LegacySourceID: 0,
+	})
+	if lookupErr == nil {
+		priority, priorityErr := q.NextMediaSourcePriority(ctx, existing.ID)
+		if priorityErr != nil {
+			return sqlcgen.Medium{}, sqlcgen.MediaSource{}, fmt.Errorf("get next source priority for title %d: %w", existing.ID, priorityErr)
+		}
+		src, createErr := q.CreateMediaSource(ctx, sourceParams(existing.ID, l, priority))
+		if createErr != nil {
+			return existing, src, fmt.Errorf("attach language variant %s/%d to title %d: %w", l.Extension.PackageName, l.Extension.SourceID, existing.ID, createErr)
+		}
+		return existing, src, recordSourceName(ctx, q, src)
+	}
+	if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return sqlcgen.Medium{}, sqlcgen.MediaSource{}, fmt.Errorf("look up title for %s/%s: %w", l.Extension.PackageName, l.ExternalID, lookupErr)
+	}
+
 	m, err := q.InsertSourceMedia(ctx, sqlcgen.InsertSourceMediaParams{
 		ExtensionID:   sql.NullInt64{Int64: l.Extension.ID, Valid: true},
 		ExtensionName: l.Extension.Name,
