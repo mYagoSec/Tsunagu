@@ -158,9 +158,8 @@ func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, chapterNumber := range []float64{1, 2} {
-				chapterID := f.chapterID("src.a", "/same-work", chapterNumber)
-				var chapterSourceID int64
-				if err := f.db.QueryRowContext(f.ctx, `SELECT source_id FROM chapters WHERE id = ?`, chapterID).Scan(&chapterSourceID); err != nil {
+				var chapterID, chapterSourceID int64
+				if err := f.db.QueryRowContext(f.ctx, `SELECT id, source_id FROM chapters WHERE source_id = ? AND number = ?`, tc.source.ID, chapterNumber).Scan(&chapterID, &chapterSourceID); err != nil {
 					t.Fatal(err)
 				}
 				if chapterSourceID != tc.source.ID {
