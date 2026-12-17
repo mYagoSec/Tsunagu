@@ -1673,7 +1673,7 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 				continue
 			}
 			item := toExtension(ext, r.MediaDir)
-			item.ID = fmt.Sprintf("%d@%d", ext.ID, variant.SourceID)
+			item.ID = graphExtensionVariantID(ext, variant.SourceID)
 			item.Lang = variant.Lang
 			item.DisplayName = extensionDisplayName(ext.Name, variant.Lang)
 			item.SupportsLatest = variant.SupportsLatest

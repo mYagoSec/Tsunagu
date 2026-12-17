@@ -706,6 +706,14 @@ func runtimeExtensionID(ext sqlcgen.Extension) string {
 	return fmt.Sprintf("%s@%d", ext.PackageName, ext.SourceID)
 }
 
+func graphExtensionVariantID(ext sqlcgen.Extension, sourceID int64) string {
+	// Keep the preferred variant's existing ID so old pinned sources and settings remain valid.
+	if sourceID == 0 || sourceID == ext.SourceID {
+		return strconv.FormatInt(ext.ID, 10)
+	}
+	return fmt.Sprintf("%d@%d", ext.ID, sourceID)
+}
+
 func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sqlcgen.Extension, error) {
 	if id, sourceID, ok := parseExtensionVariantID(extensionID); ok {
 		ext, err := r.Q.GetExtension(ctx, id)

@@ -34,6 +34,20 @@ func TestParseExtensionVariantID(t *testing.T) {
 	}
 }
 
+func TestGraphExtensionVariantID(t *testing.T) {
+	ext := sqlcgen.Extension{ID: 42, SourceID: 123, PackageName: "eu.example.reader"}
+	if got := graphExtensionVariantID(ext, 123); got != "42" {
+		t.Fatalf("preferred variant must retain the legacy numeric ID, got %q", got)
+	}
+	if got := graphExtensionVariantID(ext, 456); got != "42@456" {
+		t.Fatalf("non-preferred variant ID = %q", got)
+	}
+	ext.SourceID = 0
+	if got := graphExtensionVariantID(ext, 456); got != "42@456" {
+		t.Fatalf("variant ID with no preferred source = %q", got)
+	}
+}
+
 func TestRuntimeExtensionID(t *testing.T) {
 	ext := sqlcgen.Extension{PackageName: "eu.example.reader", SourceID: 123}
 	if got := runtimeExtensionID(ext); got != "eu.example.reader@123" {
