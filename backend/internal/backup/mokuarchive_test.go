@@ -31,7 +31,7 @@ func makeMokuArchiveFixture(t *testing.T, cover []byte, coverPath, coverURL stri
 	coverSum := sha256.Sum256(cover)
 	manifest := MokuArchiveManifest{
 		Format: MokuArchiveFormat,
-		Version: MokuArchiveVersion,
+		Version: 1,
 		BackupSHA256: hex.EncodeToString(backupSum[:]),
 		Covers: []MokuArchiveCoverInfo{{
 			SourceID: sourceID, URL: coverURL, Title: "Example",

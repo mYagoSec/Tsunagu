@@ -17,16 +17,21 @@ import (
 	"tsunagu/backend/internal/backup/mihonpb"
 	"tsunagu/backend/internal/config"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/sandbox"
+	syncpkg "tsunagu/backend/internal/sync"
 )
 
 const importTimeout = 30 * time.Minute
-const maxBackupUploadBytes = 256 << 20
+const maxBackupUploadBytes = 512 << 20
 
 type BackupImportHandler struct {
 	Q   *sqlcgen.Queries
 	DB  *sql.DB
 	Cfg *config.Store
 	CoverCacheDir string
+	ExtensionsDir string
+	Sy *syncpkg.Syncer
+	Sc *sandbox.SupervisedClient
 }
 
 func (h *BackupImportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,34 +106,47 @@ func (h *BackupImportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	// Not the request's context: a client giving up must not cut the import off.
 	ictx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), importTimeout)
 	defer cancel()
+
+	var portableStats portableRestoreStats
+	if archive != nil && archive.Manifest.Version >= 2 {
+		portableStats = restorePortableExtensions(ictx, h.DB, h.Q, h.Sy, h.Sc, h.ExtensionsDir, archive)
+	}
 	res, err := backup.ImportDB(ictx, h.DB, b)
 	if err != nil {
 		_ = os.Remove(dest)
 		http.Error(w, fmt.Sprintf("import failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	warnings := append([]string(nil), portableStats.warnings...)
+	warnings = append(warnings, res.Warnings...)
 	response := map[string]any{
 		"mangaImported":      res.MangaImported,
 		"mangaSkipped":       res.MangaSkipped,
 		"categoriesImported": res.CategoriesImported,
 		"trackingImported":   res.TrackingImported,
-		"warnings":           res.Warnings,
+		"warnings":           warnings,
 		"coversImported":     0,
 		"coversSkipped":      0,
 		"coversUnmatched":    0,
 		"coversAmbiguous":    0,
+		"repositoriesImported": portableStats.repositories,
+		"extensionsInstalled": portableStats.installed,
+		"extensionsFailed": portableStats.failed,
+	}
+	if archive != nil && len(archive.Settings) > 0 {
+		response["settings"] = json.RawMessage(archive.Settings)
 	}
 	if archive != nil && len(archive.Covers) > 0 {
 		coverResult, coverErr := backup.ApplyMokuArchiveCovers(ictx, h.DB, h.CoverCacheDir, archive)
 		if coverErr != nil {
-			response["warnings"] = append(res.Warnings, "library imported, but local covers could not be restored: "+coverErr.Error())
+			response["warnings"] = append(response["warnings"].([]string), "library imported, but local covers could not be restored: "+coverErr.Error())
 		} else {
 			response["coversImported"] = coverResult.Imported
 			response["coversSkipped"] = coverResult.Skipped
 			response["coversUnmatched"] = coverResult.Unmatched
 			response["coversAmbiguous"] = coverResult.Ambiguous
 			if coverResult.Unmatched > 0 || coverResult.Ambiguous > 0 {
-				response["warnings"] = append(res.Warnings, fmt.Sprintf(
+				response["warnings"] = append(response["warnings"].([]string), fmt.Sprintf(
 					"cover restore: %d unmatched and %d ambiguous entries",
 					coverResult.Unmatched, coverResult.Ambiguous,
 				))

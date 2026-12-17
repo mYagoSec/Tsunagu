@@ -18,20 +18,53 @@ import (
 
 const (
 	MokuArchiveFormat   = "moku-library-backup"
-	MokuArchiveVersion  = 1
-	maxMokuArchiveBytes = 256 << 20
-	maxExpandedBytes    = 256 << 20
-	maxBackupBytes      = 64 << 20
+	MokuArchiveVersion  = 2
+	maxMokuArchiveBytes = 512 << 20
+	maxExpandedBytes    = 768 << 20
+	maxBackupBytes      = 128 << 20
 	maxManifestBytes    = 8 << 20
 	maxCoverBytes       = 16 << 20
 	maxCoverCount       = 2000
+	maxExtensionBytes   = 64 << 20
+	maxExtensionCount   = 250
+	maxSettingsBytes    = 8 << 20
+	maxRepositoryCount  = 100
 )
 
 type MokuArchiveManifest struct {
-	Format       string                 `json:"format"`
-	Version      int                    `json:"version"`
-	BackupSHA256 string                 `json:"backupSha256"`
-	Covers       []MokuArchiveCoverInfo `json:"covers"`
+	Format         string                      `json:"format"`
+	Version        int                         `json:"version"`
+	BackupSHA256   string                      `json:"backupSha256"`
+	Covers         []MokuArchiveCoverInfo      `json:"covers"`
+	Repositories   []MokuArchiveRepositoryInfo `json:"repositories,omitempty"`
+	Extensions     []MokuArchiveExtensionInfo  `json:"extensions,omitempty"`
+	SettingsSHA256 string                      `json:"settingsSha256,omitempty"`
+}
+
+type MokuArchiveRepositoryInfo struct {
+	IndexURL    string `json:"indexUrl"`
+	Name        string `json:"name,omitempty"`
+	ContentType string `json:"contentType"`
+}
+
+type MokuArchiveExtensionInfo struct {
+	PackageName        string `json:"packageName"`
+	Name               string `json:"name"`
+	Version            string `json:"version,omitempty"`
+	InstalledVersion   string `json:"installedVersion,omitempty"`
+	ContentType        string `json:"contentType"`
+	Lang               string `json:"lang,omitempty"`
+	SourceID           int64  `json:"sourceId,omitempty"`
+	RepositoryIndexURL string `json:"repositoryIndexUrl,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	BinaryFile         string `json:"binaryFile,omitempty"`
+	BinarySHA256       string `json:"binarySha256,omitempty"`
+	BinaryType         string `json:"binaryType,omitempty"`
+}
+
+type MokuArchiveExtension struct {
+	MokuArchiveExtensionInfo
+	Bytes []byte `json:"-"`
 }
 
 type MokuArchiveCoverInfo struct {
@@ -56,6 +89,8 @@ type MokuArchive struct {
 	Backup      *mihonpb.Backup
 	BackupBytes []byte
 	Covers      []MokuArchiveCover
+	Extensions  []MokuArchiveExtension
+	Settings    []byte
 	Manifest    MokuArchiveManifest
 }
 
@@ -70,7 +105,7 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid Moku backup ZIP: %w", err)
 	}
-	if len(zr.File) < 2 || len(zr.File) > maxCoverCount+3 {
+	if len(zr.File) < 2 || len(zr.File) > maxCoverCount+maxExtensionCount+3 {
 		return nil, fmt.Errorf("Moku backup archive has an invalid number of files")
 	}
 
@@ -79,11 +114,11 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 	for _, zf := range zr.File {
 		name := zf.Name
 		if zf.FileInfo().IsDir() {
-			if name != "covers/" {
+			if name != "covers/" && name != "extensions/" {
 				return nil, fmt.Errorf("unexpected directory in Moku backup: %q", name)
 			}
 			continue
-		}
+	}
 		if zf.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("symbolic links are not allowed in Moku backups")
 		}
@@ -96,8 +131,12 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 			limit = maxBackupBytes
 		case "manifest.json":
 			limit = maxManifestBytes
+		case "settings.json":
+			limit = maxSettingsBytes
 		default:
-			if !validMokuCoverPath(name) {
+			if validMokuExtensionPath(name) {
+				limit = maxExtensionBytes
+			} else if !validMokuCoverPath(name) {
 				return nil, fmt.Errorf("unexpected file in Moku backup: %q", name)
 			}
 		}
@@ -144,8 +183,14 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("manifest contains trailing data")
 	}
-	if manifest.Format != MokuArchiveFormat || manifest.Version != MokuArchiveVersion {
+	if manifest.Format != MokuArchiveFormat || (manifest.Version != 1 && manifest.Version != MokuArchiveVersion) {
 		return nil, fmt.Errorf("unsupported Moku backup format or version")
+	}
+	if manifest.Version == 1 && (len(manifest.Repositories) > 0 || len(manifest.Extensions) > 0 || manifest.SettingsSHA256 != "") {
+		return nil, fmt.Errorf("version 1 Moku backups cannot contain portable app data")
+	}
+	if len(manifest.Repositories) > maxRepositoryCount || len(manifest.Extensions) > maxExtensionCount {
+		return nil, fmt.Errorf("Moku backup contains too many repositories or extensions")
 	}
 	if len(manifest.Covers) > maxCoverCount {
 		return nil, fmt.Errorf("manifest contains too many covers")
@@ -215,6 +260,69 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 			Bytes: data,
 		})
 	}
+	repositories := make(map[string]struct{}, len(manifest.Repositories))
+	for _, item := range manifest.Repositories {
+		if !validRepositoryIndexURL(item.IndexURL) || !validMokuContentType(item.ContentType) {
+			return nil, fmt.Errorf("repository entry contains an invalid index URL or content type")
+		}
+		if _, exists := repositories[item.IndexURL]; exists {
+			return nil, fmt.Errorf("duplicate repository URL %q", item.IndexURL)
+		}
+		repositories[item.IndexURL] = struct{}{}
+	}
+
+	extensions := make([]MokuArchiveExtension, 0, len(manifest.Extensions))
+	seenPackages := make(map[string]struct{}, len(manifest.Extensions))
+	for _, item := range manifest.Extensions {
+		if !validMokuPackageName(item.PackageName) || !validMokuContentType(item.ContentType) || item.Name == "" || len(item.Name) > 512 {
+			return nil, fmt.Errorf("extension entry contains invalid metadata")
+		}
+		if _, exists := seenPackages[item.PackageName]; exists {
+			return nil, fmt.Errorf("duplicate extension package %q", item.PackageName)
+		}
+		seenPackages[item.PackageName] = struct{}{}
+		if item.RepositoryIndexURL != "" && item.RepositoryIndexURL != "local:sideload" {
+			if _, ok := repositories[item.RepositoryIndexURL]; !ok {
+				return nil, fmt.Errorf("extension %q refers to an undeclared repository", item.PackageName)
+			}
+		}
+		if item.BinaryFile == "" {
+			if item.BinarySHA256 != "" || item.BinaryType != "" {
+				return nil, fmt.Errorf("extension %q has incomplete binary metadata", item.PackageName)
+			}
+			extensions = append(extensions, MokuArchiveExtension{MokuArchiveExtensionInfo: item})
+			continue
+		}
+		if item.BinaryType != "apk" && item.BinaryType != "jar" && item.BinaryType != "js" {
+			return nil, fmt.Errorf("extension %q has an unsupported binary type", item.PackageName)
+		}
+		expectedPath := "extensions/" + item.PackageName + "." + item.BinaryType
+		if item.BinaryFile != expectedPath || !isSHA256(item.BinarySHA256) {
+			return nil, fmt.Errorf("extension %q has an invalid binary path or checksum", item.PackageName)
+		}
+		data, ok := files[item.BinaryFile]
+		if !ok || sha256Hex(data) != strings.ToLower(item.BinarySHA256) {
+			return nil, fmt.Errorf("extension %q binary is missing or failed SHA-256 verification", item.PackageName)
+		}
+		declaredFiles[item.BinaryFile] = struct{}{}
+		extensions = append(extensions, MokuArchiveExtension{
+			MokuArchiveExtensionInfo: item,
+			Bytes: data,
+		})
+	}
+
+	var settings []byte
+	if manifest.SettingsSHA256 != "" {
+		var ok bool
+		settings, ok = files["settings.json"]
+		if !ok || !isSHA256(manifest.SettingsSHA256) || sha256Hex(settings) != strings.ToLower(manifest.SettingsSHA256) || !validMokuSettingsJSON(settings) {
+			return nil, fmt.Errorf("settings data is missing, invalid, or failed SHA-256 verification")
+		}
+		declaredFiles["settings.json"] = struct{}{}
+	}
+	if manifest.Version >= 2 && settings == nil {
+		return nil, fmt.Errorf("portable Moku backup is missing settings.json")
+	}
 	if len(declaredFiles) != len(files) {
 		return nil, fmt.Errorf("archive contains files not declared in the manifest")
 	}
@@ -223,8 +331,60 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 		Backup: backup,
 		BackupBytes: backupBytes,
 		Covers: covers,
+		Extensions: extensions,
+		Settings: settings,
 		Manifest: manifest,
 	}, nil
+}
+
+func validMokuExtensionPath(name string) bool {
+	if !strings.HasPrefix(name, "extensions/") || strings.Contains(name, "\\") {
+		return false
+	}
+	rest := strings.TrimPrefix(name, "extensions/")
+	if rest == "" || strings.Contains(rest, "/") || path.Clean(name) != name {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(rest))
+	if ext != ".apk" && ext != ".jar" && ext != ".js" {
+		return false
+	}
+	return validMokuPackageName(strings.TrimSuffix(rest, path.Ext(rest)))
+}
+
+func validMokuPackageName(value string) bool {
+	if value == "" || len(value) > 128 || !isASCIIAlphaNum(value[0]) {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+func validMokuContentType(value string) bool {
+	return value == "manga" || value == "novel" || value == "anime"
+}
+
+func validRepositoryIndexURL(value string) bool {
+	if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	return strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://")
+}
+
+func validMokuSettingsJSON(data []byte) bool {
+	if len(data) == 0 || len(data) > maxSettingsBytes || !json.Valid(data) {
+		return false
+	}
+	var value map[string]json.RawMessage
+	return json.Unmarshal(data, &value) == nil && value != nil
 }
 
 func validMokuCoverPath(name string) bool {
