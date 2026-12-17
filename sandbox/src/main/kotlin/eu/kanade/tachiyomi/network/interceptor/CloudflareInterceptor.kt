@@ -65,7 +65,7 @@ class CloudflareInterceptor(
 
         if (solverUrl.isEmpty()) {
             response.close()
-            throw IOException("Cloudflare challenge on $host; set flaresolverr_url in settings to bypass it")
+            throw IOException("Cloudflare challenge on $host; enable FlareSolverr in Settings > Server (Managed or External mode).")
         }
 
         response.close()
