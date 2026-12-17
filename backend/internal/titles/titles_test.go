@@ -243,6 +243,9 @@ func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
 
 	// When a later extension build registers this language again, the same catalog
 	// record becomes available without losing the title's original source identity.
+	// Simulate removing the repository entry after the extension itself was deleted.
+	// Reinstalling it should relink the source row when the retained catalog variant is upserted.
+	f.exec(`UPDATE media_sources SET extension_id = NULL, extension_removed_at = CURRENT_TIMESTAMP WHERE id = ?`, src.ID)
 	if err := f.q.UpsertExtensionSourceVariant(f.ctx, variant); err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +254,10 @@ func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
 		t.Fatalf("list restored source metadata: %d rows, %v", len(rows), err)
 	}
 	assertVariantMetadata(rows[0], true)
+	if !rows[0].MediaSource.ExtensionID.Valid || rows[0].MediaSource.ExtensionID.Int64 != ext.ID ||
+		rows[0].MediaSource.ExtensionRemovedAt.Valid {
+		t.Fatalf("reinstalled extension did not relink its source: %+v", rows[0].MediaSource)
+	}
 }
 
 func TestForSourceFindsTheTitleThroughAnyOfItsSources(t *testing.T) {
