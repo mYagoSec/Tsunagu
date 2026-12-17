@@ -376,12 +376,7 @@ type portableRestoreStats struct {
 
 func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queries, sy *syncpkg.Syncer, sc *sandbox.SupervisedClient, extensionsDir string, archive *backup.MokuArchive) portableRestoreStats {
 	var stats portableRestoreStats
-	if archive == nil || len(archive.Extensions) == 0 {
-		return stats
-	}
-	if sy == nil || sc == nil || strings.TrimSpace(extensionsDir) == "" {
-		stats.failed = len(archive.Extensions)
-		stats.warnings = append(stats.warnings, "installed extensions were not restored because the extension service is unavailable")
+	if archive == nil {
 		return stats
 	}
 	repositoryIDs := make(map[string]int64, len(archive.Manifest.Repositories))
@@ -393,9 +388,19 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 		}
 		repositoryIDs[repo.IndexURL] = id
 		stats.repositories++
-		if _, err := sy.SyncRepository(ctx, id); err != nil {
-			stats.warnings = append(stats.warnings, fmt.Sprintf("repository %s was added but could not be synced: %v", repo.IndexURL, err))
+		if sy != nil {
+			if _, err := sy.SyncRepository(ctx, id); err != nil {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("repository %s was added but could not be synced: %v", repo.IndexURL, err))
+			}
 		}
+	}
+	if len(archive.Extensions) == 0 {
+		return stats
+	}
+	if sy == nil || sc == nil || strings.TrimSpace(extensionsDir) == "" {
+		stats.failed = len(archive.Extensions)
+		stats.warnings = append(stats.warnings, "installed extensions were not restored because the extension service is unavailable")
+		return stats
 	}
 	sideloadID, err := ensurePortableSideloadRepository(ctx, db)
 	if err != nil {
