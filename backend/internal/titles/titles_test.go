@@ -142,8 +142,14 @@ func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mEnglish.ID == mPortuguese.ID {
-		t.Fatal("two language variants with distinct source IDs were collapsed into one source")
+	if mEnglish.ID != mPortuguese.ID {
+		t.Fatalf("language variants of the same package entry created separate titles: English=%d Portuguese=%d", mEnglish.ID, mPortuguese.ID)
+	}
+	if srcEnglish.ID == srcPortuguese.ID {
+		t.Fatal("two language variants with distinct source IDs were collapsed into one source row")
+	}
+	if srcPortuguese.Priority <= srcEnglish.Priority {
+		t.Fatalf("second language source priority = %d, want after active source priority %d", srcPortuguese.Priority, srcEnglish.Priority)
 	}
 	f.chapters(srcPortuguese, 1, 2)
 
