@@ -367,6 +367,9 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 	m.mu.Unlock()
 	m.lifecycleMu.Unlock()
 	if err != nil {
+		if m.currentMode() != ModeManaged || m.closed.Load() {
+			return err
+		}
 		m.setErr(err.Error())
 		return err
 	}
