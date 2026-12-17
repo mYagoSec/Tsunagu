@@ -750,8 +750,8 @@ func (s *Syncer) PersistExtensionVariants(ctx context.Context, ext sqlcgen.Exten
 	}
 	defer tx.Rollback()
 	qtx := s.q.WithTx(tx)
-	if err := qtx.DeleteExtensionSourceVariants(ctx, ext.PackageName); err != nil {
-		log.Printf("sync: clearing source variants for %s failed: %v", ext.PackageName, err)
+	if err := qtx.MarkExtensionSourceVariantsUnavailable(ctx, ext.PackageName); err != nil {
+		log.Printf("sync: marking previous source variants unavailable for %s failed: %v", ext.PackageName, err)
 		return ext
 	}
 	for i, source := range loaded {
@@ -1063,6 +1063,9 @@ func (s *Syncer) extensionForMediaSource(ctx context.Context, src sqlcgen.MediaS
 	if sourceID != 0 {
 		variant, variantErr := s.q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
 		if variantErr == nil {
+			if !variant.ExtensionID.Valid {
+				return sqlcgen.Extension{}, 0, fmt.Errorf("source variant %s/%d is not registered by the installed extension", ext.PackageName, sourceID)
+			}
 			ext.Lang = variant.Lang
 			ext.SupportsLatest = variant.SupportsLatest
 			ext.BaseUrl = variant.BaseUrl

@@ -80,7 +80,7 @@ SELECT s.id, s.media_id, s.kind, s.extension_id,
     s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist,
     s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
     s.legacy_source_id AS legacy_source_id,
-    CAST(COALESCE(e.installed AND e.enabled, FALSE) AS BOOLEAN) AS available,
+    CAST(COALESCE(e.installed AND e.enabled AND (s.legacy_source_id IS NULL OR v.extension_id IS NOT NULL), FALSE) AS BOOLEAN) AS available,
     CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
     COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
     COALESCE(v.lang, e.lang) AS extension_lang

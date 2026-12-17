@@ -10,6 +10,15 @@ func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName
     return err
 }
 
+func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, packageName string) error {
+	_, err := q.db.ExecContext(ctx, `
+		UPDATE extension_source_variants
+		SET extension_id = NULL, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		WHERE package_name = ?
+	`, packageName)
+	return err
+}
+
 func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
     _, err := q.db.ExecContext(ctx, `
         INSERT INTO extension_source_variants
