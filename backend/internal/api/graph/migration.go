@@ -37,11 +37,13 @@ func (r *Resolver) migrateOne(ctx context.Context, fromID int64, toExtensionID, 
 const migrationTimeout = 3 * time.Minute
 
 type migrations struct {
-	mu      sync.Mutex
-	job     *model.MigrationJob
-	cancel  context.CancelFunc
-	seq     int
-	migrate func(ctx context.Context, fromID int64, toExtensionID, toExternalID string) (sqlcgen.Medium, error)
+	mu            sync.Mutex
+	job           *model.MigrationJob
+	cancel        context.CancelFunc
+	cancelItem    context.CancelFunc
+	activeMediaID string
+	seq           int
+	migrate       func(ctx context.Context, fromID int64, toExtensionID, toExternalID string) (sqlcgen.Medium, error)
 }
 
 var errMigrationRunning = errors.New("a migration is already running; wait for it or cancel it first")
@@ -112,6 +114,8 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, ids []int
 		now := time.Now()
 		jobs.job.Running = false
 		jobs.job.FinishedAt = &now
+		jobs.cancelItem = nil
+		jobs.activeMediaID = ""
 		for _, it := range jobs.job.Items {
 			if it.State == model.MigrationItemStatePending {
 				it.State = model.MigrationItemStateSkipped
@@ -125,26 +129,40 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, ids []int
 		if ctx.Err() != nil {
 			return
 		}
+		// Prepare the per-title context before exposing MIGRATING so a cancel
+		// request can never observe an active item without a cancel function.
+		itemCtx, cancelItem := context.WithTimeout(ctx, migrationTimeout)
 		jobs.mu.Lock()
 		item := jobs.job.Items[i]
+		if item.State == model.MigrationItemStateSkipped {
+			jobs.mu.Unlock()
+			cancelItem()
+			continue
+		}
 		item.State = model.MigrationItemStateMigrating
+		jobs.activeMediaID = item.MediaID
+		jobs.cancelItem = cancelItem
 		to, toExt := item.ToExternalID, item.ToExtensionID
 		jobs.mu.Unlock()
 
 		// The old title's source, for apps that key per-title settings by it.
 		var fromExt, fromExternal, title string
-		if old, err := r.Q.GetMedia(ctx, id); err == nil {
+		if old, err := r.Q.GetMedia(itemCtx, id); err == nil {
 			title, fromExternal = old.Title, old.ExternalID
 			if old.ExtensionID.Valid {
 				fromExt = strconv.FormatInt(old.ExtensionID.Int64, 10)
 			}
 		}
 
-		itemCtx, cancel := context.WithTimeout(ctx, migrationTimeout)
 		m, err := jobs.migrate(itemCtx, id, toExt, to)
-		cancel()
+		itemCtxErr := itemCtx.Err()
+		cancelItem()
 
 		jobs.mu.Lock()
+		if jobs.activeMediaID == item.MediaID {
+			jobs.activeMediaID = ""
+			jobs.cancelItem = nil
+		}
 		item.Title = title
 		if fromExt != "" {
 			item.FromExtensionID = &fromExt
@@ -160,8 +178,9 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, ids []int
 				ext := strconv.FormatInt(m.ExtensionID.Int64, 10)
 				item.ToExtensionID = ext
 			}
-		case ctx.Err() != nil:
-			item.State = model.MigrationItemStateSkipped // cancelled mid-title; the title stays where it was
+		case ctx.Err() != nil || errors.Is(itemCtxErr, context.Canceled):
+			msg := "the title was cancelled and kept on its previous source"
+			item.State, item.Error = model.MigrationItemStateSkipped, &msg
 		default:
 			msg := err.Error()
 			if errors.Is(err, context.DeadlineExceeded) {
@@ -173,6 +192,34 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, ids []int
 		jobs.job.Done++
 		jobs.mu.Unlock()
 	}
+}
+
+// cancelMigrationItem stops only the requested title. A pending item is
+// skipped immediately; an active item gets its own context cancelled. The
+// parent job context remains live so subsequent items can continue.
+func (r *Resolver) cancelMigrationItem(mediaID string) *model.MigrationJob {
+	jobs := r.migrationJobs()
+	jobs.mu.Lock()
+	if jobs.job != nil && jobs.job.Running {
+		for _, item := range jobs.job.Items {
+			if item.MediaID != mediaID {
+				continue
+			}
+			switch item.State {
+			case model.MigrationItemStatePending:
+				msg := "cancelled individually before migration"
+				item.State, item.Error = model.MigrationItemStateSkipped, &msg
+				jobs.job.Done++
+			case model.MigrationItemStateMigrating:
+				if jobs.activeMediaID == mediaID && jobs.cancelItem != nil {
+					jobs.cancelItem()
+				}
+			}
+			break
+		}
+	}
+	jobs.mu.Unlock()
+	return jobs.snapshot()
 }
 
 func (r *Resolver) cancelMigration() *model.MigrationJob {

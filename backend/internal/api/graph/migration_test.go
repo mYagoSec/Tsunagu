@@ -117,3 +117,67 @@ func TestMigrationJobCancelsAndRefusesASecond(t *testing.T) {
 	}
 	waitFinished(t, r)
 }
+
+
+func TestMigrationJobCancelsOnePendingItemAndContinues(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	r := migrationResolver(t, func(ctx context.Context, id int64, ext, external string) (sqlcgen.Medium, error) {
+		if id == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return sqlcgen.Medium{}, ctx.Err()
+			}
+		}
+		return sqlcgen.Medium{ID: 100 + id}, nil
+	})
+	if _, err := r.startMigration(items(3)); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	partial := r.cancelMigrationItem("2")
+	if partial.Items[1].State != model.MigrationItemStateSkipped {
+		t.Fatalf("pending item state = %s, want SKIPPED", partial.Items[1].State)
+	}
+	close(release)
+	job := waitFinished(t, r)
+	if job.Cancelled || job.Done != 3 || job.Failed != 0 {
+		t.Fatalf("job should continue around one skipped title: %+v", job)
+	}
+	if job.Items[0].State != model.MigrationItemStateMigrated ||
+		job.Items[1].State != model.MigrationItemStateSkipped ||
+		job.Items[2].State != model.MigrationItemStateMigrated {
+		t.Fatalf("unexpected item states: %s, %s, %s", job.Items[0].State, job.Items[1].State, job.Items[2].State)
+	}
+}
+
+func TestMigrationJobCancelsActiveItemAndContinues(t *testing.T) {
+	started := make(chan struct{})
+	r := migrationResolver(t, func(ctx context.Context, id int64, ext, external string) (sqlcgen.Medium, error) {
+		if id == 1 {
+			close(started)
+			<-ctx.Done()
+			return sqlcgen.Medium{}, ctx.Err()
+		}
+		return sqlcgen.Medium{ID: 100 + id}, nil
+	})
+	if _, err := r.startMigration(items(3)); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	partial := r.cancelMigrationItem("1")
+	if !partial.Running {
+		t.Fatal("cancelling one active title must not stop the whole job")
+	}
+	job := waitFinished(t, r)
+	if job.Cancelled || job.Done != 3 || job.Failed != 0 {
+		t.Fatalf("job should continue after active-title cancellation: %+v", job)
+	}
+	if job.Items[0].State != model.MigrationItemStateSkipped ||
+		job.Items[1].State != model.MigrationItemStateMigrated ||
+		job.Items[2].State != model.MigrationItemStateMigrated {
+		t.Fatalf("unexpected item states: %s, %s, %s", job.Items[0].State, job.Items[1].State, job.Items[2].State)
+	}
+}

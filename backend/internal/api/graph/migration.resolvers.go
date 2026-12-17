@@ -14,7 +14,10 @@ func (r *mutationResolver) StartMigration(ctx context.Context, items []*model.Mi
 	return r.startMigration(items)
 }
 
-func (r *mutationResolver) CancelMigration(ctx context.Context) (*model.MigrationJob, error) {
+func (r *mutationResolver) CancelMigration(ctx context.Context, mediaID *string) (*model.MigrationJob, error) {
+	if mediaID != nil && *mediaID != "" {
+		return r.cancelMigrationItem(*mediaID), nil
+	}
 	return r.cancelMigration(), nil
 }
 

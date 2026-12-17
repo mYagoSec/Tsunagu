@@ -400,7 +400,7 @@ type ComplexityRoot struct {
 		AllowSyncFirewall          func(childComplexity int) int
 		ApplyMetadataMatch         func(childComplexity int, mediaID string, providerID string, provider *string) int
 		BindTrack                  func(childComplexity int, mediaID string, trackerKey string, remoteID string) int
-		CancelMigration            func(childComplexity int) int
+		CancelMigration            func(childComplexity int, mediaID *string) int
 		ClearDownloads             func(childComplexity int, status []model.DownloadStatus) int
 		ClearImageCache            func(childComplexity int) int
 		ClearReadingHistory        func(childComplexity int, mediaID *string) int
@@ -1010,7 +1010,7 @@ type MutationResolver interface {
 	ClearReadingHistory(ctx context.Context, mediaID *string) (int32, error)
 	ResetReadingStats(ctx context.Context) (bool, error)
 	StartMigration(ctx context.Context, items []*model.MigrationItemInput) (*model.MigrationJob, error)
-	CancelMigration(ctx context.Context) (*model.MigrationJob, error)
+	CancelMigration(ctx context.Context, mediaID *string) (*model.MigrationJob, error)
 	DismissDuplicate(ctx context.Context, mediaID string, otherMediaID string) (bool, error)
 	StartDownloadsMove(ctx context.Context, newPath string, migrate bool) (*model.DownloadsMoveJob, error)
 	RestoreDatabaseBackup(ctx context.Context, name string) (bool, error)
@@ -2752,7 +2752,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			break
 		}
 
-		return e.ComplexityRoot.Mutation.CancelMigration(childComplexity), true
+		args, err := ec.field_Mutation_cancelMigration_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CancelMigration(childComplexity, args["mediaId"].(*string)), true
 	case "Mutation.clearDownloads":
 		if e.ComplexityRoot.Mutation.ClearDownloads == nil {
 			break
@@ -8421,6 +8426,20 @@ func (ec *executionContext) field_Mutation_startMigration_args(ctx context.Conte
 		return nil, err
 	}
 	args["items"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_cancelMigration_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOID2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["mediaId"] = arg0
 	return args, nil
 }
 
@@ -18812,7 +18831,8 @@ func (ec *executionContext) _Mutation_cancelMigration(ctx context.Context, field
 			return ec.fieldContext_Mutation_cancelMigration(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return ec.Resolvers.Mutation().CancelMigration(ctx)
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().CancelMigration(ctx, fc.Args["mediaId"].(*string))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.MigrationJob) graphql.Marshaler {
@@ -18822,7 +18842,7 @@ func (ec *executionContext) _Mutation_cancelMigration(ctx context.Context, field
 		false,
 	)
 }
-func (ec *executionContext) fieldContext_Mutation_cancelMigration(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_Mutation_cancelMigration(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "Mutation",
 		Field:      field,
@@ -18831,6 +18851,17 @@ func (ec *executionContext) fieldContext_Mutation_cancelMigration(_ context.Cont
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_MigrationJob(ctx, field)
 		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_cancelMigration_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
 	}
 	return fc, nil
 }
