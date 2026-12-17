@@ -103,7 +103,9 @@ class ExtensionServiceImpl(
             }
             val builder = Sandbox.ExtensionList.newBuilder()
             results.forEach { (toLoad, result) ->
-                result.onSuccess { loaded -> builder.addExtensions(toExtensionProto(loaded)) }
+                result.onSuccess { loaded -> loaded.sources.forEach { source ->
+                    builder.addExtensions(toExtensionProto(loaded.copy(source = source)))
+                } }
                     .onFailure { e -> logger.error(e) { "failed to load extension ${toLoad.extensionId}" } }
             }
             responseObserver.onNext(builder.build())
@@ -119,7 +121,9 @@ class ExtensionServiceImpl(
         responseObserver: StreamObserver<Sandbox.ExtensionList>,
     ) {
         val builder = Sandbox.ExtensionList.newBuilder()
-        registry.list().forEach { ext -> builder.addExtensions(toExtensionProto(ext)) }
+        registry.list().forEach { ext -> ext.sources.forEach { source ->
+            builder.addExtensions(toExtensionProto(ext.copy(source = source)))
+        } }
         responseObserver.onNext(builder.build())
         responseObserver.onCompleted()
     }
