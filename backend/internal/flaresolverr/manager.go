@@ -37,7 +37,9 @@ type Manager struct {
 
 	mu          sync.Mutex
 	startMu     sync.Mutex
+	installMu   sync.Mutex
 	cmd         *exec.Cmd
+	cmdDone     chan struct{}
 	port        int
 	mode        string
 	externalURL string
@@ -45,15 +47,59 @@ type Manager struct {
 	errMu   sync.Mutex
 	lastErr string
 
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	background      sync.WaitGroup
+	closed          atomic.Bool
+
 	downloading atomic.Bool
 	permille    atomic.Uint64
 }
 
 func NewManager(dir string) *Manager {
-	return &Manager{dir: dir, port: solverPort, mode: ModeDisabled}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Manager{
+		dir: dir, port: solverPort, mode: ModeDisabled,
+		lifecycleCtx: ctx, lifecycleCancel: cancel,
+	}
+}
+
+// goBackground registers work before launching it. Shutdown closes this gate
+// under the same mutex before waiting, so no goroutine can be added after Wait.
+func (m *Manager) goBackground(fn func(context.Context)) bool {
+	m.lifecycleMu.Lock()
+	if m.closed.Load() {
+		m.lifecycleMu.Unlock()
+		return false
+	}
+	m.background.Add(1)
+	ctx := m.lifecycleCtx
+	m.lifecycleMu.Unlock()
+
+	go func() {
+		defer m.background.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
+func (m *Manager) withLifecycle(ctx context.Context) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	combined, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(m.lifecycleCtx, cancel)
+	return combined, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (m *Manager) ApplyConfig(mode, externalURL string) {
+	if m.closed.Load() {
+		return
+	}
 	if mode != ModeExternal && mode != ModeManaged {
 		mode = ModeDisabled
 	}
@@ -88,14 +134,14 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 // startManagedAsync keeps FlareSolverr available from the moment Tsunagu starts,
 // without delaying the HTTP server's startup.
 func (m *Manager) startManagedAsync() {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	m.goBackground(func(lifecycle context.Context) {
+		ctx, cancel := context.WithTimeout(lifecycle, 45*time.Second)
 		defer cancel()
-		if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged {
+		if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged && !m.closed.Load() {
 			m.setErr(err.Error())
 			log.Printf("flaresolverr: could not start managed service: %v", err)
 		}
-	}()
+	})
 }
 
 func (m *Manager) currentMode() string {
@@ -152,6 +198,9 @@ func (m *Manager) EffectiveURL() string {
 }
 
 func (m *Manager) Install(ctx context.Context) error {
+	if m.closed.Load() {
+		return fmt.Errorf("FlareSolverr manager is shutting down")
+	}
 	a, ok := platformAsset()
 	if !ok {
 		return fmt.Errorf("no managed FlareSolverr build for %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -168,23 +217,39 @@ func (m *Manager) Install(ctx context.Context) error {
 	}
 	m.permille.Store(0)
 	m.setErr("")
-	go func() {
+	started := m.goBackground(func(lifecycle context.Context) {
 		defer m.downloading.Store(false)
-		if err := m.doInstall(context.Background(), a); err != nil {
+		m.installMu.Lock()
+		defer m.installMu.Unlock()
+
+		if err := lifecycle.Err(); err != nil {
+			return
+		}
+		if err := m.doInstall(lifecycle, a); err != nil {
+			if lifecycle.Err() != nil || m.closed.Load() {
+				return
+			}
 			log.Printf("flaresolverr: install failed: %v", err)
 			m.setErr(err.Error())
 			_ = os.RemoveAll(m.dir)
 			return
 		}
+		if lifecycle.Err() != nil || m.closed.Load() {
+			return
+		}
 		if m.currentMode() == ModeManaged {
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			startCtx, cancel := context.WithTimeout(lifecycle, 45*time.Second)
 			defer cancel()
-			if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged {
+			if err := m.EnsureRunning(startCtx); err != nil && m.currentMode() == ModeManaged && !m.closed.Load() {
 				log.Printf("flaresolverr: installed but could not start: %v", err)
 				m.setErr(err.Error())
 			}
 		}
-	}()
+	})
+	if !started {
+		m.downloading.Store(false)
+		return fmt.Errorf("FlareSolverr manager is shutting down")
+	}
 	return nil
 }
 
@@ -220,20 +285,26 @@ func (m *Manager) doInstall(ctx context.Context, a asset) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	switch a.archive {
 	case "tar.gz":
-		if err := extractTarGz(tmp, m.dir); err != nil {
+		if err := extractTarGz(ctx, tmp, m.dir); err != nil {
 			return err
 		}
 	case "zip":
-		if err := extractZip(tmp, m.dir); err != nil {
+		if err := extractZip(ctx, tmp, m.dir); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("unknown archive type %q", a.archive)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	bin := filepath.Join(m.dir, a.binRel)
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("extracted archive is missing %s", a.binRel)
@@ -245,17 +316,37 @@ func (m *Manager) doInstall(ctx context.Context, a asset) error {
 }
 
 func (m *Manager) EnsureRunning(ctx context.Context) error {
+	ctx, cancel := m.withLifecycle(ctx)
+	defer cancel()
+
 	// Serialize the full start + health-check cycle. A second caller must not
 	// report success merely because the first caller has spawned an unready process.
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 
+	if m.closed.Load() {
+		return fmt.Errorf("FlareSolverr manager is shutting down")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.currentMode() != ModeManaged {
 		return fmt.Errorf("managed solver not enabled")
 	}
 	if !m.Installed() {
 		return fmt.Errorf("FlareSolverr is not installed")
 	}
+	// Never adopt a process that happens to answer on the managed port. Only
+	// the child process created by this manager counts as Managed.
+	m.mu.Lock()
+	alreadyRunning := m.cmd != nil
+	m.mu.Unlock()
+	if !alreadyRunning && m.pingLocal(ctx) {
+		err := fmt.Errorf("port %d is already serving FlareSolverr; close it or switch to External mode", m.port)
+		m.setErr(err.Error())
+		return err
+	}
+
 	m.mu.Lock()
 	var err error
 	if m.cmd == nil {
@@ -268,7 +359,7 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 	}
 	if err := m.waitHealthy(ctx, 45*time.Second); err != nil {
 		m.stop()
-		if m.currentMode() != ModeManaged {
+		if m.currentMode() != ModeManaged || m.closed.Load() {
 			return fmt.Errorf("managed solver was disabled while starting")
 		}
 		m.setErr(err.Error())
@@ -279,7 +370,7 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		m.setErr(err.Error())
 		return err
 	}
-	if m.currentMode() != ModeManaged {
+	if m.currentMode() != ModeManaged || m.closed.Load() {
 		return fmt.Errorf("managed solver was disabled while starting")
 	}
 	m.setErr("")
@@ -304,15 +395,19 @@ func (m *Manager) startLocked() error {
 		return err
 	}
 	m.cmd = cmd
-	go func(c *exec.Cmd) {
+	done := make(chan struct{})
+	m.cmdDone = done
+	go func(c *exec.Cmd, processDone chan struct{}) {
+		defer close(processDone)
 		err := c.Wait()
 		m.mu.Lock()
 		unexpected := m.cmd == c
 		if unexpected {
 			m.cmd = nil
+			m.cmdDone = nil
 		}
 		m.mu.Unlock()
-		if unexpected && m.currentMode() == ModeManaged {
+		if unexpected && m.currentMode() == ModeManaged && !m.closed.Load() {
 			message := "FlareSolverr stopped unexpectedly"
 			if err != nil {
 				message += ": " + err.Error()
@@ -320,15 +415,27 @@ func (m *Manager) startLocked() error {
 			m.setErr(message)
 			log.Printf("flaresolverr: %s", message)
 		}
-	}(cmd)
+	}(cmd, done)
 	return nil
 }
 
 func (m *Manager) waitHealthy(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.currentMode() != ModeManaged {
+			return fmt.Errorf("managed solver was disabled while starting")
+		}
+		if !m.Running() {
+			return fmt.Errorf("managed FlareSolverr process exited before becoming healthy")
+		}
 		if m.pingLocal(ctx) {
-			return nil
+			if m.Running() {
+				return nil
+			}
+			return fmt.Errorf("managed FlareSolverr process exited during its health check")
 		}
 		select {
 		case <-ctx.Done():
@@ -411,20 +518,38 @@ func reportedVersion(ctx context.Context, base string) *string {
 func (m *Manager) stop() {
 	m.mu.Lock()
 	c := m.cmd
+	done := m.cmdDone
 	m.cmd = nil
+	m.cmdDone = nil
 	m.mu.Unlock()
 	if c != nil && c.Process != nil {
 		if err := killTree(c); err != nil {
 			_ = c.Process.Kill()
 		}
-		// startLocked already owns the single cmd.Wait goroutine, which reaps
-		// this process and its Chrome children after the kill.
+	}
+	// Wait until the sole cmd.Wait owner has reaped the child process.
+	if done != nil {
+		<-done
 	}
 }
 
-func (m *Manager) Shutdown() { m.stop() }
+func (m *Manager) Shutdown() {
+	m.lifecycleMu.Lock()
+	if m.closed.CompareAndSwap(false, true) {
+		m.lifecycleCancel()
+	}
+	m.lifecycleMu.Unlock()
+
+	// No more tasks can be registered after closed is set under lifecycleMu.
+	m.background.Wait()
+	m.stop()
+}
 
 func (m *Manager) Uninstall() error {
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 	m.stop()
 	m.setErr("")
 	return os.RemoveAll(m.dir)
@@ -581,7 +706,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func extractTarGz(archivePath, dest string) error {
+func extractTarGz(ctx context.Context, archivePath, dest string) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -594,6 +719,9 @@ func extractTarGz(archivePath, dest string) error {
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			return nil
@@ -618,7 +746,7 @@ func extractTarGz(archivePath, dest string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
+			if _, err := io.Copy(out, contextReader{ctx: ctx, reader: tr}); err != nil {
 				out.Close()
 				return err
 			}
@@ -627,13 +755,16 @@ func extractTarGz(archivePath, dest string) error {
 	}
 }
 
-func extractZip(archivePath, dest string) error {
+func extractZip(ctx context.Context, archivePath, dest string) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
 	for _, zf := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		target, ok := safeJoin(dest, zf.Name)
 		if !ok {
 			continue
@@ -656,7 +787,7 @@ func extractZip(archivePath, dest string) error {
 			rc.Close()
 			return err
 		}
-		if _, err := io.Copy(out, rc); err != nil {
+		if _, err := io.Copy(out, contextReader{ctx: ctx, reader: rc}); err != nil {
 			out.Close()
 			rc.Close()
 			return err
@@ -665,6 +796,18 @@ func extractZip(archivePath, dest string) error {
 		rc.Close()
 	}
 	return nil
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 func safeJoin(base, name string) (string, bool) {
