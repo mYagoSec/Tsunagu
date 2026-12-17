@@ -347,12 +347,25 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		return err
 	}
 
+	// Serialize child creation with Shutdown. If shutdown wins this lock,
+	// no managed process can be spawned after it has closed the lifecycle.
+	m.lifecycleMu.Lock()
+	if m.closed.Load() || ctx.Err() != nil {
+		m.lifecycleMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fmt.Errorf("FlareSolverr manager is shutting down")
+	}
 	m.mu.Lock()
 	var err error
-	if m.cmd == nil {
+	if m.mode != ModeManaged {
+		err = fmt.Errorf("managed solver was disabled while starting")
+	} else if m.cmd == nil {
 		err = m.startLocked()
 	}
 	m.mu.Unlock()
+	m.lifecycleMu.Unlock()
 	if err != nil {
 		m.setErr(err.Error())
 		return err
