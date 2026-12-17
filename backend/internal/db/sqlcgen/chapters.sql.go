@@ -414,7 +414,14 @@ SELECT
     s.external_id AS source_entry_id,
     m.title AS library_title,
     m.content_type AS content_type,
-    e.package_name AS extension_package_name,
+    CASE
+      WHEN COALESCE(NULLIF(e.package_name, ''), NULLIF(s.package_name, '')) IS NULL THEN ''
+      WHEN s.legacy_source_id IS NOT NULL AND s.legacy_source_id != 0
+        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(s.legacy_source_id AS TEXT)
+      WHEN e.source_id IS NOT NULL AND e.source_id != 0
+        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(e.source_id AS TEXT)
+      ELSE COALESCE(NULLIF(e.package_name, ''), s.package_name, '')
+    END AS extension_package_name,
     -- Another chapter would get the same folder name.
     CAST(EXISTS (
         SELECT 1 FROM chapters o
@@ -423,7 +430,7 @@ SELECT
 FROM chapters c
 JOIN media m ON m.id = c.media_id
 JOIN media_sources s ON s.id = c.source_id
-JOIN extensions e ON e.id = s.extension_id
+LEFT JOIN extensions e ON e.id = s.extension_id
 WHERE c.id = ?
 `
 

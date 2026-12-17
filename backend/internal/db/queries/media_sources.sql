@@ -1,14 +1,18 @@
 -- name: CreateMediaSource :one
 INSERT INTO media_sources (media_id, kind, extension_id, extension_name, package_name, external_id, title,
-    cover_url, description, status, author, artist, priority)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    cover_url, description, status, author, artist, priority, legacy_source_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetMediaSource :one
 SELECT * FROM media_sources WHERE id = ?;
 
 -- name: GetMediaSourceByIdentity :one
-SELECT * FROM media_sources WHERE kind = 'extension' AND package_name = ? AND external_id = ?;
+SELECT * FROM media_sources
+WHERE kind = 'extension' AND package_name = ? AND external_id = ?
+  AND (legacy_source_id = ? OR legacy_source_id IS NULL)
+ORDER BY CASE WHEN legacy_source_id = ? THEN 0 ELSE 1 END, id
+LIMIT 1;
 
 -- name: GetLocalMediaSource :one
 SELECT * FROM media_sources WHERE media_id = ? AND kind = 'local';
@@ -69,7 +73,8 @@ SELECT CAST(EXISTS (SELECT 1 FROM media WHERE sync_key = sqlc.arg(key))
 -- Every source of the given titles in order, with its extension's install state and chapter count.
 SELECT sqlc.embed(s),
     CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
-    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count
+    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
+    e.icon_url AS extension_icon_url
 FROM media_sources s LEFT JOIN extensions e ON e.id = s.extension_id
 WHERE s.media_id IN (sqlc.slice('media_ids'))
 ORDER BY s.media_id, s.priority;

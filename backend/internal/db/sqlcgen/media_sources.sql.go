@@ -28,9 +28,9 @@ func (q *Queries) AddMediaSyncAlias(ctx context.Context, arg AddMediaSyncAliasPa
 
 const createMediaSource = `-- name: CreateMediaSource :one
 INSERT INTO media_sources (media_id, kind, extension_id, extension_name, package_name, external_id, title,
-    cover_url, description, status, author, artist, priority)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at
+    cover_url, description, status, author, artist, priority, legacy_source_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
 `
 
 type CreateMediaSourceParams struct {
@@ -47,6 +47,7 @@ type CreateMediaSourceParams struct {
 	Author        sql.NullString `json:"author"`
 	Artist        sql.NullString `json:"artist"`
 	Priority      int64          `json:"priority"`
+	LegacySourceID sql.NullInt64 `json:"legacy_source_id"`
 }
 
 func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourceParams) (MediaSource, error) {
@@ -64,6 +65,7 @@ func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourcePa
 		arg.Author,
 		arg.Artist,
 		arg.Priority,
+		arg.LegacySourceID,
 	)
 	var i MediaSource
 	err := row.Scan(
@@ -84,6 +86,7 @@ func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourcePa
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
@@ -122,6 +125,7 @@ func (q *Queries) GetLocalMediaSource(ctx context.Context, mediaID int64) (Media
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
@@ -156,16 +160,20 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 }
 
 const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
-SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at FROM media_sources WHERE kind = 'extension' AND package_name = ? AND external_id = ?
-`
+SELECT * FROM media_sources
+WHERE kind = 'extension' AND package_name = ? AND external_id = ?
+  AND (legacy_source_id = ? OR legacy_source_id IS NULL)
+ORDER BY CASE WHEN legacy_source_id = ? THEN 0 ELSE 1 END, id
+LIMIT 1`
 
 type GetMediaSourceByIdentityParams struct {
-	PackageName string `json:"package_name"`
-	ExternalID  string `json:"external_id"`
+	PackageName    string `json:"package_name"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
 }
 
 func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
-	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID)
+	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID)
 	var i MediaSource
 	err := row.Scan(
 		&i.ID,
@@ -262,18 +270,20 @@ func (q *Queries) ListMediaSources(ctx context.Context, mediaID int64) ([]MediaS
 }
 
 const listSourcesOfTitles = `-- name: ListSourcesOfTitles :many
-SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id,
     CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
-    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count
+    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
+    e.icon_url AS extension_icon_url
 FROM media_sources s LEFT JOIN extensions e ON e.id = s.extension_id
 WHERE s.media_id IN (/*SLICE:media_ids*/?)
 ORDER BY s.media_id, s.priority
 `
 
 type ListSourcesOfTitlesRow struct {
-	MediaSource  MediaSource `json:"media_source"`
-	Available    bool        `json:"available"`
-	ChapterCount int64       `json:"chapter_count"`
+	MediaSource      MediaSource  `json:"media_source"`
+	Available        bool         `json:"available"`
+	ChapterCount     int64        `json:"chapter_count"`
+	ExtensionIconURL sql.NullString `json:"extension_icon_url"`
 }
 
 // Every source of the given titles in order, with its extension's install state and chapter count.
@@ -314,8 +324,10 @@ func (q *Queries) ListSourcesOfTitles(ctx context.Context, mediaIds []int64) ([]
 			&i.MediaSource.AddedAt,
 			&i.MediaSource.ChaptersSyncedAt,
 			&i.MediaSource.ExtensionRemovedAt,
+			&i.MediaSource.LegacySourceID,
 			&i.Available,
 			&i.ChapterCount,
+			&i.ExtensionIconURL,
 		); err != nil {
 			return nil, err
 		}
@@ -437,20 +449,22 @@ UPDATE media_sources SET
     description = COALESCE(NULLIF(?4, ''), description),
     status      = COALESCE(NULLIF(?5, ''), status),
     author      = COALESCE(NULLIF(?6, ''), author),
-    artist      = COALESCE(NULLIF(?7, ''), artist)
-WHERE id = ?8
-RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at
+    artist      = COALESCE(NULLIF(?7, ''), artist),
+    legacy_source_id = COALESCE(legacy_source_id, ?8)
+WHERE id = ?9
+RETURNING *
 `
 
 type UpdateMediaSourceListingParams struct {
-	ExtensionName string      `json:"extension_name"`
-	Title         interface{} `json:"title"`
-	CoverUrl      interface{} `json:"cover_url"`
-	Description   interface{} `json:"description"`
-	Status        interface{} `json:"status"`
-	Author        interface{} `json:"author"`
-	Artist        interface{} `json:"artist"`
-	ID            int64       `json:"id"`
+	ExtensionName  string         `json:"extension_name"`
+	Title          interface{}    `json:"title"`
+	CoverUrl       interface{}    `json:"cover_url"`
+	Description    interface{}    `json:"description"`
+	Status         interface{}    `json:"status"`
+	Author         interface{}    `json:"author"`
+	Artist         interface{}    `json:"artist"`
+	LegacySourceID sql.NullInt64  `json:"legacy_source_id"`
+	ID             int64          `json:"id"`
 }
 
 // What the source says about its entry; fields a listing leaves out keep what was there.
@@ -463,6 +477,7 @@ func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaS
 		arg.Status,
 		arg.Author,
 		arg.Artist,
+		arg.LegacySourceID,
 		arg.ID,
 	)
 	var i MediaSource
@@ -484,6 +499,7 @@ func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaS
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }

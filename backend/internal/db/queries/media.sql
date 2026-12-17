@@ -37,7 +37,10 @@ SELECT * FROM media WHERE id = ?;
 -- name: GetMediaBySource :one
 -- The title a source's entry belongs to, whether or not it is the title's active source.
 SELECT m.* FROM media m JOIN media_sources s ON s.media_id = m.id
-WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?;
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
+  AND (s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0 ELSE 1 END, s.id
+LIMIT 1;
 
 -- name: ListMediaByIDs :many
 SELECT * FROM media WHERE id IN (sqlc.slice('ids'));
