@@ -727,7 +727,22 @@ func (s *Syncer) PersistExtensionVariants(ctx context.Context, ext sqlcgen.Exten
 	if len(loaded) == 0 {
 		return ext
 	}
-	preferredIndex := len(loaded) - 1
+	preferredIndex := -1
+	for i, source := range loaded {
+		if source == nil || source.GetSourceId() == 0 {
+			continue
+		}
+		if preferredIndex == -1 {
+			preferredIndex = i
+		}
+		if strings.EqualFold(strings.TrimSpace(source.GetLang()), "en") {
+			preferredIndex = i
+			break
+		}
+	}
+	if preferredIndex < 0 {
+		return ext
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		log.Printf("sync: begin source-variant transaction for %s failed: %v", ext.PackageName, err)
@@ -895,6 +910,7 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 	if sourceID == 0 {
 		sourceID = ext.SourceID
 	}
+	ext.SourceID = sourceID
 	if sourceID != 0 {
 		variant, vErr := s.q.GetExtensionSourceVariant(ctx, packageName, sourceID)
 		if vErr == nil {
@@ -942,12 +958,18 @@ func (s *Syncer) SetInLibrary(ctx context.Context, c *sandbox.Client, mediaID in
 	}
 
 	if inLibrary && !m.DetailsFetchedAt.Valid && m.ExtensionID.Valid {
-		ext, err := s.q.GetExtension(ctx, m.ExtensionID.Int64)
+		sources, err := s.q.ListMediaSources(ctx, mediaID)
 		if err != nil {
-			return sqlcgen.Medium{}, fmt.Errorf("get extension %d: %w", m.ExtensionID.Int64, err)
+			return sqlcgen.Medium{}, fmt.Errorf("list sources of media %d: %w", mediaID, err)
 		}
-		if _, err := s.ResolveMedia(ctx, c, ext.PackageName, m.ExternalID, true); err != nil {
-			return sqlcgen.Medium{}, err
+		if len(sources) > 0 && sources[0].Kind == "extension" && sources[0].ExtensionID.Valid {
+			ext, sourceID, err := s.extensionForMediaSource(ctx, sources[0])
+			if err != nil {
+				return sqlcgen.Medium{}, err
+			}
+			if _, err := s.ResolveMediaForSource(ctx, c, ext.PackageName, sourceID, sources[0].ExternalID, true); err != nil {
+				return sqlcgen.Medium{}, err
+			}
 		}
 	}
 
@@ -1024,6 +1046,33 @@ func chapterNumber(ch sqlcgen.Chapter) float64 {
 	return 0
 }
 
+
+func (s *Syncer) extensionForMediaSource(ctx context.Context, src sqlcgen.MediaSource) (sqlcgen.Extension, int64, error) {
+	if src.Kind != "extension" || !src.ExtensionID.Valid {
+		return sqlcgen.Extension{}, 0, fmt.Errorf("source %d has no installed extension", src.ID)
+	}
+	ext, err := s.q.GetExtension(ctx, src.ExtensionID.Int64)
+	if err != nil {
+		return sqlcgen.Extension{}, 0, fmt.Errorf("get extension %d for source %d: %w", src.ExtensionID.Int64, src.ID, err)
+	}
+	sourceID := ext.SourceID
+	if src.LegacySourceID.Valid && src.LegacySourceID.Int64 != 0 {
+		sourceID = src.LegacySourceID.Int64
+	}
+	ext.SourceID = sourceID
+	if sourceID != 0 {
+		variant, variantErr := s.q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		if variantErr == nil {
+			ext.Lang = variant.Lang
+			ext.SupportsLatest = variant.SupportsLatest
+			ext.BaseUrl = variant.BaseUrl
+		} else if !errors.Is(variantErr, sql.ErrNoRows) {
+			return sqlcgen.Extension{}, 0, fmt.Errorf("get source variant %s/%d: %w", ext.PackageName, sourceID, variantErr)
+		}
+	}
+	return ext, sourceID, nil
+}
+
 func (s *Syncer) RefreshMetadata(ctx context.Context, c *sandbox.Client, libraryEntryID int64, syncChapters bool) (sqlcgen.Medium, error) {
 	if _, err := s.q.GetMedia(ctx, libraryEntryID); err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get media %d: %w", libraryEntryID, err)
@@ -1038,13 +1087,13 @@ func (s *Syncer) RefreshMetadata(ctx context.Context, c *sandbox.Client, library
 		return sqlcgen.Medium{}, fmt.Errorf("library entry %d has no extension (extension was removed)", libraryEntryID)
 	}
 	active := sources[0]
-	ext, err := s.q.GetExtension(ctx, active.ExtensionID.Int64)
+	ext, sourceID, err := s.extensionForMediaSource(ctx, active)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get extension %d: %w", active.ExtensionID.Int64, err)
+		return sqlcgen.Medium{}, err
 	}
-	details, err := c.GetDetails(ctx, ext.PackageName, active.ExternalID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.PackageName, sourceID), active.ExternalID)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s: %w", ext.PackageName, active.ExternalID, err)
+		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", ext.PackageName, active.ExternalID, sourceID, err)
 	}
 	if _, err := s.upsertEntryFromDetails(ctx, c, ext, details); err != nil {
 		return sqlcgen.Medium{}, err
@@ -1175,9 +1224,15 @@ func (s *Syncer) hydrateNow(ctx context.Context, sc *sandbox.SupervisedClient, i
 	if err != nil || m.DetailsFetchedAt.Valid {
 		return
 	}
-	ext, err := s.q.GetExtension(ctx, m.ExtensionID.Int64)
+	sources, err := s.q.ListMediaSources(ctx, id)
+	if err != nil || len(sources) == 0 {
+		log.Printf("hydrate media %d: list sources: %v", id, err)
+		return
+	}
+	active := sources[0]
+	ext, sourceID, err := s.extensionForMediaSource(ctx, active)
 	if err != nil {
-		log.Printf("hydrate media %d: get extension %d: %v", id, m.ExtensionID.Int64, err)
+		log.Printf("hydrate media %d: %v", id, err)
 		return
 	}
 	c, err := sc.Ensure(ctx)
@@ -1185,9 +1240,9 @@ func (s *Syncer) hydrateNow(ctx context.Context, sc *sandbox.SupervisedClient, i
 		log.Printf("hydrate media %d: sandbox unavailable: %v", id, err)
 		return
 	}
-	details, err := c.GetDetails(ctx, ext.PackageName, m.ExternalID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.PackageName, sourceID), active.ExternalID)
 	if err != nil {
-		log.Printf("hydrate media %d: get details for %s/%s: %v", id, ext.PackageName, m.ExternalID, err)
+		log.Printf("hydrate media %d: get details for %s/%s@%d: %v", id, ext.PackageName, active.ExternalID, sourceID, err)
 		return
 	}
 	if _, err := s.upsertEntryFromDetails(ctx, c, ext, details); err != nil {

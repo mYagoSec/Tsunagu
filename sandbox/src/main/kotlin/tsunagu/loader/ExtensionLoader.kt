@@ -134,10 +134,12 @@ object ExtensionLoader {
             else -> sources.firstOrNull()
         } ?: throw ExtensionLoadException("$className did not register a supported source")
 
+        // Keep the compatibility default deterministic while retaining every language variant.
+        val orderedSources = listOf(preferred) + sources.filterNot { it === preferred }
         val contentType = ContentTypeClassifier.classify(preferred.javaClass)
             ?: throw ExtensionLoadException("could not classify content type for $className")
 
-        return LoadedExtension(packageName, preferred, classLoader, contentType, sources)
+        return LoadedExtension(packageName, preferred, classLoader, contentType, orderedSources)
     }
 
     private fun sourceClassName(doc: org.w3c.dom.Document, packageName: String): String {

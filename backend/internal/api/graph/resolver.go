@@ -76,7 +76,7 @@ func (r *Resolver) persistSupportsLatest(ctx context.Context, ext sqlcgen.Extens
 	if len(loaded.GetExtensions()) == 0 {
 		return ext
 	}
-	return r.Sy.PersistExtensionMeta(ctx, ext, loaded.GetExtensions()[0])
+	return r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 }
 
 func (r *mutationResolver) refreshMediaFull(ctx context.Context, c *sandbox.Client, id int64, syncChapters bool) (sqlcgen.Medium, error) {
