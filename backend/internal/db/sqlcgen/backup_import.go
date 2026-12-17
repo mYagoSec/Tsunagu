@@ -18,7 +18,7 @@ SELECT e.id, e.repository_id, e.package_name, e.name, e.version, e.content_type,
        COALESCE(v.source_id, e.source_id), COALESCE(v.base_url, e.base_url)
 FROM extensions e
 LEFT JOIN extension_source_variants v ON v.extension_id = e.id
-WHERE e.installed = TRUE AND COALESCE(v.source_id, e.source_id) != 0
+WHERE COALESCE(v.source_id, e.source_id) != 0
 ORDER BY e.name, COALESCE(v.lang, e.lang)`
 
 // ListExtensionsWithSourceIDForBackup includes installed and uninstalled extension
