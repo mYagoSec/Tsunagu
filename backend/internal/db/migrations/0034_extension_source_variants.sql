@@ -85,12 +85,6 @@ BEGIN
         (NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang, NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE)
     ON CONFLICT(package_name, source_id) DO UPDATE SET
         extension_id = excluded.extension_id,
-        name = excluded.name,
-        lang = excluded.lang,
-        icon_url = excluded.icon_url,
-        content_type = excluded.content_type,
-        supports_latest = excluded.supports_latest,
-        base_url = excluded.base_url,
         is_preferred = TRUE,
         updated_at = CURRENT_TIMESTAMP;
 END;
@@ -106,12 +100,6 @@ BEGIN
         (NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang, NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE)
     ON CONFLICT(package_name, source_id) DO UPDATE SET
         extension_id = excluded.extension_id,
-        name = excluded.name,
-        lang = excluded.lang,
-        icon_url = excluded.icon_url,
-        content_type = excluded.content_type,
-        supports_latest = excluded.supports_latest,
-        base_url = excluded.base_url,
         is_preferred = TRUE,
         updated_at = CURRENT_TIMESTAMP;
 END;

@@ -721,6 +721,72 @@ func (s *Syncer) PersistExtensionMeta(ctx context.Context, ext sqlcgen.Extension
 	return ext
 }
 
+// PersistExtensionVariants stores every source the extension factory registered. The
+// preferred (English when available) variant remains the compatibility default on extensions.
+func (s *Syncer) PersistExtensionVariants(ctx context.Context, ext sqlcgen.Extension, loaded []*sandboxv1.Extension) sqlcgen.Extension {
+	if len(loaded) == 0 {
+		return ext
+	}
+	preferredIndex := len(loaded) - 1
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		log.Printf("sync: begin source-variant transaction for %s failed: %v", ext.PackageName, err)
+		return ext
+	}
+	defer tx.Rollback()
+	qtx := s.q.WithTx(tx)
+	if err := qtx.DeleteExtensionSourceVariants(ctx, ext.PackageName); err != nil {
+		log.Printf("sync: clearing source variants for %s failed: %v", ext.PackageName, err)
+		return ext
+	}
+	for i, source := range loaded {
+		if source == nil || source.GetSourceId() == 0 {
+			continue
+		}
+		variant := sqlcgen.ExtensionSourceVariant{
+			PackageName:    ext.PackageName,
+			SourceID:       source.GetSourceId(),
+			ExtensionID:    sql.NullInt64{Int64: ext.ID, Valid: true},
+			Name:           ext.Name,
+			Lang:           source.GetLang(),
+			IconUrl:        ext.IconUrl,
+			ContentType:    ext.ContentType,
+			SupportsLatest: source.GetSupportsLatest(),
+			BaseUrl:        source.GetBaseUrl(),
+			IsPreferred:    i == preferredIndex,
+		}
+		if err := qtx.UpsertExtensionSourceVariant(ctx, variant); err != nil {
+			log.Printf("sync: saving source variant %s/%d failed: %v", ext.PackageName, variant.SourceID, err)
+			return ext
+		}
+	}
+	preferred := loaded[preferredIndex]
+	if preferred != nil && preferred.GetSourceId() != 0 {
+		if _, err := qtx.UpdateExtensionSourceID(ctx, sqlcgen.UpdateExtensionSourceIDParams{SourceID: preferred.GetSourceId(), ID: ext.ID}); err != nil {
+			log.Printf("sync: setting preferred source for %s failed: %v", ext.PackageName, err)
+			return ext
+		}
+		if _, err := qtx.UpdateExtensionSupportsLatest(ctx, sqlcgen.UpdateExtensionSupportsLatestParams{SupportsLatest: preferred.GetSupportsLatest(), ID: ext.ID}); err != nil {
+			log.Printf("sync: setting preferred latest support for %s failed: %v", ext.PackageName, err)
+			return ext
+		}
+		if preferred.GetBaseUrl() != "" {
+			if _, err := qtx.UpdateExtensionBaseURL(ctx, sqlcgen.UpdateExtensionBaseURLParams{BaseUrl: preferred.GetBaseUrl(), ID: ext.ID}); err != nil {
+				log.Printf("sync: setting preferred base URL for %s failed: %v", ext.PackageName, err)
+				return ext
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("sync: committing source variants for %s failed: %v", ext.PackageName, err)
+		return ext
+	}
+	if updated, err := s.q.GetExtension(ctx, ext.ID); err == nil {
+		return updated
+	}
+	return ext
+}
+
 func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
@@ -804,19 +870,45 @@ func (s *Syncer) SetReadingStatus(ctx context.Context, libraryEntryID int64, sys
 	return nil
 }
 
+func sandboxExtensionID(packageName string, sourceID int64) string {
+	if sourceID == 0 {
+		return packageName
+	}
+	return fmt.Sprintf("%s@%d", packageName, sourceID)
+}
+
+// ResolveMedia preserves compatibility for callers that still address the default language.
 func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageName, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
+	return s.ResolveMediaForSource(ctx, c, packageName, ext.SourceID, sourceEntryID, syncChapters)
+}
 
-	// The entry may be any of a title's sources, not just its active one: opening it opens the title.
+// ResolveMediaForSource resolves an entry using the exact language-specific source ID.
+func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, packageName string, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
+	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
+	}
+	if sourceID == 0 {
+		sourceID = ext.SourceID
+	}
+	if sourceID != 0 {
+		variant, vErr := s.q.GetExtensionSourceVariant(ctx, packageName, sourceID)
+		if vErr == nil {
+			ext.SourceID = variant.SourceID
+			ext.Lang = variant.Lang
+			ext.SupportsLatest = variant.SupportsLatest
+			ext.BaseUrl = variant.BaseUrl
+		}
+	}
+
 	existing, err := s.q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
-		PackageName: packageName,
-		ExternalID:  sourceEntryID,
+		PackageName: packageName, ExternalID: sourceEntryID, LegacySourceID: sourceID,
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
-
 		if syncChapters {
 			if _, err := s.SyncChapters(ctx, c, existing.ID); err != nil {
 				return sqlcgen.Medium{}, fmt.Errorf("sync chapters for media %d: %w", existing.ID, err)
@@ -826,23 +918,20 @@ func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageNam
 		return s.q.GetMedia(ctx, existing.ID)
 	}
 
-	details, err := c.GetDetails(ctx, packageName, sourceEntryID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(packageName, sourceID), sourceEntryID)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s: %w", packageName, sourceEntryID, err)
+		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", packageName, sourceEntryID, sourceID, err)
 	}
-
 	entry, err := s.upsertEntryFromDetails(ctx, c, ext, details)
 	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
-
 	if syncChapters {
 		if _, err := s.SyncChapters(ctx, c, entry.ID); err != nil {
 			return sqlcgen.Medium{}, fmt.Errorf("sync chapters for media %d: %w", entry.ID, err)
 		}
 	}
 	_ = s.q.TouchMediaViewed(ctx, entry.ID)
-
 	return s.q.GetMedia(ctx, entry.ID)
 }
 
@@ -1415,7 +1504,11 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 	if err != nil {
 		return fmt.Errorf("get extension %d: %w", src.ExtensionID.Int64, err)
 	}
-	summaries, err := s.fetchChapterSummaries(ctx, c, ext.PackageName, ext.ContentType, src.ExternalID)
+	sourceID := ext.SourceID
+	if src.LegacySourceID.Valid {
+		sourceID = src.LegacySourceID.Int64
+	}
+	summaries, err := s.fetchChapterSummaries(ctx, c, sandboxExtensionID(ext.PackageName, sourceID), ext.ContentType, src.ExternalID)
 	if err != nil {
 		return err
 	}

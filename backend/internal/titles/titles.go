@@ -43,7 +43,7 @@ func nullString(s string) sql.NullString { return sql.NullString{String: s, Vali
 
 func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medium, sqlcgen.MediaSource, error) {
 	src, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-		PackageName: l.Extension.PackageName, ExternalID: l.ExternalID,
+		PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return create(ctx, q, l)
@@ -55,7 +55,7 @@ func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medi
 	if src, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
 		ExtensionName: l.Extension.Name, Title: l.Title, CoverUrl: nullString(l.CoverURL),
 		Description: nullString(l.Description), Status: nullString(l.Status),
-		Author: nullString(l.Author), Artist: nullString(l.Artist), ID: src.ID,
+		Author: nullString(l.Author), Artist: nullString(l.Artist), LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0}, ID: src.ID,
 	}); err != nil {
 		return sqlcgen.Medium{}, src, fmt.Errorf("update source %d: %w", src.ID, err)
 	}
@@ -117,6 +117,7 @@ func sourceParams(mediaID int64, l Listing, priority int64) sqlcgen.CreateMediaS
 		Author:        nullString(l.Author),
 		Artist:        nullString(l.Artist),
 		Priority:      priority,
+        LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
 	}
 }
 
