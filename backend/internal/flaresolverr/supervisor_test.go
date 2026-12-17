@@ -191,6 +191,7 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	req := httptest.NewRequest(http.MethodPost, "/internal/flaresolverr/v1", strings.NewReader(`{"cmd":"request.get","url":"https://example.com"}`)).WithContext(ctx)
+	req.RemoteAddr = "127.0.0.1:1234"
 	recorder := httptest.NewRecorder()
 	manager.SolveHandler("/internal/flaresolverr").ServeHTTP(recorder, req)
 
