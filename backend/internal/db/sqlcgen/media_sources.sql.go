@@ -161,10 +161,14 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 }
 
 const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
-SELECT * FROM media_sources
-WHERE kind = 'extension' AND package_name = ? AND external_id = ?
-  AND (legacy_source_id = ? OR legacy_source_id IS NULL)
-ORDER BY CASE WHEN legacy_source_id = ? THEN 0 ELSE 1 END, id
+SELECT s.* FROM media_sources s
+LEFT JOIN extensions e ON e.package_name = s.package_name
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id = e.source_id THEN 1
+              WHEN s.legacy_source_id IS NULL THEN 2 ELSE 3 END,
+         s.priority, s.id
 LIMIT 1`
 
 type GetMediaSourceByIdentityParams struct {
@@ -174,7 +178,7 @@ type GetMediaSourceByIdentityParams struct {
 }
 
 func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
-	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID)
+	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
 	var i MediaSource
 	err := row.Scan(
 		&i.ID,

@@ -240,8 +240,8 @@ func TestImportDBInBatches(t *testing.T) {
 		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID); err != nil {
 		t.Fatal(err)
 	}
-	if relinkedPackage != returned.PackageName || relinkedExtensionID != returned.ID || relinkedLegacyID.Valid {
-		t.Fatalf("source was not relinked: package=%q extension=%d legacy=%+v", relinkedPackage, relinkedExtensionID, relinkedLegacyID)
+	if relinkedPackage != returned.PackageName || relinkedExtensionID != returned.ID || !relinkedLegacyID.Valid || relinkedLegacyID.Int64 != 999 {
+		t.Fatalf("source was not relinked with its language identity preserved: package=%q extension=%d legacy=%+v", relinkedPackage, relinkedExtensionID, relinkedLegacyID)
 	}
 
 	// Importing again changes no rows, including the previously orphaned title.
