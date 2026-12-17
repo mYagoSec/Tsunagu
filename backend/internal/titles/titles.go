@@ -53,9 +53,13 @@ func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medi
 	}
 	oldName := src.Title
 	if src, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
-		ExtensionName: l.Extension.Name, Title: l.Title, CoverUrl: nullString(l.CoverURL),
+		ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+		ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+		Title: l.Title, CoverUrl: nullString(l.CoverURL),
 		Description: nullString(l.Description), Status: nullString(l.Status),
-		Author: nullString(l.Author), Artist: nullString(l.Artist), LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0}, ID: src.ID,
+		Author: nullString(l.Author), Artist: nullString(l.Artist),
+		LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+		ID: src.ID,
 	}); err != nil {
 		return sqlcgen.Medium{}, src, fmt.Errorf("update source %d: %w", src.ID, err)
 	}
