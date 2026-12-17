@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -266,8 +267,11 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		return err
 	}
 	if err := m.waitHealthy(ctx, 45*time.Second); err != nil {
-		m.setErr(err.Error())
 		m.stop()
+		if m.currentMode() != ModeManaged {
+			return fmt.Errorf("managed solver was disabled while starting")
+		}
+		m.setErr(err.Error())
 		return err
 	}
 	if !m.Running() {
@@ -347,10 +351,15 @@ func reachable(ctx context.Context, base string) bool {
 	if err != nil {
 		return false
 	}
-	client := &http.Client{
-		Timeout: 4 * time.Second,
-		// This is a loopback health check. Do not route it through HTTP_PROXY.
-		Transport: &http.Transport{},
+	client := &http.Client{Timeout: 4 * time.Second}
+	// Bypass HTTP_PROXY for local services, but respect it for a remote
+	// FlareSolverr configured in External mode.
+	if parsed, parseErr := url.Parse(base); parseErr == nil {
+		host := parsed.Hostname()
+		ip := net.ParseIP(host)
+		if strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+			client.Transport = &http.Transport{}
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
