@@ -343,14 +343,7 @@ func (m *Manager) pingLocal(ctx context.Context) bool {
 	return reachable(ctx, m.localURL())
 }
 
-func reachable(ctx context.Context, base string) bool {
-	if base == "" {
-		return false
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/health", nil)
-	if err != nil {
-		return false
-	}
+func solverHTTPClient(base string) *http.Client {
 	client := &http.Client{Timeout: 4 * time.Second}
 	// Bypass HTTP_PROXY for local services, but respect it for a remote
 	// FlareSolverr configured in External mode.
@@ -361,7 +354,18 @@ func reachable(ctx context.Context, base string) bool {
 			client.Transport = &http.Transport{}
 		}
 	}
-	resp, err := client.Do(req)
+	return client
+}
+
+func reachable(ctx context.Context, base string) bool {
+	if base == "" {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := solverHTTPClient(base).Do(req)
 	if err != nil {
 		return false
 	}
@@ -376,6 +380,32 @@ func reachable(ctx context.Context, base string) bool {
 		return false
 	}
 	return strings.EqualFold(health.Status, "ok")
+}
+
+func reportedVersion(ctx context.Context, base string) *string {
+	if base == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := solverHTTPClient(base).Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var info struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&info); err != nil || strings.TrimSpace(info.Version) == "" {
+		return nil
+	}
+	version := strings.TrimSpace(info.Version)
+	return &version
 }
 
 func (m *Manager) stop() {
@@ -419,6 +449,9 @@ func (m *Manager) Status(ctx context.Context) Status {
 	if u := m.EffectiveURL(); u != "" {
 		s.URL = &u
 		s.Reachable = reachable(ctx, u)
+		if s.Mode == ModeExternal && s.Reachable {
+			s.Version = reportedVersion(ctx, u)
+		}
 	}
 	switch {
 	case m.downloading.Load():
@@ -455,7 +488,7 @@ func (m *Manager) Status(ctx context.Context) Status {
 	default:
 		s.State = "NOT_INSTALLED"
 	}
-	if m.Installed() {
+	if s.Mode == ModeManaged && m.Installed() {
 		v := PinnedVersion
 		s.Version = &v
 	}
