@@ -37,8 +37,11 @@ class CloudflareInterceptor(
     private val solverClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(100, TimeUnit.SECONDS)
+            // First-run managed installation downloads the official solver before
+            // the first challenged request can be served. Keep that request alive
+            // while the backend supervisor finishes installation and health-checks it.
+            .readTimeout(15, TimeUnit.MINUTES)
+            .callTimeout(15, TimeUnit.MINUTES)
             .build()
     }
 

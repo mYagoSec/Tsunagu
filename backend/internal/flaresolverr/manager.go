@@ -753,6 +753,41 @@ func (m *Manager) Status(ctx context.Context) Status {
 	return s
 }
 
+// waitManagedReady lets the first challenged extension request survive an
+// initial managed download (or a transient install/start failure). The
+// supervisor keeps retrying in the background; this request proceeds only
+// after the manager-owned process answers its health check.
+func (m *Manager) waitManagedReady(ctx context.Context) error {
+	ctx, cancel := m.withLifecycle(ctx)
+	defer cancel()
+	m.startManagedSupervisor()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.currentMode() != ModeManaged {
+			return fmt.Errorf("managed FlareSolverr was disabled while waiting for availability")
+		}
+		if m.Installed() {
+			if err := m.EnsureRunning(ctx); err == nil {
+				return nil
+			} else if strings.Contains(err.Error(), "already serving FlareSolverr") {
+				// Do not wait forever for a different process to leave the managed
+				// port; the user must close it or explicitly select External mode.
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 func (m *Manager) SolveHandler(prefix string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopback(r.RemoteAddr) {
@@ -765,7 +800,7 @@ func (m *Manager) SolveHandler(prefix string) http.Handler {
 			http.Error(w, "cloudflare solver disabled", http.StatusServiceUnavailable)
 			return
 		case ModeManaged:
-			if err := m.EnsureRunning(ctx); err != nil {
+			if err := m.waitManagedReady(ctx); err != nil {
 				http.Error(w, "flaresolverr unavailable: "+err.Error(), http.StatusBadGateway)
 				return
 			}

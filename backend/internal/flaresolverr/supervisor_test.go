@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,3 +113,95 @@ func waitForHealthyManagedPID(t *testing.T, manager *Manager, previousPID int) i
 	t.Fatalf("managed FlareSolverr did not become healthy (previous PID %d); state=%+v", previousPID, manager.Status(context.Background()))
 	return 0
 }
+
+func TestSolveHandlerWaitsForInitialManagedInstall(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a small executable Python HTTP fixture on Linux")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not available for the process fixture")
+	}
+	asset, ok := platformAsset()
+	if !ok {
+		t.Skip("managed FlareSolverr is not supported on this platform")
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, asset.binRel)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(filepath.Dir(bin), "health_fixture.py")
+	pythonSource := `from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/health":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        if self.path != "/v1":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"status":"ok","solution":{"url":"https://example.com","status":200,"response":"ready","userAgent":"test-agent","cookies":[]}}).encode())
+    def log_message(self, *_):
+        pass
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+`
+	if err := os.WriteFile(fixture, []byte(pythonSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\\nexec %q %q\\n", python, fixture)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewManager(dir)
+	manager.port = port
+	// Hold the supervisor at the same state as the first download. The fixture
+	// becomes the installed binary after a short delay, without using the network.
+	manager.downloading.Store(true)
+	manager.ApplyConfig(ModeManaged, "")
+	defer manager.Shutdown()
+
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = os.WriteFile(bin, []byte(script), 0o755)
+		_ = os.WriteFile(manager.versionFile(), []byte(PinnedVersion), 0o644)
+		manager.downloading.Store(false)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/internal/flaresolverr/v1", strings.NewReader(`{"cmd":"request.get","url":"https://example.com"}`)).WithContext(ctx)
+	recorder := httptest.NewRecorder()
+	manager.SolveHandler("/internal/flaresolverr").ServeHTTP(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("SolveHandler status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "ready") {
+		t.Fatalf("SolveHandler did not proxy FlareSolverr response: %s", recorder.Body.String())
+	}
+	if status := manager.Status(context.Background()); status.State != "RUNNING" || !status.Reachable {
+		t.Fatalf("managed FlareSolverr is not healthy after waiting: state=%s reachable=%v", status.State, status.Reachable)
+	}
+}
+
