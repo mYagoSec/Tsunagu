@@ -72,7 +72,7 @@ SELECT CAST(EXISTS (SELECT 1 FROM media WHERE sync_key = sqlc.arg(key))
 -- name: ListSourcesOfTitles :many
 -- Every source of the given titles in order, with its extension's install state and chapter count.
 SELECT sqlc.embed(s),
-    CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
+    CAST(COALESCE(e.installed AND e.enabled, FALSE) AS BOOLEAN) AS available,
     CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
     COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
     COALESCE(v.lang, e.lang) AS extension_lang

@@ -382,9 +382,12 @@ type MediaSource struct {
 	// extension, or local for the local library.
 	Kind string `json:"kind"`
 	// Null once the extension's repository is removed; the source comes back if it is re-added.
-	ExtensionID   *string `json:"extensionId,omitempty"`
-	ExtensionName string  `json:"extensionName"`
-	PackageName   string  `json:"packageName"`
+	ExtensionID      *string `json:"extensionId,omitempty"`
+	SourceID         *string `json:"sourceId,omitempty"`
+	ExtensionName    string  `json:"extensionName"`
+	ExtensionIconURL *string `json:"extensionIconUrl,omitempty"`
+	ExtensionLang    *string `json:"extensionLang,omitempty"`
+	PackageName      string  `json:"packageName"`
 	ExternalID    string  `json:"externalId"`
 	// What the source says about the entry.
 	Title       string  `json:"title"`

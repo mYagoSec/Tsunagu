@@ -273,11 +273,15 @@ func (q *Queries) ListMediaSources(ctx context.Context, mediaID int64) ([]MediaS
 
 const listSourcesOfTitles = `-- name: ListSourcesOfTitles :many
 SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
-    CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
+    CAST(COALESCE(e.installed AND e.enabled, FALSE) AS BOOLEAN) AS available,
     s.legacy_source_id AS legacy_source_id,
     CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
-    e.icon_url AS extension_icon_url
-FROM media_sources s LEFT JOIN extensions e ON e.id = s.extension_id
+    COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
+    COALESCE(v.lang, e.lang) AS extension_lang
+FROM media_sources s
+LEFT JOIN extensions e ON e.id = s.extension_id
+LEFT JOIN extension_source_variants v
+  ON v.package_name = s.package_name AND v.source_id = s.legacy_source_id
 WHERE s.media_id IN (/*SLICE:media_ids*/?)
 ORDER BY s.media_id, s.priority
 `
@@ -287,6 +291,7 @@ type ListSourcesOfTitlesRow struct {
 	Available        bool         `json:"available"`
 	ChapterCount     int64        `json:"chapter_count"`
 	ExtensionIconURL sql.NullString `json:"extension_icon_url"`
+	ExtensionLang    sql.NullString `json:"extension_lang"`
 }
 
 // Every source of the given titles in order, with its extension's install state and chapter count.
@@ -331,6 +336,7 @@ func (q *Queries) ListSourcesOfTitles(ctx context.Context, mediaIds []int64) ([]
 			&i.Available,
 			&i.ChapterCount,
 			&i.ExtensionIconURL,
+			&i.ExtensionLang,
 		); err != nil {
 			return nil, err
 		}

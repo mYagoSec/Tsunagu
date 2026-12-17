@@ -923,16 +923,23 @@ func webUIStatus(st webui.Status) *model.WebUIStatus {
 
 func toMediaSource(row sqlcgen.ListSourcesOfTitlesRow) *model.MediaSource {
 	s := row.MediaSource
-	var extID *string
+	var extID, sourceID *string
 	if s.ExtensionID.Valid {
 		v := strconv.FormatInt(s.ExtensionID.Int64, 10)
 		extID = &v
+	}
+	if s.LegacySourceID.Valid {
+		v := strconv.FormatInt(s.LegacySourceID.Int64, 10)
+		sourceID = &v
 	}
 	return &model.MediaSource{
 		ID:                 strconv.FormatInt(s.ID, 10),
 		Kind:               s.Kind,
 		ExtensionID:        extID,
+		SourceID:           sourceID,
 		ExtensionName:      s.ExtensionName,
+		ExtensionIconURL:   nullStringPtr(row.ExtensionIconURL),
+		ExtensionLang:      nullStringPtr(row.ExtensionLang),
 		PackageName:        s.PackageName,
 		ExternalID:         s.ExternalID,
 		Title:              s.Title,
