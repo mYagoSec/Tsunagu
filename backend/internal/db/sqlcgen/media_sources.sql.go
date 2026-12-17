@@ -272,9 +272,12 @@ func (q *Queries) ListMediaSources(ctx context.Context, mediaID int64) ([]MediaS
 }
 
 const listSourcesOfTitles = `-- name: ListSourcesOfTitles :many
-SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
-    CAST(COALESCE(e.installed AND e.enabled, FALSE) AS BOOLEAN) AS available,
+SELECT s.id, s.media_id, s.kind, s.extension_id,
+    COALESCE(v.name, e.name, s.extension_name) AS extension_name,
+    s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist,
+    s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
     s.legacy_source_id AS legacy_source_id,
+    CAST(COALESCE(e.installed AND e.enabled, FALSE) AS BOOLEAN) AS available,
     CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
     COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
     COALESCE(v.lang, e.lang) AS extension_lang
