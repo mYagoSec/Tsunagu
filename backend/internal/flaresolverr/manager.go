@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"encoding/json"
 	"time"
 
 	"tsunagu/backend/internal/outbound"
@@ -34,6 +35,7 @@ type Manager struct {
 	dir string
 
 	mu          sync.Mutex
+	startMu     sync.Mutex
 	cmd         *exec.Cmd
 	port        int
 	mode        string
@@ -72,10 +74,27 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 		return
 	}
 	m.setErr("")
-	if SupportedOnPlatform() && !m.Installed() && !m.downloading.Load() {
+	if m.Installed() {
+		m.startManagedAsync()
+		return
+	}
+	if !m.downloading.Load() {
 		log.Printf("flaresolverr: managed mode selected, downloading %s", PinnedVersion)
 		_ = m.Install(context.Background())
 	}
+}
+
+// startManagedAsync keeps FlareSolverr available from the moment Tsunagu starts,
+// without delaying the HTTP server's startup.
+func (m *Manager) startManagedAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged {
+			m.setErr(err.Error())
+			log.Printf("flaresolverr: could not start managed service: %v", err)
+		}
+	}()
 }
 
 func (m *Manager) currentMode() string {
@@ -136,13 +155,16 @@ func (m *Manager) Install(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("no managed FlareSolverr build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
-	if m.downloading.Load() {
-		return fmt.Errorf("install already in progress")
-	}
 	if m.Installed() {
+		if m.currentMode() == ModeManaged {
+			return m.EnsureRunning(ctx)
+		}
 		return nil
 	}
-	m.downloading.Store(true)
+	if !m.downloading.CompareAndSwap(false, true) {
+		// A startup or user-triggered install is already in progress.
+		return nil
+	}
 	m.permille.Store(0)
 	m.setErr("")
 	go func() {
@@ -151,6 +173,15 @@ func (m *Manager) Install(ctx context.Context) error {
 			log.Printf("flaresolverr: install failed: %v", err)
 			m.setErr(err.Error())
 			_ = os.RemoveAll(m.dir)
+			return
+		}
+		if m.currentMode() == ModeManaged {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged {
+				log.Printf("flaresolverr: installed but could not start: %v", err)
+				m.setErr(err.Error())
+			}
 		}
 	}()
 	return nil
@@ -213,6 +244,11 @@ func (m *Manager) doInstall(ctx context.Context, a asset) error {
 }
 
 func (m *Manager) EnsureRunning(ctx context.Context) error {
+	// Serialize the full start + health-check cycle. A second caller must not
+	// report success merely because the first caller has spawned an unready process.
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+
 	if m.currentMode() != ModeManaged {
 		return fmt.Errorf("managed solver not enabled")
 	}
@@ -220,11 +256,10 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		return fmt.Errorf("FlareSolverr is not installed")
 	}
 	m.mu.Lock()
-	if m.cmd != nil {
-		m.mu.Unlock()
-		return nil
+	var err error
+	if m.cmd == nil {
+		err = m.startLocked()
 	}
-	err := m.startLocked()
 	m.mu.Unlock()
 	if err != nil {
 		m.setErr(err.Error())
@@ -234,6 +269,14 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		m.setErr(err.Error())
 		m.stop()
 		return err
+	}
+	if !m.Running() {
+		err := fmt.Errorf("FlareSolverr exited before becoming healthy; port %d may already be in use", m.port)
+		m.setErr(err.Error())
+		return err
+	}
+	if m.currentMode() != ModeManaged {
+		return fmt.Errorf("managed solver was disabled while starting")
 	}
 	m.setErr("")
 	return nil
@@ -258,12 +301,21 @@ func (m *Manager) startLocked() error {
 	}
 	m.cmd = cmd
 	go func(c *exec.Cmd) {
-		_ = c.Wait()
+		err := c.Wait()
 		m.mu.Lock()
-		if m.cmd == c {
+		unexpected := m.cmd == c
+		if unexpected {
 			m.cmd = nil
 		}
 		m.mu.Unlock()
+		if unexpected && m.currentMode() == ModeManaged {
+			message := "FlareSolverr stopped unexpectedly"
+			if err != nil {
+				message += ": " + err.Error()
+			}
+			m.setErr(message)
+			log.Printf("flaresolverr: %s", message)
+		}
 	}(cmd)
 	return nil
 }
@@ -291,16 +343,30 @@ func reachable(ctx context.Context, base string) bool {
 	if base == "" {
 		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/health", nil)
 	if err != nil {
 		return false
 	}
-	resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+	client := &http.Client{
+		Timeout: 4 * time.Second,
+		// This is a loopback health check. Do not route it through HTTP_PROXY.
+		Transport: &http.Transport{},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
-	resp.Body.Close()
-	return resp.StatusCode < 500
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var health struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health); err != nil {
+		return false
+	}
+	return strings.EqualFold(health.Status, "ok")
 }
 
 func (m *Manager) stop() {
@@ -312,7 +378,8 @@ func (m *Manager) stop() {
 		if err := killTree(c); err != nil {
 			_ = c.Process.Kill()
 		}
-		_ = c.Wait()
+		// startLocked already owns the single cmd.Wait goroutine, which reaps
+		// this process and its Chrome children after the kill.
 	}
 }
 
@@ -351,11 +418,30 @@ func (m *Manager) Status(ctx context.Context) Status {
 		s.Progress = &p
 	case s.Error != nil:
 		s.State = "ERROR"
+	case s.Mode == ModeDisabled:
+		s.State = "NOT_INSTALLED"
+	case s.Mode == ModeExternal:
+		if s.Reachable {
+			s.State = "RUNNING"
+		} else {
+			s.State = "ERROR"
+			message := "external FlareSolverr is not reachable"
+			if s.URL != nil {
+				message += " at " + *s.URL
+			}
+			s.Error = &message
+		}
 	case s.Mode == ModeManaged && !m.Installed():
 		s.State = "NOT_INSTALLED"
-	case s.Mode == ModeManaged && m.Running():
+	case s.Mode == ModeManaged && m.Running() && s.Reachable:
 		s.State = "RUNNING"
-	case s.Mode == ModeManaged, s.Mode == ModeExternal:
+	case s.Mode == ModeManaged && s.Reachable:
+		// A listener on the managed port that is not our child is not silently
+		// adopted. The user can choose External mode to reuse it explicitly.
+		s.State = "ERROR"
+		message := "another FlareSolverr service is using the managed port; close it or switch to External mode"
+		s.Error = &message
+	case s.Mode == ModeManaged:
 		s.State = "INSTALLED"
 	default:
 		s.State = "NOT_INSTALLED"
