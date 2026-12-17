@@ -8,13 +8,20 @@ RETURNING *;
 SELECT * FROM media_sources WHERE id = ?;
 
 -- name: GetMediaSourceByIdentity :one
+-- Imported sources from an unavailable extension may have no package name yet.
+-- Match those by the original source ID and URL, then fill in the package on update.
 SELECT s.* FROM media_sources s
 LEFT JOIN extensions e ON e.package_name = s.package_name
-WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
-  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
-ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
-              WHEN s.legacy_source_id = e.source_id THEN 1
-              WHEN s.legacy_source_id IS NULL THEN 2 ELSE 3 END,
+WHERE s.kind = 'extension' AND s.external_id = ?
+  AND (
+      (s.package_name = ? AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL))
+      OR (s.package_name = '' AND s.legacy_source_id = ?)
+  )
+ORDER BY CASE WHEN s.package_name = ? AND s.legacy_source_id = ? THEN 0
+              WHEN s.package_name = '' AND s.legacy_source_id = ? THEN 1
+              WHEN s.legacy_source_id = e.source_id THEN 2
+              WHEN s.package_name = ? AND s.legacy_source_id IS NULL THEN 3
+              ELSE 4 END,
          s.priority, s.id
 LIMIT 1;
 
@@ -33,13 +40,17 @@ UPDATE media_sources SET priority = ? WHERE id = ?;
 -- name: UpdateMediaSourceListing :one
 -- What the source says about its entry; fields a listing leaves out keep what was there.
 UPDATE media_sources SET
+    extension_id = COALESCE(sqlc.narg(extension_id), extension_id),
     extension_name = sqlc.arg(extension_name),
+    package_name = COALESCE(NULLIF(sqlc.arg(package_name), ''), package_name),
     title       = COALESCE(NULLIF(sqlc.arg(title), ''), title),
     cover_url   = COALESCE(NULLIF(sqlc.narg(cover_url), ''), cover_url),
     description = COALESCE(NULLIF(sqlc.narg(description), ''), description),
     status      = COALESCE(NULLIF(sqlc.narg(status), ''), status),
     author      = COALESCE(NULLIF(sqlc.narg(author), ''), author),
-    artist      = COALESCE(NULLIF(sqlc.narg(artist), ''), artist)
+    artist      = COALESCE(NULLIF(sqlc.narg(artist), ''), artist),
+    legacy_source_id = COALESCE(legacy_source_id, sqlc.narg(legacy_source_id)),
+    extension_removed_at = NULL
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
