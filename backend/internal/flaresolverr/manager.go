@@ -618,6 +618,8 @@ func (m *Manager) Status(ctx context.Context) Status {
 		s.State = "NOT_INSTALLED"
 	case s.Mode == ModeManaged && m.Running() && s.Reachable:
 		s.State = "RUNNING"
+	case s.Mode == ModeManaged && m.Running():
+		s.State = "STARTING"
 	case s.Mode == ModeManaged && s.Reachable:
 		// A listener on the managed port that is not our child is not silently
 		// adopted. The user can choose External mode to reuse it explicitly.
