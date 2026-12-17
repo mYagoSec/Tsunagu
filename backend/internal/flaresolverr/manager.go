@@ -51,6 +51,7 @@ type Manager struct {
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
 	background      sync.WaitGroup
+	supervisorStarted bool
 	closed          atomic.Bool
 
 	downloading atomic.Bool
@@ -121,27 +122,141 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 		return
 	}
 	m.setErr("")
-	if m.Installed() {
-		m.startManagedAsync()
+	m.startManagedSupervisor()
+}
+
+// startManagedSupervisor registers one lifetime-scoped supervisor. It stays
+// dormant while the configured mode is External/Disabled, and resumes if the
+// mode switches back to Managed. Only this manager owns the process it starts.
+func (m *Manager) startManagedSupervisor() {
+	m.lifecycleMu.Lock()
+	if m.closed.Load() || m.supervisorStarted {
+		m.lifecycleMu.Unlock()
 		return
 	}
-	if !m.downloading.Load() {
-		log.Printf("flaresolverr: managed mode selected, downloading %s", PinnedVersion)
-		_ = m.Install(context.Background())
+	m.supervisorStarted = true
+	m.background.Add(1)
+	lifecycle := m.lifecycleCtx
+	m.lifecycleMu.Unlock()
+
+	go func() {
+		defer m.background.Done()
+		m.superviseManaged(lifecycle)
+	}()
+}
+
+// superviseManaged keeps the managed service installed, running and healthy
+// for the full Tsunagu/Moku session. A single loop avoids duplicate children;
+// bounded backoff prevents a persistent failure from causing a tight restart loop.
+func (m *Manager) superviseManaged(ctx context.Context) {
+	const (
+		pollInterval = 2 * time.Second
+		initialRetry = 2 * time.Second
+		maxRetry     = 30 * time.Second
+	)
+	retryDelay := initialRetry
+	var lastInstallError string
+	var installRetryAt time.Time
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if m.currentMode() != ModeManaged {
+			if !waitContext(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+
+		if !m.Installed() {
+			if m.downloading.Load() {
+				if !waitContext(ctx, time.Second) {
+					return
+				}
+				continue
+			}
+
+			if message := m.errStr(); message != "" {
+				if message != lastInstallError {
+					lastInstallError = message
+					installRetryAt = time.Now().Add(retryDelay)
+					log.Printf("flaresolverr: install failed; retrying in %s: %s", retryDelay, message)
+					if retryDelay < maxRetry {
+						retryDelay *= 2
+						if retryDelay > maxRetry {
+							retryDelay = maxRetry
+						}
+					}
+				}
+				if time.Now().Before(installRetryAt) {
+					if !waitContext(ctx, time.Second) {
+						return
+					}
+					continue
+				}
+			} else {
+				lastInstallError = ""
+				installRetryAt = time.Time{}
+				retryDelay = initialRetry
+			}
+
+			// Install schedules a cancellable download/extraction task. Once it
+			// completes, that task starts FlareSolverr; this loop keeps retrying
+			// failed downloads without blocking the HTTP API startup.
+			lastInstallError = ""
+			installRetryAt = time.Time{}
+			if err := m.Install(ctx); err != nil {
+				m.setErr(err.Error())
+			}
+			if !waitContext(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+
+		lastInstallError = ""
+		installRetryAt = time.Time{}
+		checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+		err := m.EnsureRunning(checkCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if m.currentMode() != ModeManaged {
+			continue
+		}
+		if err != nil {
+			m.setErr(err.Error())
+			log.Printf("flaresolverr: managed service is not healthy; retrying in %s: %v", retryDelay, err)
+			if !waitContext(ctx, retryDelay) {
+				return
+			}
+			if retryDelay < maxRetry {
+				retryDelay *= 2
+				if retryDelay > maxRetry {
+					retryDelay = maxRetry
+				}
+			}
+			continue
+		}
+
+		retryDelay = initialRetry
+		if !waitContext(ctx, pollInterval) {
+			return
+		}
 	}
 }
 
-// startManagedAsync keeps FlareSolverr available from the moment Tsunagu starts,
-// without delaying the HTTP server's startup.
-func (m *Manager) startManagedAsync() {
-	m.goBackground(func(lifecycle context.Context) {
-		ctx, cancel := context.WithTimeout(lifecycle, 45*time.Second)
-		defer cancel()
-		if err := m.EnsureRunning(ctx); err != nil && m.currentMode() == ModeManaged && !m.closed.Load() {
-			m.setErr(err.Error())
-			log.Printf("flaresolverr: could not start managed service: %v", err)
-		}
-	})
+func waitContext(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func (m *Manager) currentMode() string {
