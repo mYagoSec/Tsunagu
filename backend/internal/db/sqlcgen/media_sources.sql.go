@@ -161,13 +161,20 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 }
 
 const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
+-- Imported sources from an unavailable extension may have no package name yet.
+-- Match those by the original source ID and URL, then fill in the package on update.
 SELECT s.* FROM media_sources s
 LEFT JOIN extensions e ON e.package_name = s.package_name
-WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
-  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
-ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
-              WHEN s.legacy_source_id = e.source_id THEN 1
-              WHEN s.legacy_source_id IS NULL THEN 2 ELSE 3 END,
+WHERE s.kind = 'extension' AND s.external_id = ?
+  AND (
+      (s.package_name = ? AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL))
+      OR (s.package_name = '' AND s.legacy_source_id = ?)
+  )
+ORDER BY CASE WHEN s.package_name = ? AND s.legacy_source_id = ? THEN 0
+              WHEN s.package_name = '' AND s.legacy_source_id = ? THEN 1
+              WHEN s.legacy_source_id = e.source_id THEN 2
+              WHEN s.package_name = ? AND s.legacy_source_id IS NULL THEN 3
+              ELSE 4 END,
          s.priority, s.id
 LIMIT 1`
 
@@ -178,7 +185,10 @@ type GetMediaSourceByIdentityParams struct {
 }
 
 func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
-	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
+	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity,
+		arg.ExternalID, arg.PackageName, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+		arg.PackageName, arg.LegacySourceID, arg.LegacySourceID, arg.PackageName,
+	)
 	var i MediaSource
 	err := row.Scan(
 		&i.ID,
@@ -459,20 +469,25 @@ func (q *Queries) SyncKeyTaken(ctx context.Context, key sql.NullString) (bool, e
 
 const updateMediaSourceListing = `-- name: UpdateMediaSourceListing :one
 UPDATE media_sources SET
-    extension_name = ?1,
-    title       = COALESCE(NULLIF(?2, ''), title),
-    cover_url   = COALESCE(NULLIF(?3, ''), cover_url),
-    description = COALESCE(NULLIF(?4, ''), description),
-    status      = COALESCE(NULLIF(?5, ''), status),
-    author      = COALESCE(NULLIF(?6, ''), author),
-    artist      = COALESCE(NULLIF(?7, ''), artist),
-    legacy_source_id = COALESCE(legacy_source_id, ?8)
-WHERE id = ?9
+    extension_id = COALESCE(?1, extension_id),
+    extension_name = ?2,
+    package_name = COALESCE(NULLIF(?3, ''), package_name),
+    title       = COALESCE(NULLIF(?4, ''), title),
+    cover_url   = COALESCE(NULLIF(?5, ''), cover_url),
+    description = COALESCE(NULLIF(?6, ''), description),
+    status      = COALESCE(NULLIF(?7, ''), status),
+    author      = COALESCE(NULLIF(?8, ''), author),
+    artist      = COALESCE(NULLIF(?9, ''), artist),
+    legacy_source_id = COALESCE(legacy_source_id, ?10),
+    extension_removed_at = NULL
+WHERE id = ?11
 RETURNING *
 `
 
 type UpdateMediaSourceListingParams struct {
+	ExtensionID    sql.NullInt64  `json:"extension_id"`
 	ExtensionName  string         `json:"extension_name"`
+	PackageName    string         `json:"package_name"`
 	Title          interface{}    `json:"title"`
 	CoverUrl       interface{}    `json:"cover_url"`
 	Description    interface{}    `json:"description"`
@@ -486,7 +501,9 @@ type UpdateMediaSourceListingParams struct {
 // What the source says about its entry; fields a listing leaves out keep what was there.
 func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaSourceListingParams) (MediaSource, error) {
 	row := q.db.QueryRowContext(ctx, updateMediaSourceListing,
+		arg.ExtensionID,
 		arg.ExtensionName,
+		arg.PackageName,
 		arg.Title,
 		arg.CoverUrl,
 		arg.Description,
