@@ -477,7 +477,7 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 			}
 			installed = true
 		case item.RepositoryIndexURL != "" && item.RepositoryIndexURL != "local:sideload":
-			id, ok := repositoryIDs[item.RepositoryIndexURL]
+			_, ok := repositoryIDs[item.RepositoryIndexURL]
 			if !ok {
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s has no archived binary and its repository was unavailable", item.PackageName))
 				stats.failed++
