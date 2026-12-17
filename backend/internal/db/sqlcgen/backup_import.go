@@ -10,13 +10,16 @@ import (
 )
 
 const listExtensionsWithSourceIDForBackup = `
-SELECT id, repository_id, package_name, name, version, content_type, lang,
-       icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
-       discovered_at, installed_at, installed_version, needs_update, is_nsfw,
-       supports_latest, source_id, base_url
-FROM extensions
-WHERE source_id != 0
-ORDER BY name`
+SELECT e.id, e.repository_id, e.package_name, e.name, e.version, e.content_type,
+       COALESCE(v.lang, e.lang), e.icon_url, e.icon_local_path, e.apk_url, e.jar_url,
+       e.jar_path, e.installed, e.enabled, e.discovered_at, e.installed_at,
+       e.installed_version, e.needs_update, e.is_nsfw,
+       COALESCE(v.supports_latest, e.supports_latest),
+       COALESCE(v.source_id, e.source_id), COALESCE(v.base_url, e.base_url)
+FROM extensions e
+LEFT JOIN extension_source_variants v ON v.extension_id = e.id
+WHERE e.installed = TRUE AND COALESCE(v.source_id, e.source_id) != 0
+ORDER BY e.name, COALESCE(v.lang, e.lang)`
 
 // ListExtensionsWithSourceIDForBackup includes installed and uninstalled extension
 // records. An uninstalled extension can still identify a source in an imported backup.
