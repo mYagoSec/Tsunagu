@@ -1742,6 +1742,7 @@ type SolverState string
 const (
 	SolverStateNotInstalled SolverState = "NOT_INSTALLED"
 	SolverStateDownloading  SolverState = "DOWNLOADING"
+	SolverStateStarting     SolverState = "STARTING"
 	SolverStateInstalled    SolverState = "INSTALLED"
 	SolverStateRunning      SolverState = "RUNNING"
 	SolverStateError        SolverState = "ERROR"
@@ -1750,6 +1751,7 @@ const (
 var AllSolverState = []SolverState{
 	SolverStateNotInstalled,
 	SolverStateDownloading,
+	SolverStateStarting,
 	SolverStateInstalled,
 	SolverStateRunning,
 	SolverStateError,
@@ -1757,7 +1759,7 @@ var AllSolverState = []SolverState{
 
 func (e SolverState) IsValid() bool {
 	switch e {
-	case SolverStateNotInstalled, SolverStateDownloading, SolverStateInstalled, SolverStateRunning, SolverStateError:
+	case SolverStateNotInstalled, SolverStateDownloading, SolverStateStarting, SolverStateInstalled, SolverStateRunning, SolverStateError:
 		return true
 	}
 	return false
