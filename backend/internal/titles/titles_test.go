@@ -117,6 +117,77 @@ func (f *fixture) chapterID(pkg, entry string, n float64) int64 {
 		WHERE s.package_name = ? AND s.external_id = ? AND c.number = ?`, pkg, entry, n)
 }
 
+// A Mihon extension package can register several language-specific sources.
+// The same source entry URL must remain associated with the exact Source ID
+// so reader page requests never cross from one language variant to another.
+func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
+	f := newFixture(t)
+
+	english := f.exts["src.a"]
+	english.SourceID = 11001
+	portuguese := english
+	portuguese.SourceID = 22002
+
+	mEnglish, srcEnglish, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: english, ExternalID: "/same-work", Title: "Same Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.chapters(srcEnglish, 1, 2)
+
+	mPortuguese, srcPortuguese, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: portuguese, ExternalID: "/same-work", Title: "Same Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mEnglish.ID == mPortuguese.ID {
+		t.Fatal("two language variants with distinct source IDs were collapsed into one source")
+	}
+	f.chapters(srcPortuguese, 1, 2)
+
+	for _, tc := range []struct {
+		name     string
+		media    sqlcgen.Medium
+		source   sqlcgen.MediaSource
+		wantRoute string
+	}{
+		{name: "English", media: mEnglish, source: srcEnglish, wantRoute: "src.a@11001"},
+		{name: "Portuguese", media: mPortuguese, source: srcPortuguese, wantRoute: "src.a@22002"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, chapterNumber := range []float64{1, 2} {
+				chapterID := f.chapterID("src.a", "/same-work", chapterNumber)
+				var chapterSourceID int64
+				if err := f.db.QueryRowContext(f.ctx, `SELECT source_id FROM chapters WHERE id = ?`, chapterID).Scan(&chapterSourceID); err != nil {
+					t.Fatal(err)
+				}
+				if chapterSourceID != tc.source.ID {
+					t.Fatalf("chapter %v belongs to source %d, want %d", chapterNumber, chapterSourceID, tc.source.ID)
+				}
+				ctx, err := f.q.GetChapterDownloadContext(f.ctx, chapterID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ctx.ExtensionPackageName != tc.wantRoute {
+					t.Fatalf("chapter %v routes to %q, want %q", chapterNumber, ctx.ExtensionPackageName, tc.wantRoute)
+				}
+			}
+
+			found, err := f.q.GetMediaSourceByIdentity(f.ctx, sqlcgen.GetMediaSourceByIdentityParams{
+				PackageName: english.PackageName, ExternalID: "/same-work", LegacySourceID: tc.source.LegacySourceID.Int64,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found.ID != tc.source.ID || found.MediaID != tc.media.ID {
+				t.Fatalf("source identity resolved to source %d/media %d, want source %d/media %d", found.ID, found.MediaID, tc.source.ID, tc.media.ID)
+			}
+		})
+	}
+}
+
 func TestForSourceFindsTheTitleThroughAnyOfItsSources(t *testing.T) {
 	f := newFixture(t)
 	m, _ := f.title("src.a", "/a", "Title A")
