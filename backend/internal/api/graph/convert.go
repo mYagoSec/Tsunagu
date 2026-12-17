@@ -683,7 +683,48 @@ func (r *Resolver) chapterIsPdf(ctx context.Context, chapterID int64) (bool, err
 	return ok && strings.ToLower(filepath.Ext(archivePath)) == ".pdf", nil
 }
 
+// parseExtensionVariantID accepts the stable composite ID exposed for one installed
+// language-specific source: <database extension ID>@<Tachiyomi source ID>.
+func parseExtensionVariantID(value string) (int64, int64, bool) {
+	separator := strings.LastIndex(value, "@")
+	if separator <= 0 || separator == len(value)-1 {
+		return 0, 0, false
+	}
+	extensionID, extensionErr := strconv.ParseInt(value[:separator], 10, 64)
+	sourceID, sourceErr := strconv.ParseInt(value[separator+1:], 10, 64)
+	if extensionErr != nil || sourceErr != nil || extensionID <= 0 || sourceID <= 0 {
+		return 0, 0, false
+	}
+	return extensionID, sourceID, true
+}
+
+// runtimeExtensionID is the ID understood by the sandbox.
+func runtimeExtensionID(ext sqlcgen.Extension) string {
+	if ext.SourceID == 0 {
+		return ext.PackageName
+	}
+	return fmt.Sprintf("%s@%d", ext.PackageName, ext.SourceID)
+}
+
 func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sqlcgen.Extension, error) {
+	if id, sourceID, ok := parseExtensionVariantID(extensionID); ok {
+		ext, err := r.Q.GetExtension(ctx, id)
+		if err != nil {
+			return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", id, err)
+		}
+		variant, err := r.Q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		if err != nil {
+			return sqlcgen.Extension{}, fmt.Errorf("lookup source variant %s/%d: %w", ext.PackageName, sourceID, err)
+		}
+		if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != id {
+			return sqlcgen.Extension{}, fmt.Errorf("source variant %s/%d is not installed", ext.PackageName, sourceID)
+		}
+		ext.SourceID = variant.SourceID
+		ext.Lang = variant.Lang
+		ext.SupportsLatest = variant.SupportsLatest
+		ext.BaseUrl = variant.BaseUrl
+		return ext, nil
+	}
 	if id, err := parseID(extensionID); err == nil {
 		ext, err := r.Q.GetExtension(ctx, id)
 		if err != nil {

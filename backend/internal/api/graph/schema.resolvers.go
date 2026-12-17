@@ -656,10 +656,10 @@ func (r *mutationResolver) SetSourcePreference(ctx context.Context, extensionID 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.SetSourcePreference(ctx, ext.PackageName, key, value); err != nil {
+	if err := c.SetSourcePreference(ctx, runtimeExtensionID(ext), key, value); err != nil {
 		return nil, err
 	}
-	resp, err := c.GetSourcePreferences(ctx, ext.PackageName)
+	resp, err := c.GetSourcePreferences(ctx, runtimeExtensionID(ext))
 	if err != nil {
 		return nil, err
 	}
@@ -1633,9 +1633,58 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 	if err != nil {
 		return nil, err
 	}
+
+	// Loading an installed factory is cached by the sandbox. This backfills variants
+	// for extensions installed before the language-variant catalog existed.
+	client, clientErr := r.Sc.Ensure(ctx)
+	if clientErr == nil {
+		for _, ext := range exts {
+			if !ext.JarPath.Valid || strings.TrimSpace(ext.JarPath.String) == "" {
+				continue
+			}
+			loaded, loadErr := client.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
+				ExtensionId: ext.PackageName,
+				JarPath:     ext.JarPath.String,
+				ContentType: sandbox.ContentTypeToProto(ext.ContentType),
+				Lang:        ext.Lang,
+			}})
+			if loadErr == nil {
+				r.persistSupportsLatest(ctx, ext, loaded)
+			}
+		}
+		// PersistExtensionVariants may change the compatibility-default source.
+		exts, err = r.Sy.ListInstalledExtensions(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	out := make([]*model.Extension, 0, len(exts))
 	for _, ext := range exts {
-		out = append(out, toExtension(ext, r.MediaDir))
+		variants, variantErr := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
+		if variantErr != nil {
+			return nil, fmt.Errorf("list source variants for %s: %w", ext.PackageName, variantErr)
+		}
+		addedVariant := false
+		for _, variant := range variants {
+			// The catalog retains unavailable variants for backup recovery; only advertise
+			// variants that currently belong to this installed extension.
+			if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != ext.ID || variant.SourceID == 0 {
+				continue
+			}
+			item := toExtension(ext, r.MediaDir)
+			item.ID = fmt.Sprintf("%d@%d", ext.ID, variant.SourceID)
+			item.Lang = variant.Lang
+			item.DisplayName = extensionDisplayName(ext.Name, variant.Lang)
+			item.SupportsLatest = variant.SupportsLatest
+			item.BaseURL = nonEmptyPtr(variant.BaseUrl)
+			out = append(out, item)
+			addedVariant = true
+		}
+		if !addedVariant {
+			// Keep legacy/sideloaded entries visible if the sandbox is unavailable.
+			out = append(out, toExtension(ext, r.MediaDir))
+		}
 	}
 	return out, nil
 }
@@ -1901,7 +1950,7 @@ func (r *queryResolver) ResolveMedia(ctx context.Context, extensionID string, ex
 	if syncChapters != nil {
 		doSync = *syncChapters
 	}
-	m, err := r.Sy.ResolveMedia(ctx, c, ext.PackageName, externalID, doSync)
+	m, err := r.Sy.ResolveMediaForSource(ctx, c, ext.PackageName, ext.SourceID, externalID, doSync)
 	if err != nil {
 		return nil, fmt.Errorf("resolve media %s/%s: %w", ext.PackageName, externalID, err)
 	}
@@ -1953,7 +2002,7 @@ func (r *queryResolver) Search(ctx context.Context, extensionID string, query st
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.Search(ctx, ext.PackageName, query, p, toProtoFilterNodes(filters))
+	resp, err := c.Search(ctx, runtimeExtensionID(ext), query, p, toProtoFilterNodes(filters))
 	if err != nil {
 		return nil, err
 	}
@@ -1969,7 +2018,7 @@ func (r *queryResolver) FilterOptions(ctx context.Context, extensionID string) (
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetFilterList(ctx, ext.PackageName)
+	resp, err := c.GetFilterList(ctx, runtimeExtensionID(ext))
 	if err != nil {
 		return nil, err
 	}
@@ -1985,7 +2034,7 @@ func (r *queryResolver) SourcePreferences(ctx context.Context, extensionID strin
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetSourcePreferences(ctx, ext.PackageName)
+	resp, err := c.GetSourcePreferences(ctx, runtimeExtensionID(ext))
 	if err != nil {
 		return nil, err
 	}
@@ -2005,7 +2054,7 @@ func (r *queryResolver) PopularManga(ctx context.Context, extensionID string, pa
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetPopularManga(ctx, ext.PackageName, p)
+	resp, err := c.GetPopularManga(ctx, runtimeExtensionID(ext), p)
 	if err != nil {
 		return nil, err
 	}
@@ -2025,7 +2074,7 @@ func (r *queryResolver) LatestUpdates(ctx context.Context, extensionID string, p
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetLatestUpdates(ctx, ext.PackageName, p)
+	resp, err := c.GetLatestUpdates(ctx, runtimeExtensionID(ext), p)
 	if err != nil {
 		return nil, err
 	}
