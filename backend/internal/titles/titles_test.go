@@ -641,3 +641,47 @@ func TestSplittingTheFirstSourceUsesTheSplitKey(t *testing.T) {
 		t.Fatalf("original title's key changed to %q", orig.SyncKey.String)
 	}
 }
+
+func TestForSourceRelinksImportedUnavailableVariantAfterExtensionInstall(t *testing.T) {
+	f := newFixture(t)
+	ext := f.exts["src.a"]
+	ext.SourceID = 42002
+
+	// This is the row created by Mihon backup import when the extension was missing:
+	// it retains the original source ID, but has no extension row or package name.
+	f.exec(`INSERT INTO media (id, extension_name, external_id, content_type, title, added_at)
+		VALUES (9000, 'Unavailable Source #42002', '/same-work', 'manga', 'Saved Work', CURRENT_TIMESTAMP)`)
+	f.exec(`INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title,
+		 priority, extension_removed_at, legacy_source_id)
+		VALUES (9001, 9000, 'extension', NULL, 'Unavailable Source #42002', '', '/same-work',
+		        'Saved Work', 0, CURRENT_TIMESTAMP, 42002)`)
+
+	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: ext, ExternalID: "/same-work", Title: "Saved Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != 9000 {
+		t.Fatalf("reinstalled source created a duplicate media row %d; want the imported row 9000", m.ID)
+	}
+	if src.ID != 9001 {
+		t.Fatalf("reinstalled source created source row %d; want the imported row 9001", src.ID)
+	}
+	if !src.ExtensionID.Valid || src.ExtensionID.Int64 != ext.ID {
+		t.Fatalf("source extension ID = %+v, want %d", src.ExtensionID, ext.ID)
+	}
+	if src.PackageName != ext.PackageName {
+		t.Fatalf("source package name = %q, want %q", src.PackageName, ext.PackageName)
+	}
+	if !src.LegacySourceID.Valid || src.LegacySourceID.Int64 != ext.SourceID {
+		t.Fatalf("source variant ID = %+v, want %d", src.LegacySourceID, ext.SourceID)
+	}
+	if src.ExtensionRemovedAt.Valid {
+		t.Fatalf("source still marked as removed: %v", src.ExtensionRemovedAt.Time)
+	}
+	if count := f.int(`SELECT COUNT(*) FROM media WHERE external_id = '/same-work'`); count != 1 {
+		t.Fatalf("library now has %d duplicate media rows for the imported work, want 1", count)
+	}
+}
