@@ -772,12 +772,17 @@ func (m *Manager) waitManagedReady(ctx context.Context) error {
 			return fmt.Errorf("managed FlareSolverr was disabled while waiting for availability")
 		}
 		if m.Installed() {
-			if err := m.EnsureRunning(ctx); err == nil {
+			running := m.Running()
+			probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+			healthy := m.pingLocal(probeCtx)
+			probeCancel()
+			if healthy && running && m.Running() && m.currentMode() == ModeManaged {
 				return nil
-			} else if strings.Contains(err.Error(), "already serving FlareSolverr") {
+			}
+			if healthy && !running {
 				// Do not wait forever for a different process to leave the managed
 				// port; the user must close it or explicitly select External mode.
-				return err
+				return fmt.Errorf("another FlareSolverr service is using the managed port; close it or switch to External mode")
 			}
 		}
 		select {
