@@ -3,8 +3,8 @@ package graph
 import (
 	"testing"
 
-	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	"tsunagu/backend/internal/db/sqlcgen"
+	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 )
 
 func TestParseExtensionVariantID(t *testing.T) {
