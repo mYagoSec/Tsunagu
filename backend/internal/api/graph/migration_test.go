@@ -2,7 +2,7 @@ package graph
 
 import (
 	"context"
-	"database/sql"
+	"database/sql"\n\t"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -26,7 +26,7 @@ func migrationResolver(t *testing.T, migrate func(ctx context.Context, id int64,
 			t.Fatal(err)
 		}
 	}
-	r := &Resolver{Q: sqlcgen.New(conn)}
+	r := &Resolver{Q: sqlcgen.New(conn), DB: conn}
 	r.migrationJobs().migrate = migrate
 	return r
 }
@@ -179,5 +179,97 @@ func TestMigrationJobCancelsActiveItemAndContinues(t *testing.T) {
 		job.Items[1].State != model.MigrationItemStateMigrated ||
 		job.Items[2].State != model.MigrationItemStateMigrated {
 		t.Fatalf("unexpected item states: %s, %s, %s", job.Items[0].State, job.Items[1].State, job.Items[2].State)
+	}
+}
+
+
+func TestMigrationJobRecoversAfterServerRestartAndResumesOnlyPendingItems(t *testing.T) {
+	conn, err := tdb.Open(filepath.Join(t.TempDir(), "resume.db"))
+	if err != nil { t.Fatal(err) }
+	defer conn.Close()
+
+	now := time.Now()
+	newID := "101"
+	job := &model.MigrationJob{
+		ID: "7", Running: true, Total: 3, Done: 1, StartedAt: now,
+		Items: []*model.MigrationItem{
+			{MediaID: "1", State: model.MigrationItemStateMigrated, NewMediaID: &newID, ToExtensionID: "9", ToExternalID: "/new"},
+			{MediaID: "2", State: model.MigrationItemStateMigrating, ToExtensionID: "9", ToExternalID: "/new"},
+			{MediaID: "3", State: model.MigrationItemStatePending, ToExtensionID: "9", ToExternalID: "/new"},
+		},
+	}
+	payload, err := json.Marshal(job)
+	if err != nil { t.Fatal(err) }
+	if _, err := conn.Exec(`
+		INSERT INTO migration_job_state (singleton, payload, interrupted, updated_at)
+		VALUES (1, ?, 0, CURRENT_TIMESTAMP)
+	`, string(payload)); err != nil { t.Fatal(err) }
+
+	r := &Resolver{Q: sqlcgen.New(conn), DB: conn}
+	var calls []int64
+	r.migrationJobs().migrate = func(_ context.Context, id int64, _, _ string) (sqlcgen.Medium, error) {
+		calls = append(calls, id)
+		return sqlcgen.Medium{ID: 200 + id}, nil
+	}
+
+	recovered := r.migrationJobs().snapshot()
+	if recovered == nil || recovered.Running { t.Fatalf("expected a stopped job after restart, got %+v", recovered) }
+	if !hasPendingMigrationItems(recovered) { t.Fatal("recovered job should expose resumable pending work") }
+	if recovered.Items[0].State != model.MigrationItemStateMigrated ||
+		recovered.Items[1].State != model.MigrationItemStatePending ||
+		recovered.Items[2].State != model.MigrationItemStatePending {
+		t.Fatalf("recovered item states = %s, %s, %s",
+			recovered.Items[0].State, recovered.Items[1].State, recovered.Items[2].State)
+	}
+
+	if _, err := r.startMigration(items(3)); err != nil { t.Fatalf("resume recovered job: %v", err) }
+	finished := waitFinished(t, r)
+	if len(calls) != 2 || calls[0] != 2 || calls[1] != 3 {
+		t.Fatalf("resume repeated completed work or skipped pending items: calls %v", calls)
+	}
+	if finished.Items[0].State != model.MigrationItemStateMigrated ||
+		finished.Items[1].State != model.MigrationItemStateMigrated ||
+		finished.Items[2].State != model.MigrationItemStateMigrated ||
+		finished.Done != 3 || finished.Failed != 0 {
+		t.Fatalf("resumed job did not finish cleanly: %+v", finished)
+	}
+
+	var persisted string
+	var interrupted bool
+	if err := conn.QueryRow(`SELECT payload, interrupted FROM migration_job_state WHERE singleton = 1`).Scan(&persisted, &interrupted); err != nil { t.Fatal(err) }
+	if interrupted { t.Fatal("completed job should not remain marked interrupted") }
+	var stored model.MigrationJob
+	if err := json.Unmarshal([]byte(persisted), &stored); err != nil { t.Fatal(err) }
+	if stored.Running || stored.Items[2].State != model.MigrationItemStateMigrated {
+		t.Fatalf("completed snapshot was not persisted: %+v", stored)
+	}
+}
+
+func TestInterruptedMigrationRejectsChangedDestination(t *testing.T) {
+	conn, err := tdb.Open(filepath.Join(t.TempDir(), "resume-mismatch.db"))
+	if err != nil { t.Fatal(err) }
+	defer conn.Close()
+
+	job := &model.MigrationJob{
+		ID: "8", Running: true, Total: 1, StartedAt: time.Now(),
+		Items: []*model.MigrationItem{
+			{MediaID: "1", State: model.MigrationItemStatePending, ToExtensionID: "9", ToExternalID: "/reviewed"},
+		},
+	}
+	payload, err := json.Marshal(job)
+	if err != nil { t.Fatal(err) }
+	if _, err := conn.Exec(`
+		INSERT INTO migration_job_state (singleton, payload, interrupted, updated_at)
+		VALUES (1, ?, 0, CURRENT_TIMESTAMP)
+	`, string(payload)); err != nil { t.Fatal(err) }
+
+	r := &Resolver{Q: sqlcgen.New(conn), DB: conn}
+	changed := []*model.MigrationItemInput{{MediaID: "1", ToExtensionID: "9", ToExternalID: "/different"}}
+	if _, err := r.startMigration(changed); !errors.Is(err, errMigrationResumeMismatch) {
+		t.Fatalf("changed destination should be rejected, got %v", err)
+	}
+	jobAfter := r.migrationJobs().snapshot()
+	if jobAfter == nil || jobAfter.Items[0].ToExternalID != "/reviewed" {
+		t.Fatalf("stored destination was changed: %+v", jobAfter)
 	}
 }
