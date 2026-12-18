@@ -59,6 +59,9 @@ type Resolver struct {
 	storageInfoMu      sync.Mutex
 	storageInfoCache   *model.StorageInfo
 	storageInfoCacheAt time.Time
+
+	extensionVariantsMu        sync.Mutex
+	extensionVariantsAttempted map[int64]struct{}
 }
 
 func (r *Resolver) validateChapterMedia(ctx context.Context, mediaID, chapterID int64) (sqlcgen.Chapter, error) {
@@ -79,13 +82,66 @@ func (r *Resolver) persistSupportsLatest(ctx context.Context, ext sqlcgen.Extens
 	return r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 }
 
-func hasInstalledSourceVariant(variants []sqlcgen.ExtensionSourceVariant, extensionID int64) bool {
-	for _, variant := range variants {
-		if variant.SourceID != 0 && variant.ExtensionID.Valid && variant.ExtensionID.Int64 == extensionID {
-			return true
+func groupLoadedExtensionsByPackage(loaded []*sandboxv1.Extension) map[string][]*sandboxv1.Extension {
+	grouped := make(map[string][]*sandboxv1.Extension)
+	for _, item := range loaded {
+		if item == nil || item.GetId() == "" || item.GetSourceId() == 0 {
+			continue
 		}
+		grouped[item.GetId()] = append(grouped[item.GetId()], item)
 	}
-	return false
+	return grouped
+}
+
+func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *sandbox.Client, exts []sqlcgen.Extension) error {
+	r.extensionVariantsMu.Lock()
+	defer r.extensionVariantsMu.Unlock()
+
+	if r.extensionVariantsAttempted == nil {
+		r.extensionVariantsAttempted = make(map[int64]struct{}, len(exts))
+	}
+
+	loadable := make([]sqlcgen.Extension, 0, len(exts))
+	requests := make([]*sandboxv1.ExtensionToLoad, 0, len(exts))
+	for _, ext := range exts {
+		if _, attempted := r.extensionVariantsAttempted[ext.ID]; attempted {
+			continue
+		}
+		// Mark non-loadable entries too, so an incomplete sideload cannot keep
+		// blocking Browse on every visit. A later install/update performs its own load.
+		r.extensionVariantsAttempted[ext.ID] = struct{}{}
+		if !ext.JarPath.Valid || ext.JarPath.String == "" {
+			continue
+		}
+		loadable = append(loadable, ext)
+		requests = append(requests, &sandboxv1.ExtensionToLoad{
+			ExtensionId: ext.PackageName,
+			JarPath:     ext.JarPath.String,
+			ContentType: sandbox.ContentTypeToProto(ext.ContentType),
+			Lang:        ext.Lang,
+		})
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+
+	loaded, err := client.LoadExtensions(ctx, requests)
+	if err != nil {
+		// A failed batch should be retryable on the next Browse visit.
+		for _, ext := range loadable {
+			delete(r.extensionVariantsAttempted, ext.ID)
+		}
+		return err
+	}
+	byPackage := groupLoadedExtensionsByPackage(loaded.GetExtensions())
+	for _, ext := range loadable {
+		items := byPackage[ext.PackageName]
+		if len(items) == 0 {
+			continue
+		}
+		r.persistSupportsLatest(ctx, ext, &sandboxv1.ExtensionList{Extensions: items})
+	}
+	return nil
 }
 
 func (r *mutationResolver) refreshMediaFull(ctx context.Context, c *sandbox.Client, id int64, syncChapters bool) (sqlcgen.Medium, error) {

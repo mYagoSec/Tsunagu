@@ -1,9 +1,9 @@
 package graph
 
 import (
-	"database/sql"
 	"testing"
 
+	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	"tsunagu/backend/internal/db/sqlcgen"
 )
 
@@ -60,61 +60,23 @@ func TestRuntimeExtensionID(t *testing.T) {
 	}
 }
 
-func TestHasInstalledSourceVariant(t *testing.T) {
-	tests := []struct {
-		name         string
-		variants     []sqlcgen.ExtensionSourceVariant
-		extensionID  int64
-		want         bool
-	}{
-		{
-			name: "current installed variant",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				SourceID: 123,
-				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
-			}},
-			extensionID: 42,
-			want: true,
-		},
-		{
-			name: "variant belongs to another extension",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				SourceID: 123,
-				ExtensionID: sql.NullInt64{Int64: 7, Valid: true},
-			}},
-			extensionID: 42,
-			want: false,
-		},
-		{
-			name: "zero source id",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				SourceID: 0,
-				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
-			}},
-			extensionID: 42,
-			want: false,
-		},
-		{
-			name: "unavailable variant",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				SourceID: 123,
-				ExtensionID: sql.NullInt64{},
-			}},
-			extensionID: 42,
-			want: false,
-		},
-		{
-			name: "empty catalog",
-			variants: nil,
-			extensionID: 42,
-			want: false,
-		},
+func TestGroupLoadedExtensionsByPackage(t *testing.T) {
+	loaded := []*sandboxv1.Extension{
+		{Id: "reader", SourceId: 123, Lang: "en"},
+		{Id: "reader", SourceId: 456, Lang: "pt"},
+		{Id: "other", SourceId: 789, Lang: "en"},
+		{Id: "reader", SourceId: 0, Lang: "all"},
+		nil,
+		{Id: "", SourceId: 222, Lang: "fr"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := hasInstalledSourceVariant(tt.variants, tt.extensionID); got != tt.want {
-				t.Fatalf("hasInstalledSourceVariant() = %t, want %t", got, tt.want)
-			}
-		})
+	grouped := groupLoadedExtensionsByPackage(loaded)
+	if got := len(grouped["reader"]); got != 2 {
+		t.Fatalf("reader variants = %d, want 2", got)
+	}
+	if got := len(grouped["other"]); got != 1 {
+		t.Fatalf("other variants = %d, want 1", got)
+	}
+	if _, ok := grouped[""]; ok {
+		t.Fatal("empty package must not be grouped")
 	}
 }
