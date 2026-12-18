@@ -1634,24 +1634,57 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 		return nil, err
 	}
 
-	// Loading an installed factory is cached by the sandbox. This backfills variants
-	// for extensions installed before the language-variant catalog existed.
+	// Load only extensions whose source-variant catalog has not been persisted yet.
+	// The sandbox accepts a batch and applies bounded parallelism internally; doing
+	// one RPC per extension made Browse wait serially for every installed package.
+	variantsByExtension := make(map[int64][]sqlcgen.ExtensionSourceVariant, len(exts))
 	client, clientErr := r.Sc.Ensure(ctx)
 	if clientErr == nil {
+		loadable := make([]sqlcgen.Extension, 0, len(exts))
+		requests := make([]*sandboxv1.ExtensionToLoad, 0, len(exts))
 		for _, ext := range exts {
-			if !ext.JarPath.Valid || strings.TrimSpace(ext.JarPath.String) == "" {
+			variants, variantErr := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
+			if variantErr != nil {
+				return nil, fmt.Errorf("list source variants for %s: %w", ext.PackageName, variantErr)
+			}
+			variantsByExtension[ext.ID] = variants
+			if hasInstalledSourceVariant(variants, ext.ID) ||
+				!ext.JarPath.Valid || strings.TrimSpace(ext.JarPath.String) == "" {
 				continue
 			}
-			loaded, loadErr := client.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
+			loadable = append(loadable, ext)
+			requests = append(requests, &sandboxv1.ExtensionToLoad{
 				ExtensionId: ext.PackageName,
 				JarPath:     ext.JarPath.String,
 				ContentType: sandbox.ContentTypeToProto(ext.ContentType),
 				Lang:        ext.Lang,
-			}})
+			})
+		}
+
+		if len(requests) > 0 {
+			loaded, loadErr := client.LoadExtensions(ctx, requests)
 			if loadErr == nil {
-				r.persistSupportsLatest(ctx, ext, loaded)
+				byPackage := make(map[string][]*sandboxv1.Extension, len(loadable))
+				for _, item := range loaded.GetExtensions() {
+					if item != nil && item.GetId() != "" && item.GetSourceId() != 0 {
+						byPackage[item.GetId()] = append(byPackage[item.GetId()], item)
+					}
+				}
+				for _, ext := range loadable {
+					items := byPackage[ext.PackageName]
+					if len(items) == 0 {
+						continue
+					}
+					r.persistSupportsLatest(ctx, ext, &sandboxv1.ExtensionList{Extensions: items})
+					fresh, variantErr := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
+					if variantErr != nil {
+						return nil, fmt.Errorf("refresh source variants for %s: %w", ext.PackageName, variantErr)
+					}
+					variantsByExtension[ext.ID] = fresh
+				}
 			}
 		}
+
 		// PersistExtensionVariants may change the compatibility-default source.
 		exts, err = r.Sy.ListInstalledExtensions(ctx)
 		if err != nil {
@@ -1661,9 +1694,13 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 
 	out := make([]*model.Extension, 0, len(exts))
 	for _, ext := range exts {
-		variants, variantErr := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
-		if variantErr != nil {
-			return nil, fmt.Errorf("list source variants for %s: %w", ext.PackageName, variantErr)
+		variants, cached := variantsByExtension[ext.ID]
+		if !cached {
+			variantRows, variantErr := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
+			if variantErr != nil {
+				return nil, fmt.Errorf("list source variants for %s: %w", ext.PackageName, variantErr)
+			}
+			variants = variantRows
 		}
 		addedVariant := false
 		for _, variant := range variants {

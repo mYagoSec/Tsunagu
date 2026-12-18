@@ -79,6 +79,15 @@ func (r *Resolver) persistSupportsLatest(ctx context.Context, ext sqlcgen.Extens
 	return r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 }
 
+func hasInstalledSourceVariant(variants []sqlcgen.ExtensionSourceVariant, extensionID int64) bool {
+	for _, variant := range variants {
+		if variant.SourceID != 0 && variant.ExtensionID.Valid && variant.ExtensionID.Int64 == extensionID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *mutationResolver) refreshMediaFull(ctx context.Context, c *sandbox.Client, id int64, syncChapters bool) (sqlcgen.Medium, error) {
 	entry, err := r.Sy.RefreshMetadata(ctx, c, id, syncChapters)
 	if err != nil {

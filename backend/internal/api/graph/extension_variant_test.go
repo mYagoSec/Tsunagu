@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"database/sql"
 	"testing"
 
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -56,5 +57,64 @@ func TestRuntimeExtensionID(t *testing.T) {
 	ext.SourceID = 0
 	if got := runtimeExtensionID(ext); got != "eu.example.reader" {
 		t.Fatalf("runtimeExtensionID compatibility value = %q", got)
+	}
+}
+
+func TestHasInstalledSourceVariant(t *testing.T) {
+	tests := []struct {
+		name         string
+		variants     []sqlcgen.ExtensionSourceVariant
+		extensionID  int64
+		want         bool
+	}{
+		{
+			name: "current installed variant",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				SourceID: 123,
+				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
+			}},
+			extensionID: 42,
+			want: true,
+		},
+		{
+			name: "variant belongs to another extension",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				SourceID: 123,
+				ExtensionID: sql.NullInt64{Int64: 7, Valid: true},
+			}},
+			extensionID: 42,
+			want: false,
+		},
+		{
+			name: "zero source id",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				SourceID: 0,
+				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
+			}},
+			extensionID: 42,
+			want: false,
+		},
+		{
+			name: "unavailable variant",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				SourceID: 123,
+				ExtensionID: sql.NullInt64{},
+			}},
+			extensionID: 42,
+			want: false,
+		},
+		{
+			name: "empty catalog",
+			variants: nil,
+			extensionID: 42,
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hasInstalledSourceVariant(tt.variants, tt.extensionID); got != tt.want {
+				t.Fatalf("hasInstalledSourceVariant() = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
