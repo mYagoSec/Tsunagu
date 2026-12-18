@@ -265,10 +265,11 @@ func TestMigrationJobRetriesOnlySelectedFailedOrSkippedItems(t *testing.T) {
 			{MediaID: "3", State: model.MigrationItemStateSkipped, Error: &skippedMessage, ToExtensionID: "9", ToExternalID: "/three"},
 		},
 	}
-	payload, err := json.Marshal(job)
-	if err != nil { t.Fatal(err) }
-	if _, err := r.DB.Exec(`INSERT INTO migration_job_state (singleton, payload, interrupted, updated_at)
-		VALUES (1, ?, 0, CURRENT_TIMESTAMP)`, string(payload)); err != nil { t.Fatal(err) }
+	jobs := r.migrationJobs()
+	jobs.mu.Lock()
+	jobs.job = job
+	jobs.seq = 12
+	jobs.mu.Unlock()
 
 	if _, err := r.startMigration([]*model.MigrationItemInput{{MediaID: "2", ToExtensionID: "9", ToExternalID: "/two"}}); err != nil {
 		t.Fatalf("retry failed item: %v", err)
