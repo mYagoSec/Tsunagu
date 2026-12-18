@@ -247,9 +247,10 @@ func TestMigrationJobRecoversAfterServerRestartAndResumesOnlyPendingItems(t *tes
 }
 
 func TestMigrationJobRetriesOnlySelectedFailedOrSkippedItems(t *testing.T) {
+	var calls []int64
 	r := migrationResolver(t, func(_ context.Context, id int64, _, _ string) (sqlcgen.Medium, error) {
-		if id != 2 { t.Fatalf("unexpected retry of media %d", id) }
-		return sqlcgen.Medium{ID: 202, ExtensionID: sql.NullInt64{Int64: 9, Valid: true}}, nil
+		calls = append(calls, id)
+		return sqlcgen.Medium{ID: 200 + id, ExtensionID: sql.NullInt64{Int64: 9, Valid: true}}, nil
 	})
 	now := time.Now()
 	finished := now
@@ -273,6 +274,9 @@ func TestMigrationJobRetriesOnlySelectedFailedOrSkippedItems(t *testing.T) {
 		t.Fatalf("retry failed item: %v", err)
 	}
 	finishedJob := waitFinished(t, r)
+	if len(calls) != 1 || calls[0] != 2 {
+		t.Fatalf("retry repeated migrated work or touched an unselected item: calls %v", calls)
+	}
 	if finishedJob.ID != "12" || finishedJob.Total != 3 || finishedJob.Done != 3 || finishedJob.Failed != 0 || finishedJob.Cancelled {
 		t.Fatalf("retry should retain the original job and terminal counts: %+v", finishedJob)
 	}
