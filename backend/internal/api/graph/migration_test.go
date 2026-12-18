@@ -290,6 +290,22 @@ func TestMigrationJobRetriesOnlySelectedFailedOrSkippedItems(t *testing.T) {
 	if finishedJob.Items[2].State != model.MigrationItemStateSkipped {
 		t.Fatalf("unselected skipped item must remain untouched: %+v", finishedJob.Items[2])
 	}
+
+	if _, err := r.startMigration([]*model.MigrationItemInput{{MediaID: "3", ToExtensionID: "9", ToExternalID: "/three"}}); err != nil {
+		t.Fatalf("retry skipped item: %v", err)
+	}
+	retriedJob := waitFinished(t, r)
+	if len(calls) != 2 || calls[0] != 2 || calls[1] != 3 {
+		t.Fatalf("retrying skipped work repeated an already migrated title: calls %v", calls)
+	}
+	if retriedJob.ID != "12" || retriedJob.Total != 3 || retriedJob.Done != 3 || retriedJob.Failed != 0 {
+		t.Fatalf("retrying SKIPPED should retain the same complete batch: %+v", retriedJob)
+	}
+	if retriedJob.Items[0].NewMediaID == nil || *retriedJob.Items[0].NewMediaID != "101" ||
+		retriedJob.Items[1].NewMediaID == nil || *retriedJob.Items[1].NewMediaID != "202" ||
+		retriedJob.Items[2].NewMediaID == nil || *retriedJob.Items[2].NewMediaID != "203" {
+		t.Fatalf("retrying SKIPPED must retain prior migrations and complete only the selected item: %+v", retriedJob.Items)
+	}
 }
 
 func TestInterruptedMigrationRejectsChangedDestination(t *testing.T) {
