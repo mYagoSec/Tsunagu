@@ -265,7 +265,10 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, indices [
 			jobs.activeMediaID = ""
 			jobs.interrupted = false
 			for _, item := range jobs.job.Items {
-				if item.State == model.MigrationItemStatePending { item.State = model.MigrationItemStateSkipped }
+				if item.State == model.MigrationItemStatePending {
+					item.State = model.MigrationItemStateSkipped
+					jobs.job.Done++
+				}
 			}
 			if jobs.cancel != nil { jobs.cancel() }
 			if err := jobs.persistLocked(); err != nil { slog.Error("persist completed migration job", "error", err) }
