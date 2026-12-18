@@ -246,6 +246,47 @@ func TestMigrationJobRecoversAfterServerRestartAndResumesOnlyPendingItems(t *tes
 	}
 }
 
+func TestMigrationJobRetriesOnlySelectedFailedOrSkippedItems(t *testing.T) {
+	r := migrationResolver(t, func(_ context.Context, id int64, _, _ string) (sqlcgen.Medium, error) {
+		if id != 2 { t.Fatalf("unexpected retry of media %d", id) }
+		return sqlcgen.Medium{ID: 202, ExtensionID: sql.NullInt64{Int64: 9, Valid: true}}, nil
+	})
+	now := time.Now()
+	finished := now
+	migratedID := "101"
+	failedMessage := "source timed out"
+	skippedMessage := "cancelled individually before migration"
+	job := &model.MigrationJob{
+		ID: "12", Total: 3, Done: 3, Failed: 1, Cancelled: true, StartedAt: now, FinishedAt: &finished,
+		Items: []*model.MigrationItem{
+			{MediaID: "1", State: model.MigrationItemStateMigrated, NewMediaID: &migratedID, ToExtensionID: "9", ToExternalID: "/one"},
+			{MediaID: "2", State: model.MigrationItemStateFailed, Error: &failedMessage, ToExtensionID: "9", ToExternalID: "/two"},
+			{MediaID: "3", State: model.MigrationItemStateSkipped, Error: &skippedMessage, ToExtensionID: "9", ToExternalID: "/three"},
+		},
+	}
+	payload, err := json.Marshal(job)
+	if err != nil { t.Fatal(err) }
+	if _, err := r.DB.Exec(`INSERT INTO migration_job_state (singleton, payload, interrupted, updated_at)
+		VALUES (1, ?, 0, CURRENT_TIMESTAMP)`, string(payload)); err != nil { t.Fatal(err) }
+
+	if _, err := r.startMigration([]*model.MigrationItemInput{{MediaID: "2", ToExtensionID: "9", ToExternalID: "/two"}}); err != nil {
+		t.Fatalf("retry failed item: %v", err)
+	}
+	finishedJob := waitFinished(t, r)
+	if finishedJob.ID != "12" || finishedJob.Total != 3 || finishedJob.Done != 3 || finishedJob.Failed != 0 || finishedJob.Cancelled {
+		t.Fatalf("retry should retain the original job and terminal counts: %+v", finishedJob)
+	}
+	if finishedJob.Items[0].State != model.MigrationItemStateMigrated || finishedJob.Items[0].NewMediaID == nil || *finishedJob.Items[0].NewMediaID != "101" {
+		t.Fatalf("already migrated item was changed: %+v", finishedJob.Items[0])
+	}
+	if finishedJob.Items[1].State != model.MigrationItemStateMigrated || finishedJob.Items[1].NewMediaID == nil || *finishedJob.Items[1].NewMediaID != "202" {
+		t.Fatalf("failed item was not retried: %+v", finishedJob.Items[1])
+	}
+	if finishedJob.Items[2].State != model.MigrationItemStateSkipped {
+		t.Fatalf("unselected skipped item must remain untouched: %+v", finishedJob.Items[2])
+	}
+}
+
 func TestInterruptedMigrationRejectsChangedDestination(t *testing.T) {
 	conn, err := tdb.Open(filepath.Join(t.TempDir(), "resume-mismatch.db"))
 	if err != nil { t.Fatal(err) }

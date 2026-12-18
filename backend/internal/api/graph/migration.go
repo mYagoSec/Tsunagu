@@ -165,6 +165,37 @@ func sameMigrationInputs(job *model.MigrationJob, inputs []*model.MigrationItemI
 	return true
 }
 
+// retryableMigrationSelection accepts only an exact subset of terminal FAILED/SKIPPED
+// items from the last job. It intentionally leaves every other reviewed item untouched.
+func retryableMigrationSelection(job *model.MigrationJob, inputs []*model.MigrationItemInput) ([]int, []int64, bool) {
+	if job == nil || job.Running || len(inputs) == 0 { return nil, nil, false }
+	indices := make([]int, 0, len(inputs))
+	ids := make([]int64, 0, len(inputs))
+	seen := make(map[string]struct{}, len(inputs))
+	byID := make(map[string]int, len(job.Items))
+	for index, item := range job.Items {
+		if item == nil { return nil, nil, false }
+		byID[item.MediaID] = index
+	}
+	for _, input := range inputs {
+		if input == nil || input.MediaID == "" { return nil, nil, false }
+		if _, duplicate := seen[input.MediaID]; duplicate { return nil, nil, false }
+		seen[input.MediaID] = struct{}{}
+		index, ok := byID[input.MediaID]
+		if !ok { return nil, nil, false }
+		item := job.Items[index]
+		if (item.State != model.MigrationItemStateFailed && item.State != model.MigrationItemStateSkipped) ||
+			item.ToExtensionID != input.ToExtensionID || item.ToExternalID != input.ToExternalID {
+			return nil, nil, false
+		}
+		id, err := parseID(item.MediaID)
+		if err != nil { return nil, nil, false }
+		indices = append(indices, index)
+		ids = append(ids, id)
+	}
+	return indices, ids, true
+}
+
 func (r *Resolver) startMigration(items []*model.MigrationItemInput) (*model.MigrationJob, error) {
 	if len(items) == 0 { return nil, errors.New("nothing to migrate") }
 	jobs := r.migrationJobs()
@@ -211,6 +242,48 @@ func (r *Resolver) startMigration(items []*model.MigrationItemInput) (*model.Mig
 			jobs.mu.Unlock()
 			return nil, err
 		}
+		snapshot := jobs.snapshotLocked()
+		jobs.mu.Unlock()
+		go r.runMigration(ctx, jobs, indices, ids)
+		return snapshot, nil
+	}
+
+	// Retry only explicitly selected FAILED/SKIPPED items, keeping the original job
+	// and its reviewed destination map. Already migrated items are never reopened.
+	if indices, ids, ok := retryableMigrationSelection(jobs.job, items); ok {
+		type previousItemState struct {
+			index int
+			state model.MigrationItemState
+			err   *string
+		}
+		previous := make([]previousItemState, 0, len(indices))
+		oldDone, oldFailed := jobs.job.Done, jobs.job.Failed
+		oldRunning, oldCancelled, oldFinishedAt := jobs.job.Running, jobs.job.Cancelled, jobs.job.FinishedAt
+		oldInterrupted := jobs.interrupted
+		for _, index := range indices {
+			item := jobs.job.Items[index]
+			previous = append(previous, previousItemState{index: index, state: item.State, err: item.Error})
+			if item.State == model.MigrationItemStateFailed && jobs.job.Failed > 0 { jobs.job.Failed-- }
+			if jobs.job.Done > 0 { jobs.job.Done-- }
+			item.State, item.Error = model.MigrationItemStatePending, nil
+		}
+		jobs.job.Running = true
+		jobs.job.Cancelled = false
+		jobs.job.FinishedAt = nil
+		jobs.interrupted = false
+		if err := jobs.persistLocked(); err != nil {
+			for _, old := range previous {
+				item := jobs.job.Items[old.index]
+				item.State, item.Error = old.state, old.err
+			}
+			jobs.job.Done, jobs.job.Failed = oldDone, oldFailed
+			jobs.job.Running, jobs.job.Cancelled, jobs.job.FinishedAt = oldRunning, oldCancelled, oldFinishedAt
+			jobs.interrupted = oldInterrupted
+			jobs.mu.Unlock()
+			return nil, err
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		jobs.cancel, jobs.cancelItem, jobs.activeMediaID = cancel, nil, ""
 		snapshot := jobs.snapshotLocked()
 		jobs.mu.Unlock()
 		go r.runMigration(ctx, jobs, indices, ids)
@@ -264,10 +337,13 @@ func (r *Resolver) runMigration(ctx context.Context, jobs *migrations, indices [
 			jobs.cancelItem = nil
 			jobs.activeMediaID = ""
 			jobs.interrupted = false
-			for _, item := range jobs.job.Items {
-				if item.State == model.MigrationItemStatePending {
-					item.State = model.MigrationItemStateSkipped
-					jobs.job.Done++
+			for _, index := range indices {
+				if index >= 0 && index < len(jobs.job.Items) {
+					item := jobs.job.Items[index]
+					if item.State == model.MigrationItemStatePending {
+						item.State = model.MigrationItemStateSkipped
+						jobs.job.Done++
+					}
 				}
 			}
 			if jobs.cancel != nil { jobs.cancel() }
