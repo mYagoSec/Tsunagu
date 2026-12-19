@@ -697,13 +697,14 @@ type ComplexityRoot struct {
 	}
 
 	StorageInfo struct {
-		Categories   func(childComplexity int) int
-		DataDir      func(childComplexity int) int
-		DatabasePath func(childComplexity int) int
-		FreeBytes    func(childComplexity int) int
-		MediaDir     func(childComplexity int) int
-		TotalBytes   func(childComplexity int) int
-		UsedBytes    func(childComplexity int) int
+		Categories         func(childComplexity int) int
+		DataDir            func(childComplexity int) int
+		DatabasePath       func(childComplexity int) int
+		DownloadsFreeBytes func(childComplexity int) int
+		FreeBytes          func(childComplexity int) int
+		MediaDir           func(childComplexity int) int
+		TotalBytes         func(childComplexity int) int
+		UsedBytes          func(childComplexity int) int
 	}
 
 	SubtitleTrack struct {
@@ -4736,6 +4737,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.StorageInfo.DatabasePath(childComplexity), true
+	case "StorageInfo.downloadsFreeBytes":
+		if e.ComplexityRoot.StorageInfo.DownloadsFreeBytes == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StorageInfo.DownloadsFreeBytes(childComplexity), true
 	case "StorageInfo.freeBytes":
 		if e.ComplexityRoot.StorageInfo.FreeBytes == nil {
 			break
@@ -6582,6 +6589,8 @@ func (ec *executionContext) childFields_StorageInfo(ctx context.Context, field g
 		return ec.fieldContext_StorageInfo_totalBytes(ctx, field)
 	case "freeBytes":
 		return ec.fieldContext_StorageInfo_freeBytes(ctx, field)
+	case "downloadsFreeBytes":
+		return ec.fieldContext_StorageInfo_downloadsFreeBytes(ctx, field)
 	case "dataDir":
 		return ec.fieldContext_StorageInfo_dataDir(ctx, field)
 	case "mediaDir":
@@ -24057,6 +24066,29 @@ func (ec *executionContext) fieldContext_StorageInfo_freeBytes(_ context.Context
 	return graphql.NewScalarFieldContext("StorageInfo", field, false, false, errors.New("field of type Float does not have child fields"))
 }
 
+func (ec *executionContext) _StorageInfo_downloadsFreeBytes(ctx context.Context, field graphql.CollectedField, obj *model.StorageInfo) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StorageInfo_downloadsFreeBytes(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.DownloadsFreeBytes, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StorageInfo_downloadsFreeBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StorageInfo", field, false, false, errors.New("field of type Float does not have child fields"))
+}
+
 func (ec *executionContext) _StorageInfo_dataDir(ctx context.Context, field graphql.CollectedField, obj *model.StorageInfo) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -35223,6 +35255,11 @@ func (ec *executionContext) _StorageInfo(ctx context.Context, sel ast.SelectionS
 			}
 		case "freeBytes":
 			out.Values[i] = ec._StorageInfo_freeBytes(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "downloadsFreeBytes":
+			out.Values[i] = ec._StorageInfo_downloadsFreeBytes(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

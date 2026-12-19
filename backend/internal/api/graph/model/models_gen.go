@@ -676,13 +676,14 @@ type StorageCategory struct {
 }
 
 type StorageInfo struct {
-	UsedBytes    float64            `json:"usedBytes"`
-	TotalBytes   float64            `json:"totalBytes"`
-	FreeBytes    float64            `json:"freeBytes"`
-	DataDir      string             `json:"dataDir"`
-	MediaDir     string             `json:"mediaDir"`
-	DatabasePath string             `json:"databasePath"`
-	Categories   []*StorageCategory `json:"categories"`
+	UsedBytes          float64            `json:"usedBytes"`
+	TotalBytes         float64            `json:"totalBytes"`
+	FreeBytes          float64            `json:"freeBytes"`
+	DownloadsFreeBytes float64            `json:"downloadsFreeBytes"`
+	DataDir            string             `json:"dataDir"`
+	MediaDir           string             `json:"mediaDir"`
+	DatabasePath       string             `json:"databasePath"`
+	Categories         []*StorageCategory `json:"categories"`
 }
 
 type SubtitleTrack struct {
