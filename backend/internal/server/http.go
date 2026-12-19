@@ -32,6 +32,15 @@ import (
 	"tsunagu/backend/internal/webui"
 )
 
+func logStartupExtensionPerf(stage string, started time.Time, err error) {
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("extension_perf operation=startup stage=%s duration_ms=%d status=%s",
+		stage, time.Since(started).Milliseconds(), status)
+}
+
 func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient, installed []sqlcgen.Extension) error {
 	if len(installed) == 0 {
 		return nil
@@ -60,11 +69,15 @@ func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox
 	}
 	log.Printf("reloading %d installed extensions", len(toLoad))
 
+	stageStarted := time.Now()
 	c, err := sc.Ensure(ctx)
+	logStartupExtensionPerf("sandbox_ensure", stageStarted, err)
 	if err != nil {
 		return err
 	}
+	stageStarted = time.Now()
 	resp, err := c.LoadExtensions(ctx, toLoad)
+	logStartupExtensionPerf("load_extensions", stageStarted, err)
 	if err != nil {
 		return err
 	}
@@ -78,9 +91,11 @@ func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox
 			loadedByPackage[loaded.GetId()] = append(loadedByPackage[loaded.GetId()], loaded)
 		}
 	}
+	stageStarted = time.Now()
 	for packageName, variants := range loadedByPackage {
 		sy.PersistExtensionVariants(ctx, byPackage[packageName], variants)
 	}
+	logStartupExtensionPerf("persist_variants", stageStarted, nil)
 	return nil
 }
 
