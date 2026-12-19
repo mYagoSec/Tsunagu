@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"database/sql"
 	"testing"
 
 	"tsunagu/backend/internal/api/graph/model"
@@ -117,56 +116,14 @@ func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
 	}
 }
 
-func TestHasPersistedExtensionVariants(t *testing.T) {
-	tests := []struct {
-		name        string
-		variants    []sqlcgen.ExtensionSourceVariant
-		extensionID int64
-		want        bool
-	}{
-		{
-			name: "current extension has a source variant",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
-				SourceID:    123,
-			}},
-			extensionID: 42,
-			want:        true,
-		},
-		{
-			name: "variant belongs to a previous uninstalled extension",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				ExtensionID: sql.NullInt64{},
-				SourceID:    123,
-			}},
-			extensionID: 42,
-			want:        false,
-		},
-		{
-			name: "source ID is invalid",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
-				SourceID:    0,
-			}},
-			extensionID: 42,
-			want:        false,
-		},
-		{
-			name: "variant belongs to another extension",
-			variants: []sqlcgen.ExtensionSourceVariant{{
-				ExtensionID: sql.NullInt64{Int64: 7, Valid: true},
-				SourceID:    123,
-			}},
-			extensionID: 42,
-			want:        false,
-		},
+func TestMarkExtensionVariantsAttempted(t *testing.T) {
+	var resolver Resolver
+	resolver.markExtensionVariantsAttempted(42)
+	if _, ok := resolver.extensionVariantsAttempted[42]; !ok {
+		t.Fatal("installed extension should be marked as already loaded")
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := hasPersistedExtensionVariants(tt.variants, tt.extensionID); got != tt.want {
-				t.Fatalf("hasPersistedExtensionVariants() = %t, want %t", got, tt.want)
-			}
-		})
+	resolver.markExtensionVariantsAttempted(42)
+	if got := len(resolver.extensionVariantsAttempted); got != 1 {
+		t.Fatalf("attempted extension count = %d, want 1", got)
 	}
 }
