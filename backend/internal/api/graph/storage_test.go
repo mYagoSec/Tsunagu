@@ -233,6 +233,41 @@ func TestStorageDiskStatsReturnsDownloadsVolumeError(t *testing.T) {
 	}
 }
 
+func TestExistingDirectoryAncestorUsesExistingSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(root, "downloads-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	configured := filepath.Join(link, "not-created", "nested")
+	got, err := existingDirectoryAncestor(configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != link {
+		t.Fatalf("existingDirectoryAncestor() = %q, want symlink parent %q", got, link)
+	}
+
+	var measured string
+	stats := func(path string) (int64, int64, error) {
+		measured = path
+		return 1000, 500, nil
+	}
+	_, free, err := diskStatsForDirectory(configured, stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if free != 500 || measured != link {
+		t.Fatalf("disk stats measured %q with %d free bytes, want symlink parent %q with 500", measured, free, link)
+	}
+}
+
 func TestExistingDirectoryAncestorRejectsFileAndBrokenSymlink(t *testing.T) {
 	root := t.TempDir()
 	filePath := filepath.Join(root, "not-a-directory")
