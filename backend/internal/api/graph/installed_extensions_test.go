@@ -32,12 +32,17 @@ func TestInstalledExtensionsDoesNotWaitForSandboxStartup(t *testing.T) {
 
 	q := sqlcgen.New(conn)
 	sy := syncpkg.New(conn, q, dir, dir)
-	sc := sandbox.NewSupervised(sandbox.SupervisedConfig{})
+	sc := sandbox.NewSupervised(sandbox.SupervisedConfig{
+		Addr: "127.0.0.1:1",
+		External: true,
+	})
 	defer sc.Shutdown()
 
 	resolver := &Resolver{Sy: sy, Sc: sc, Q: q, MediaDir: dir}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	started := time.Now()
-	installed, err := resolver.Query().InstalledExtensions(context.Background())
+	installed, err := resolver.Query().InstalledExtensions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
