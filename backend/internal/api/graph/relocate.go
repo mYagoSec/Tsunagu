@@ -105,6 +105,7 @@ func (r *Resolver) runDownloadsMove(jobs *downloadsMoves, done chan struct{}, ne
 		},
 	})
 
+	r.invalidateStorageInfoCache()
 	jobs.mu.Lock()
 	now := time.Now()
 	jobs.job.Running, jobs.job.FinishedAt = false, &now

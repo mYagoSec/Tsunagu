@@ -18,14 +18,29 @@ import (
 const storageInfoCacheTTL = 20 * time.Second
 
 func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
-	r.storageInfoMu.Lock()
-	if r.storageInfoCache != nil && time.Since(r.storageInfoCacheAt) < storageInfoCacheTTL {
-		cached := r.storageInfoCache
-		r.storageInfoMu.Unlock()
-		return cached, nil
-	}
-	r.storageInfoMu.Unlock()
+	return r.cachedStorageInfo(r.buildStorageInfo)
+}
 
+// cachedStorageInfo keeps the refresh under one lock: concurrent callers share a
+// single directory walk, and an invalidation cannot be overwritten by an older
+// refresh that finishes after a clear or relocation.
+func (r *Resolver) cachedStorageInfo(compute func() (*model.StorageInfo, error)) (*model.StorageInfo, error) {
+	r.storageInfoMu.Lock()
+	defer r.storageInfoMu.Unlock()
+
+	if r.storageInfoCache != nil && time.Since(r.storageInfoCacheAt) < storageInfoCacheTTL {
+		return r.storageInfoCache, nil
+	}
+	info, err := compute()
+	if err != nil {
+		return nil, err
+	}
+	r.storageInfoCache = info
+	r.storageInfoCacheAt = time.Now()
+	return info, nil
+}
+
+func (r *Resolver) buildStorageInfo() (*model.StorageInfo, error) {
 	c := r.Cfg.Config()
 	cats := r.storageCats()
 	out := make([]*model.StorageCategory, len(cats))
@@ -87,11 +102,6 @@ func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
 		DatabasePath: dbPath,
 		Categories:   out,
 	}
-
-	r.storageInfoMu.Lock()
-	r.storageInfoCache = info
-	r.storageInfoCacheAt = time.Now()
-	r.storageInfoMu.Unlock()
 
 	return info, nil
 }
