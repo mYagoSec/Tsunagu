@@ -339,6 +339,8 @@ func (m *Manager) stopIfManagedIdle() bool {
 		log.Printf("flaresolverr: stopping managed browser after %s idle", m.idleTimeout)
 		m.stop()
 	}
+	// Clear the deadline once handled; otherwise a zero-duration wait would spin.
+	m.lastUseAt = time.Time{}
 	return true
 }
 

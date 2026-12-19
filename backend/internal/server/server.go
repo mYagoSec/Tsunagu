@@ -179,10 +179,10 @@ func Start(opts Options) (*Server, error) {
 	if err := store.Sync(context.Background()); err != nil {
 		return nil, fmt.Errorf("syncing config: %w", err)
 	}
-	// Moku Desktop opts into an always-on managed solver. Promote legacy
-	// "disabled" settings on that desktop launch, but preserve an explicit
-	// External endpoint and leave standalone Tsunagu defaults unchanged.
-	if os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1" &&
+	// Moku Desktop opts into a managed solver that starts only when a
+	// Cloudflare challenge needs it. Promote legacy "disabled" settings,
+	// preserve an explicit External endpoint, and leave standalone defaults unchanged.
+	if (os.Getenv("MOKU_AUTO_FLARESOLVERR") == "1" || os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1") &&
 		flaresolverr.SupportedOnPlatform() &&
 		store.Config().CloudflareSolverMode == flaresolverr.ModeDisabled {
 		if _, err := store.Set(context.Background(), "cloudflare_solver_mode", flaresolverr.ModeManaged); err != nil {

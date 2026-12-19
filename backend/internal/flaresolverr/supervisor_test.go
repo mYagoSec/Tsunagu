@@ -73,8 +73,22 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 
 	manager := NewManager(dir)
 	manager.port = port
+	manager.idleTimeout = 100 * time.Millisecond
 	manager.ApplyConfig(ModeManaged, "")
 	defer manager.Shutdown()
+
+	// Managed mode is configured at startup, but must not install or launch
+	// the browser until a real Cloudflare request asks for it.
+	manager.lifecycleMu.Lock()
+	supervisorStarted := manager.supervisorStarted
+	manager.lifecycleMu.Unlock()
+	if supervisorStarted || manager.Running() || manager.downloading.Load() {
+		t.Fatal("ApplyConfig started FlareSolverr without request demand")
+	}
+
+	release := manager.beginManagedUse()
+	defer release()
+	manager.startManagedSupervisor()
 
 	firstPID := waitForHealthyManagedPID(t, manager, 0)
 	manager.mu.Lock()
@@ -87,6 +101,21 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 	secondPID := waitForHealthyManagedPID(t, manager, firstPID)
 	if secondPID == firstPID {
 		t.Fatalf("supervisor did not replace exited process %d", firstPID)
+	}
+
+	// Once the final request releases its lease, the browser is stopped after
+	// the grace period and remains dormant instead of being restarted.
+	release()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && manager.Running() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if manager.Running() {
+		t.Fatal("managed FlareSolverr remained running after its idle timeout")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if manager.Running() {
+		t.Fatal("managed FlareSolverr restarted with no active request")
 	}
 }
 
@@ -112,6 +141,23 @@ func waitForHealthyManagedPID(t *testing.T, manager *Manager, previousPID int) i
 	}
 	t.Fatalf("managed FlareSolverr did not become healthy (previous PID %d); state=%+v", previousPID, manager.Status(context.Background()))
 	return 0
+}
+
+func TestApplyConfigManagedStaysDormantWithoutRequests(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	defer manager.Shutdown()
+
+	manager.ApplyConfig(ModeManaged, "")
+	manager.lifecycleMu.Lock()
+	started := manager.supervisorStarted
+	manager.lifecycleMu.Unlock()
+
+	if started {
+		t.Fatal("managed supervisor started during configuration")
+	}
+	if manager.Running() || manager.downloading.Load() {
+		t.Fatal("managed browser started or installed without an actual request")
+	}
 }
 
 func TestWaitManagedReadyReturnsWhenStartupFailureIsKnown(t *testing.T) {
