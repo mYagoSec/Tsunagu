@@ -107,18 +107,37 @@ func groupLoadedExtensionsByPackage(loaded []*sandboxv1.Extension) map[string][]
 // extension into the sandbox runtime. A persisted catalog alone is not enough:
 // after a backend restart the JAR still has to be loaded into the new sandbox.
 func (r *Resolver) markExtensionVariantsAttempted(extensionID int64) {
-	r.extensionVariantsMu.Lock()
-	if r.extensionVariantsAttempted == nil {
-		r.extensionVariantsAttempted = make(map[int64]struct{})
+	r.MarkExtensionVariantsAttempted([]int64{extensionID})
+}
+
+// MarkExtensionVariantsAttempted reserves a batch before startup loading begins,
+// so InstalledExtensions won't issue the same sandbox load concurrently.
+func (r *Resolver) MarkExtensionVariantsAttempted(extensionIDs []int64) {
+	if len(extensionIDs) == 0 {
+		return
 	}
-	r.extensionVariantsAttempted[extensionID] = struct{}{}
-	r.extensionVariantsMu.Unlock()
+	r.extensionVariantsMu.Lock()
+	defer r.extensionVariantsMu.Unlock()
+	if r.extensionVariantsAttempted == nil {
+		r.extensionVariantsAttempted = make(map[int64]struct{}, len(extensionIDs))
+	}
+	for _, id := range extensionIDs {
+		r.extensionVariantsAttempted[id] = struct{}{}
+	}
+}
+
+// ClearExtensionVariantsAttempted allows a later InstalledExtensions query to retry
+// when the background startup load fails.
+func (r *Resolver) ClearExtensionVariantsAttempted(extensionIDs []int64) {
+	r.extensionVariantsMu.Lock()
+	defer r.extensionVariantsMu.Unlock()
+	for _, id := range extensionIDs {
+		delete(r.extensionVariantsAttempted, id)
+	}
 }
 
 func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *sandbox.Client, exts []sqlcgen.Extension) error {
 	r.extensionVariantsMu.Lock()
-	defer r.extensionVariantsMu.Unlock()
-
 	if r.extensionVariantsAttempted == nil {
 		r.extensionVariantsAttempted = make(map[int64]struct{}, len(exts))
 	}
@@ -129,8 +148,8 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 		if _, attempted := r.extensionVariantsAttempted[ext.ID]; attempted {
 			continue
 		}
-		// Mark non-loadable entries too, so an incomplete sideload cannot keep
-		// blocking Browse on every visit. A later install/update performs its own load.
+		// Reserve before releasing the lock; concurrent requests won't duplicate
+		// this extension load while the gRPC call is in progress.
 		r.extensionVariantsAttempted[ext.ID] = struct{}{}
 		if !ext.JarPath.Valid || ext.JarPath.String == "" {
 			continue
@@ -143,6 +162,8 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 			Lang:        ext.Lang,
 		})
 	}
+	r.extensionVariantsMu.Unlock()
+
 	if len(requests) == 0 {
 		return nil
 	}
@@ -150,9 +171,11 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 	loaded, err := client.LoadExtensions(ctx, requests)
 	if err != nil {
 		// A failed batch should be retryable on the next Browse visit.
+		ids := make([]int64, 0, len(loadable))
 		for _, ext := range loadable {
-			delete(r.extensionVariantsAttempted, ext.ID)
+			ids = append(ids, ext.ID)
 		}
+		r.ClearExtensionVariantsAttempted(ids)
 		return err
 	}
 	byPackage := groupLoadedExtensionsByPackage(loaded.GetExtensions())
