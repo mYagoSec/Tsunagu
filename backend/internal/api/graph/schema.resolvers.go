@@ -1672,15 +1672,16 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 		return nil, err
 	}
 
-	// Load installed source catalogs once per backend process. The sandbox handles
-	// a batch with bounded parallelism; update/install mutations refresh changed
-	// extensions immediately, so Browse does not need to reopen every package.
-	client, clientErr := r.Sc.Ensure(ctx)
-	if clientErr == nil {
-		_ = r.loadInstalledExtensionVariants(ctx, client, exts)
-		exts, err = r.Sy.ListInstalledExtensions(ctx)
-		if err != nil {
-			return nil, err
+	// Startup restores installed extensions in the background. Only attempt a
+	// fallback load here when the sandbox is already ready; the catalog query
+	// must never wait for JVM startup or duplicate the startup batch.
+	if r.Sc != nil {
+		if client := r.Sc.ReadyClient(); client != nil {
+			_ = r.loadInstalledExtensionVariants(ctx, client, exts)
+			exts, err = r.Sy.ListInstalledExtensions(ctx)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
