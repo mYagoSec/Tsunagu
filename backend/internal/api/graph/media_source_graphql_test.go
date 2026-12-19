@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/99designs/gqlgen/graphql/handler"
+
 	"tsunagu/backend/internal/api/graph/model"
 )
 
@@ -57,7 +58,7 @@ func TestMediaSourceGraphQLSerializesAddedFields(t *testing.T) {
 	}
 	server := handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: root}))
 
-	body := []byte(`{"query":"query { media(id: \"1\") { sources { sourceId extensionIconUrl extensionLang } } }"}`)
+	body := []byte(`{"query":"query { media(id: "1") { sources { sourceId extensionIconUrl extensionLang } } }"}`)
 	request := httptest.NewRequest(http.MethodPost, "/query", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
