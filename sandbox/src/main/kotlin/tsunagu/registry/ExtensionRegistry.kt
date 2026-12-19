@@ -44,6 +44,13 @@ internal fun hasSameExtensionContents(file: File, expected: ByteArray): Boolean 
     }
 }
 
+internal fun closeLoadedExtension(extension: LoadedExtension) {
+    extension.sources.forEach { source ->
+        (source as? AutoCloseable)?.let { closeable -> runCatching { closeable.close() } }
+    }
+    (extension.classLoader as? Closeable)?.let { closeable -> runCatching { closeable.close() } }
+}
+
 class ExtensionRegistry(
     private val extensionsDir: File,
     private val novelEnabled: Boolean = false,
@@ -160,9 +167,7 @@ class ExtensionRegistry(
     }
 
     private fun evict(extensionId: String) {
-        extensions.remove(extensionId)?.let { ext ->
-            (ext.classLoader as? Closeable)?.let { runCatching { it.close() } }
-        }
+        extensions.remove(extensionId)?.let(::closeLoadedExtension)
         pendingFiles.remove(extensionId)
     }
 
