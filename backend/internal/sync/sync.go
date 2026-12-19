@@ -419,11 +419,17 @@ func (s *Syncer) InstallExternalExtension(ctx context.Context, c *sandbox.Client
 		ext = "js"
 	}
 
+	stageStarted := time.Now()
 	tempPath, err := s.SideloadTempPath(ext)
+	logExtensionPerf("install_external", "temp_path_create", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
-	if err := outbound.DownloadFile(ctx, outbound.Client, url, tempPath); err != nil {
+
+	stageStarted = time.Now()
+	err = outbound.DownloadFile(ctx, outbound.Client, url, tempPath)
+	logExtensionPerf("install_external", "external_download", stageStarted, err)
+	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer os.Remove(tempPath)
@@ -440,18 +446,23 @@ func (s *Syncer) SideloadTempPath(ext string) (string, error) {
 
 // The sandbox keeps its own copy, so path can be deleted afterwards.
 func (s *Syncer) InstallExtensionFile(ctx context.Context, c *sandbox.Client, path string) (sqlcgen.Extension, error) {
+	stageStarted := time.Now()
 	meta, err := c.PeekExtension(ctx, path)
+	logExtensionPerf("sideload", "sandbox_inspect_file", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("inspecting extension: %w", err)
 	}
 
+	stageStarted = time.Now()
 	repo, err := s.getOrCreateSideloadRepo(ctx)
+	logExtensionPerf("sideload", "repository_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("getting sideload repository: %w", err)
 	}
 
 	contentType := strings.ToLower(meta.ContentType.String())
 
+	stageStarted = time.Now()
 	saved, err := s.q.UpsertSideloadedExtension(ctx, sqlcgen.UpsertSideloadedExtensionParams{
 		RepositoryID: repo.ID,
 		PackageName:  meta.PackageName,
@@ -460,14 +471,18 @@ func (s *Syncer) InstallExtensionFile(ctx context.Context, c *sandbox.Client, pa
 		ContentType:  contentType,
 		Lang:         strings.ToLower(strings.TrimSpace(meta.Lang)),
 	})
+	logExtensionPerf("sideload", "database_upsert", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("upsert extension: %w", err)
 	}
 
-	return s.q.MarkExtensionInstalled(ctx, sqlcgen.MarkExtensionInstalledParams{
+	stageStarted = time.Now()
+	installed, err := s.q.MarkExtensionInstalled(ctx, sqlcgen.MarkExtensionInstalledParams{
 		JarPath: sql.NullString{String: "", Valid: false},
 		ID:      saved.ID,
 	})
+	logExtensionPerf("sideload", "database_mark_installed", stageStarted, err)
+	return installed, err
 }
 
 func (s *Syncer) RenameRepository(ctx context.Context, id int64, name string) (sqlcgen.Repository, error) {

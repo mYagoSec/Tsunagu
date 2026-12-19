@@ -705,11 +705,15 @@ func (r *mutationResolver) InstallExtension(ctx context.Context, packageName str
 }
 
 func (r *mutationResolver) InstallExternalExtension(ctx context.Context, url string) (*model.Extension, error) {
+	stageStarted := time.Now()
 	c, err := r.Sc.Ensure(ctx)
+	logExtensionPerf("install_external", "sandbox_ensure", stageStarted, err)
 	if err != nil {
 		return nil, err
 	}
+	stageStarted = time.Now()
 	ext, err := r.Sy.InstallExternalExtension(ctx, c, url)
+	logExtensionPerf("install_external", "download_and_register", stageStarted, err)
 	if err != nil {
 		return nil, err
 	}
