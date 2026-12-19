@@ -1758,6 +1758,58 @@ func chaptersAreNewestFirst(s []chapterSummary) bool {
 	return true
 }
 
+const chapterUpsertBatchSize = 80 // 80 rows × 8 bound parameters = 640, below SQLite's conservative 999-variable limit.
+
+// upsertChapterSummaries writes a source inventory in bounded multi-row statements.
+// Existing rows keep their IDs and user state; only source-owned metadata is updated.
+func upsertChapterSummaries(ctx context.Context, tx *sql.Tx, src sqlcgen.MediaSource, summaries []chapterSummary) error {
+	for start := 0; start < len(summaries); start += chapterUpsertBatchSize {
+		end := start + chapterUpsertBatchSize
+		if end > len(summaries) {
+			end = len(summaries)
+		}
+		batch := summaries[start:end]
+
+		var query strings.Builder
+		query.WriteString(`INSERT INTO chapters
+			(media_id, source_id, external_id, title, number, uploaded_at, source_order, scanlator, first_seen_at)
+			VALUES `)
+		args := make([]any, 0, len(batch)*8)
+		for i, summary := range batch {
+			if i > 0 {
+				query.WriteString(",")
+			}
+			query.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
+
+			var uploadedAt sql.NullInt64
+			if summary.UploadTS > 0 {
+				uploadedAt = sql.NullInt64{Int64: summary.UploadTS / 1000, Valid: true}
+			}
+			args = append(args,
+				src.MediaID,
+				src.ID,
+				summary.SourceID,
+				sql.NullString{String: summary.Name, Valid: summary.Name != ""},
+				sql.NullFloat64{Float64: summary.Number, Valid: true},
+				uploadedAt,
+				sql.NullInt64{Int64: int64(start + i), Valid: true},
+				summary.Scanlator,
+			)
+		}
+		query.WriteString(` ON CONFLICT(source_id, external_id) DO UPDATE SET
+			title = excluded.title,
+			number = excluded.number,
+			uploaded_at = excluded.uploaded_at,
+			source_order = excluded.source_order,
+			scanlator = excluded.scanlator`)
+
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+			return fmt.Errorf("upsert chapter batch %d-%d for source %d: %w", start, end, src.ID, err)
+		}
+	}
+	return nil
+}
+
 func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src sqlcgen.MediaSource) error {
 	ext, err := s.q.GetExtension(ctx, src.ExtensionID.Int64)
 	if err != nil {
@@ -1787,24 +1839,25 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 		return fmt.Errorf("list chapters of source %d: %w", src.ID, err)
 	}
 
+	if err := upsertChapterSummaries(ctx, tx, src, summaries); err != nil {
+		return err
+	}
+
+	// Re-read once after the batched upserts so pruning receives only rows present
+	// in the remote response, not stale rows that are still awaiting reconciliation.
+	allAfter, err := qtx.ListChaptersBySource(ctx, src.ID)
+	if err != nil {
+		return fmt.Errorf("read upserted chapters of source %d: %w", src.ID, err)
+	}
+	byExternalID := make(map[string]sqlcgen.Chapter, len(allAfter))
+	for _, chapter := range allAfter {
+		byExternalID[chapter.ExternalID] = chapter
+	}
 	chapters := make([]sqlcgen.Chapter, 0, len(summaries))
-	for idx, sm := range summaries {
-		var uploadedAt sql.NullInt64
-		if sm.UploadTS > 0 {
-			uploadedAt = sql.NullInt64{Int64: sm.UploadTS / 1000, Valid: true}
-		}
-		chapter, err := qtx.CreateChapter(ctx, sqlcgen.CreateChapterParams{
-			MediaID:     src.MediaID,
-			SourceID:    src.ID,
-			ExternalID:  sm.SourceID,
-			Title:       sql.NullString{String: sm.Name, Valid: sm.Name != ""},
-			Number:      sql.NullFloat64{Float64: sm.Number, Valid: true},
-			UploadedAt:  uploadedAt,
-			SourceOrder: sql.NullInt64{Int64: int64(idx), Valid: true},
-			Scanlator:   sm.Scanlator,
-		})
-		if err != nil {
-			return fmt.Errorf("upsert chapter %s: %w", sm.SourceID, err)
+	for _, summary := range summaries {
+		chapter, ok := byExternalID[summary.SourceID]
+		if !ok {
+			return fmt.Errorf("upserted chapter %q missing from source %d after write", summary.SourceID, src.ID)
 		}
 		chapters = append(chapters, chapter)
 	}
