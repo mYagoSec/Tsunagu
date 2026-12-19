@@ -1343,7 +1343,9 @@ func (s *Syncer) EnsureChapters(ctx context.Context, sc *sandbox.SupervisedClien
 		if err != nil {
 			return nil, fmt.Errorf("sandbox unavailable: %w", err)
 		}
-		return s.syncChapters(ctx, c, id)
+		// Preserve the original best-effort background semantics: leaving the
+		// requesting page must not cancel a shared automatic inventory refresh.
+		return s.syncChapters(context.Background(), c, id)
 	})
 	select {
 	case result := <-resultCh:
