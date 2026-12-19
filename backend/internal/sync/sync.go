@@ -359,6 +359,20 @@ func (s *Syncer) ListRepositories(ctx context.Context) ([]sqlcgen.Repository, er
 	return s.q.ListRepositories(ctx)
 }
 
+const repositoryIndexConcurrency = 4
+
+type repositoryIndexFetch struct {
+	extensions []repository.ParsedExtension
+	err        error
+}
+
+func (s *Syncer) syncFetchedRepository(ctx context.Context, repo sqlcgen.Repository, parsed []repository.ParsedExtension) (sqlcgen.Repository, error) {
+	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
+		return sqlcgen.Repository{}, err
+	}
+	return s.q.GetRepository(ctx, repo.ID)
+}
+
 func (s *Syncer) SyncRepository(ctx context.Context, id int64) (sqlcgen.Repository, error) {
 	repo, err := s.q.GetRepository(ctx, id)
 	if err != nil {
@@ -367,14 +381,11 @@ func (s *Syncer) SyncRepository(ctx context.Context, id int64) (sqlcgen.Reposito
 	if strings.HasPrefix(repo.IndexUrl, "local:") {
 		return repo, nil
 	}
-	parsed, err := repository.FetchIndex(repo.IndexUrl)
+	parsed, err := repository.FetchIndexContext(ctx, repo.IndexUrl)
 	if err != nil {
 		return sqlcgen.Repository{}, err
 	}
-	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
-		return sqlcgen.Repository{}, err
-	}
-	return s.q.GetRepository(ctx, repo.ID)
+	return s.syncFetchedRepository(ctx, repo, parsed)
 }
 
 func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository, error) {
@@ -382,19 +393,72 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 	if err != nil {
 		return nil, err
 	}
-	out := make([]sqlcgen.Repository, 0, len(repos))
+
+	// Fetch network indexes concurrently, but apply them to SQLite in the
+	// repository's original order. This keeps mirrored-package ownership
+	// deterministic and avoids concurrent writes to the same extension rows.
+	fetches := make([]repositoryIndexFetch, len(repos))
+	remoteCount := 0
 	for _, repo := range repos {
+		if !strings.HasPrefix(repo.IndexUrl, "local:") {
+			remoteCount++
+		}
+	}
+
+	if remoteCount > 0 {
+		workerCount := remoteCount
+		if workerCount > repositoryIndexConcurrency {
+			workerCount = repositoryIndexConcurrency
+		}
+		jobs := make(chan int)
+		var workers sync.WaitGroup
+		workers.Add(workerCount)
+		for worker := 0; worker < workerCount; worker++ {
+			go func() {
+				defer workers.Done()
+				for index := range jobs {
+					fetches[index].extensions, fetches[index].err = repository.FetchIndexContext(ctx, repos[index].IndexUrl)
+				}
+			}()
+		}
+
+		for index, repo := range repos {
+			if strings.HasPrefix(repo.IndexUrl, "local:") {
+				continue
+			}
+			select {
+			case jobs <- index:
+			case <-ctx.Done():
+				close(jobs)
+				workers.Wait()
+				return nil, ctx.Err()
+			}
+		}
+		close(jobs)
+		workers.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	out := make([]sqlcgen.Repository, len(repos))
+	for index, repo := range repos {
 		if strings.HasPrefix(repo.IndexUrl, "local:") {
-			out = append(out, repo)
+			out[index] = repo
 			continue
 		}
-		updated, err := s.SyncRepository(ctx, repo.ID)
+		if fetches[index].err != nil {
+			log.Printf("sync repository %d (%s): %v", repo.ID, repo.IndexUrl, fetches[index].err)
+			out[index] = repo
+			continue
+		}
+		updated, err := s.syncFetchedRepository(ctx, repo, fetches[index].extensions)
 		if err != nil {
 			log.Printf("sync repository %d (%s): %v", repo.ID, repo.IndexUrl, err)
-			out = append(out, repo)
+			out[index] = repo
 			continue
 		}
-		out = append(out, updated)
+		out[index] = updated
 	}
 	return out, nil
 }

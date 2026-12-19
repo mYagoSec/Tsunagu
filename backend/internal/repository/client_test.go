@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -131,5 +132,15 @@ func TestDownloadExtensionFileStaysInCache(t *testing.T) {
 	}
 	if filepath.Dir(path) != cache {
 		t.Fatalf("downloaded to %s, outside %s", path, cache)
+	}
+}
+
+
+func TestFetchIndexContextRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := FetchIndexContext(ctx, "http://127.0.0.1/index.pb"); err != context.Canceled {
+		t.Fatalf("FetchIndexContext with canceled context returned %v, want context.Canceled", err)
 	}
 }
