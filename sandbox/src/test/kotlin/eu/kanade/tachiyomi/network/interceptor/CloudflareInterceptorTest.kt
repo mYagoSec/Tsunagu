@@ -15,6 +15,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,10 +27,12 @@ import kotlin.test.assertFailsWith
 
 class CloudflareInterceptorTest {
     private val solves = AtomicInteger()
+    @Volatile private var lastSolverRequest = ""
     private var solverPage = "<html><head></head><body>solved page</body></html>"
     private val solver = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/v1") { ex ->
             solves.incrementAndGet()
+            lastSolverRequest = ex.requestBody.bufferedReader().use { it.readText() }
             val body = buildJsonObject {
                 put("status", "ok")
                 putJsonObject("solution") {
@@ -52,7 +55,10 @@ class CloudflareInterceptorTest {
     // Stands in for the site: challenges until [passAfter] attempts, recording the agent and the cookies the jar would send.
     private val store = PersistentCookieStore()
 
-    private inner class Site(val passAfter: Int = Int.MAX_VALUE) : Interceptor {
+    private inner class Site(
+        val passAfter: Int = Int.MAX_VALUE,
+        val includeChallengeMarker: Boolean = true,
+    ) : Interceptor {
         val hits = AtomicInteger()
         val seen = mutableListOf<Pair<String?, String?>>()
 
@@ -63,7 +69,7 @@ class CloudflareInterceptorTest {
             return Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
                 .code(if (pass) 200 else 403).message("")
                 .header("Server", "cloudflare")
-                .apply { if (!pass) header("cf-mitigated", "challenge") }
+                .apply { if (!pass && includeChallengeMarker) header("cf-mitigated", "challenge") }
                 .body((if (pass) "origin page" else "challenge").toResponseBody("text/html".toMediaType()))
                 .build()
         }
@@ -96,6 +102,34 @@ class CloudflareInterceptorTest {
         assertContains(error.message.orEmpty(), "Settings > Server")
         assertContains(error.message.orEmpty(), "Managed or External")
         assertEquals(0, solves.get())
+    }
+
+    @Test
+    fun detectsLegacyCloudflare403WithoutExplicitChallengeMarkers() {
+        val site = Site(includeChallengeMarker = false)
+        client(site).get("https://site.test/comics/x").use {
+            assertEquals(200, it.code)
+            assertEquals("<html><head></head><body>solved page</body></html>", it.body.string())
+        }
+        assertEquals(1, solves.get())
+    }
+
+    @Test
+    fun sendsTheOriginalPostBodyToFlareSolverr() {
+        val site = Site()
+        val requestBody = "query=one".toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val request = Request.Builder()
+            .url("https://site.test/search")
+            .post(requestBody)
+            .build()
+
+        client(site).newCall(request).execute().use {
+            assertEquals(200, it.code)
+            assertEquals("<html><head></head><body>solved page</body></html>", it.body.string())
+        }
+        assertContains(lastSolverRequest, "\"cmd\":\"request.post\"")
+        assertContains(lastSolverRequest, "\"postData\":\"query=one\"")
+        assertEquals(1, solves.get())
     }
 
     @Test
