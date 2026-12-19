@@ -112,7 +112,6 @@ func TestEnsureWaitsForSlowBootAcrossRequests(t *testing.T) {
 // A JVM that dies at startup used to go unnoticed for the whole 30 s wait.
 func TestReadyClientDoesNotWaitForSandboxBoot(t *testing.T) {
 	sc, _ := newFakeSupervised(t, unusedPort(t), "FAKE_SANDBOX_DELAY=250ms")
-	defer sc.Shutdown()
 
 	if got := sc.ReadyClient(); got != nil {
 		t.Fatal("ReadyClient returned a client before the sandbox was ready")
