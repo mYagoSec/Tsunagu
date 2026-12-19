@@ -98,9 +98,9 @@ func (r *Resolver) buildStorageInfo() (*model.StorageInfo, error) {
 		used += int64(out[i].Bytes)
 	}
 
-	total, free, err := diskStats(r.MediaDir)
+	total, free, downloadsFree, err := storageDiskStats(r.MediaDir, r.Dm.DownloadsDir(), diskStats)
 	if err != nil {
-		return nil, fmt.Errorf("disk stats: %w", err)
+		return nil, err
 	}
 	// DataDir/DBPath are often unset or relative; resolve against media dir.
 	dataDir := c.DataDir
@@ -116,7 +116,8 @@ func (r *Resolver) buildStorageInfo() (*model.StorageInfo, error) {
 	info := &model.StorageInfo{
 		UsedBytes:    float64(used),
 		TotalBytes:   float64(total),
-		FreeBytes:    float64(free),
+		FreeBytes:          float64(free),
+		DownloadsFreeBytes: float64(downloadsFree),
 		DataDir:      dataDir,
 		MediaDir:     r.MediaDir,
 		DatabasePath: dbPath,
