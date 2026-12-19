@@ -37,6 +37,8 @@ const (
 	managedSupervisorStartupWindow = managedStartupHealthTimeout + 5*time.Second
 	// A source request must not remain blocked for the full background startup/retry cycle.
 	managedRequestReadyTimeout = 45 * time.Second
+	// Keep the browser solver warm briefly between Cloudflare requests, then release its memory.
+	managedIdleTimeout = 2 * time.Minute
 )
 
 type Manager struct {
@@ -61,6 +63,14 @@ type Manager struct {
 	supervisorStarted bool
 	closed          atomic.Bool
 
+	// The managed browser is demand-driven: it exists only while a challenged request is active
+	// or within the short idle grace period after the last request.
+	useMu       sync.Mutex
+	activeUses  int
+	lastUseAt   time.Time
+	demandWake  chan struct{}
+	idleTimeout time.Duration
+
 	downloading atomic.Bool
 	permille    atomic.Uint64
 }
@@ -70,6 +80,7 @@ func NewManager(dir string) *Manager {
 	return &Manager{
 		dir: dir, port: solverPort, mode: ModeDisabled,
 		lifecycleCtx: ctx, lifecycleCancel: cancel,
+		demandWake: make(chan struct{}, 1), idleTimeout: managedIdleTimeout,
 	}
 }
 
@@ -121,6 +132,7 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 	m.mu.Unlock()
 	if mode != ModeManaged {
 		m.stop()
+		m.wakeSupervisor()
 		if unsupported {
 			m.setErr("managed FlareSolverr is not available on this platform; use external")
 		} else {
@@ -129,7 +141,9 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 		return
 	}
 	m.setErr("")
-	m.startManagedSupervisor()
+	// Do not spawn or install a browser on app startup. The first actual
+	// Cloudflare challenge starts the managed service through waitManagedReady.
+	m.wakeSupervisor()
 }
 
 // startManagedSupervisor registers one lifetime-scoped supervisor. It stays
@@ -157,7 +171,6 @@ func (m *Manager) startManagedSupervisor() {
 // bounded backoff prevents a persistent failure from causing a tight restart loop.
 func (m *Manager) superviseManaged(ctx context.Context) {
 	const (
-		pollInterval = 2 * time.Second
 		initialRetry = 2 * time.Second
 		maxRetry     = 30 * time.Second
 	)
@@ -170,7 +183,19 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 			return
 		}
 		if m.currentMode() != ModeManaged {
-			if !waitContext(ctx, time.Second) {
+			if !m.waitSupervisor(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+
+		// A configured solver is not a reason to keep a browser resident. Wait
+		// without polling until a real challenge arrives, or stop after the idle grace.
+		if !m.hasManagedDemand() {
+			if m.stopIfManagedIdle() {
+				retryDelay = initialRetry
+			}
+			if !m.waitSupervisor(ctx, m.idleRemaining()) {
 				return
 			}
 			continue
@@ -178,7 +203,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 
 		if !m.Installed() {
 			if m.downloading.Load() {
-				if !waitContext(ctx, time.Second) {
+				if !m.waitSupervisor(ctx, time.Second) {
 					return
 				}
 				continue
@@ -188,7 +213,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 				if message != lastInstallError {
 					lastInstallError = message
 					installRetryAt = time.Now().Add(retryDelay)
-					log.Printf("flaresolverr: install failed; retrying in %s: %s", retryDelay, message)
+					log.Printf("flaresolverr: install failed; retrying on demand in %s: %s", retryDelay, message)
 					if retryDelay < maxRetry {
 						retryDelay *= 2
 						if retryDelay > maxRetry {
@@ -197,7 +222,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 					}
 				}
 				if time.Now().Before(installRetryAt) {
-					if !waitContext(ctx, time.Second) {
+					if !m.waitSupervisor(ctx, time.Until(installRetryAt)) {
 						return
 					}
 					continue
@@ -208,15 +233,12 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 				retryDelay = initialRetry
 			}
 
-			// Install schedules a cancellable download/extraction task. Once it
-			// completes, that task starts FlareSolverr; this loop keeps retrying
-			// failed downloads without blocking the HTTP API startup.
-			lastInstallError = ""
-			installRetryAt = time.Time{}
+			// Install is asynchronous. The challenge keeps demand active while it
+			// downloads; installation no longer launches the browser by itself.
 			if err := m.Install(ctx); err != nil {
 				m.setErr(err.Error())
 			}
-			if !waitContext(ctx, time.Second) {
+			if !m.waitSupervisor(ctx, time.Second) {
 				return
 			}
 			continue
@@ -235,8 +257,8 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 		}
 		if err != nil {
 			m.setErr(err.Error())
-			log.Printf("flaresolverr: managed service is not healthy; retrying in %s: %v", retryDelay, err)
-			if !waitContext(ctx, retryDelay) {
+			log.Printf("flaresolverr: managed service is not healthy; retrying while requested in %s: %v", retryDelay, err)
+			if !m.waitSupervisor(ctx, retryDelay) {
 				return
 			}
 			if retryDelay < maxRetry {
@@ -249,9 +271,161 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 		}
 
 		retryDelay = initialRetry
-		if !waitContext(ctx, pollInterval) {
+		if !m.waitManagedRunning(ctx) {
 			return
 		}
+	}
+}
+
+// beginManagedUse brackets one real request to the managed browser. The returned
+// release function is idempotent, including on every early return from the handler.
+func (m *Manager) beginManagedUse() func() {
+	m.useMu.Lock()
+	m.activeUses++
+	m.lastUseAt = time.Now()
+	m.useMu.Unlock()
+	m.wakeSupervisor()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.useMu.Lock()
+			if m.activeUses > 0 {
+				m.activeUses--
+			}
+			m.lastUseAt = time.Now()
+			m.useMu.Unlock()
+			m.wakeSupervisor()
+		})
+	}
+}
+
+func (m *Manager) wakeSupervisor() {
+	select {
+	case m.demandWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) hasManagedDemand() bool {
+	m.useMu.Lock()
+	defer m.useMu.Unlock()
+	return m.activeUses > 0
+}
+
+// idleRemaining returns -1 before the managed solver has ever served a request.
+func (m *Manager) idleRemaining() time.Duration {
+	m.useMu.Lock()
+	defer m.useMu.Unlock()
+	if m.activeUses > 0 || m.lastUseAt.IsZero() {
+		return -1
+	}
+	remaining := m.idleTimeout - time.Since(m.lastUseAt)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+// stopIfManagedIdle serializes the last-use check with beginManagedUse so a new
+// challenge cannot race the process teardown.
+func (m *Manager) stopIfManagedIdle() bool {
+	m.useMu.Lock()
+	defer m.useMu.Unlock()
+	if m.activeUses > 0 || m.lastUseAt.IsZero() || time.Since(m.lastUseAt) < m.idleTimeout {
+		return false
+	}
+	if m.Running() {
+		log.Printf("flaresolverr: stopping managed browser after %s idle", m.idleTimeout)
+		m.stop()
+	}
+	return true
+}
+
+// waitManagedRunning sleeps until demand changes, the managed process exits, or
+// its idle deadline arrives. Health checks are only needed while a request is active.
+func (m *Manager) waitManagedRunning(ctx context.Context) bool {
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		if m.currentMode() != ModeManaged || !m.Running() {
+			if !m.Running() {
+				m.setErr("FlareSolverr stopped unexpectedly")
+			}
+			return true
+		}
+
+		active := m.hasManagedDemand()
+		wait := m.idleRemaining()
+		if active {
+			wait = 10 * time.Second
+		} else if wait == 0 {
+			m.stopIfManagedIdle()
+			return true
+		}
+
+		m.mu.Lock()
+		done := m.cmdDone
+		m.mu.Unlock()
+
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if wait >= 0 {
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return false
+		case <-m.demandWake:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-done:
+			if timer != nil {
+				timer.Stop()
+			}
+			m.setErr("FlareSolverr stopped unexpectedly")
+			return true
+		case <-timerC:
+			if active {
+				checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				healthy := m.pingLocal(checkCtx)
+				cancel()
+				if !healthy {
+					m.setErr("FlareSolverr stopped responding")
+					m.stop()
+					return true
+				}
+			} else if m.stopIfManagedIdle() {
+				return true
+			}
+		}
+	}
+}
+
+// waitSupervisor waits for either a lifecycle event, new demand, or a bounded retry delay.
+func (m *Manager) waitSupervisor(ctx context.Context, delay time.Duration) bool {
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if delay >= 0 {
+		timer = time.NewTimer(delay)
+		timerC = timer.C
+	}
+	if timer != nil {
+		defer timer.Stop()
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-m.demandWake:
+		return true
+	case <-timerC:
+		return true
 	}
 }
 
@@ -356,17 +530,8 @@ func (m *Manager) Install(ctx context.Context) error {
 			_ = os.RemoveAll(m.dir)
 			return
 		}
-		if lifecycle.Err() != nil || m.closed.Load() {
-			return
-		}
-		if m.currentMode() == ModeManaged {
-			startCtx, cancel := context.WithTimeout(lifecycle, managedSupervisorStartupWindow)
-			defer cancel()
-			if err := m.EnsureRunning(startCtx); err != nil && m.currentMode() == ModeManaged && !m.closed.Load() {
-				log.Printf("flaresolverr: installed but could not start: %v", err)
-				m.setErr(err.Error())
-			}
-		}
+		// The demand supervisor starts FlareSolverr only if a challenged
+		// request is still waiting when installation completes.
 	})
 	if !started {
 		m.downloading.Store(false)
@@ -833,6 +998,8 @@ func (m *Manager) SolveHandler(prefix string) http.Handler {
 			http.Error(w, "cloudflare solver disabled", http.StatusServiceUnavailable)
 			return
 		case ModeManaged:
+			release := m.beginManagedUse()
+			defer release()
 			if err := m.waitManagedReady(ctx); err != nil {
 				http.Error(w, "flaresolverr unavailable: "+err.Error(), http.StatusBadGateway)
 				return
