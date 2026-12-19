@@ -136,6 +136,11 @@ class CallGuardTest {
             assertTrue(err.isFailure)
             assertTrue(handlerDone.await(5, TimeUnit.SECONDS), "the handler should stop soon after the deadline")
             assertTrue(handlerOutcome.get() is InterruptedException, "got ${handlerOutcome.get()}")
+            // The handler latch fires before the interceptor's finally block removes its guard.
+            val cleanupDeadline = System.nanoTime() + ms(5_000)
+            while (watchdog.activeCount() != 0 && System.nanoTime() < cleanupDeadline) {
+                Thread.sleep(10)
+            }
             assertEquals(0, watchdog.activeCount())
         } finally {
             channel.shutdownNow()
