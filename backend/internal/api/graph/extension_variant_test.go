@@ -3,6 +3,7 @@ package graph
 import (
 	"testing"
 
+	"tsunagu/backend/internal/api/graph/model"
 	"tsunagu/backend/internal/db/sqlcgen"
 	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 )
@@ -80,3 +81,43 @@ func TestGroupLoadedExtensionsByPackage(t *testing.T) {
 		t.Fatal("empty package must not be grouped")
 	}
 }
+
+func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
+	tests := []struct {
+		name            string
+		sourceID        int64
+		wantExtensionID string
+	}{
+		{name: "preferred variant keeps legacy ID", sourceID: 123, wantExtensionID: "42"},
+		{name: "non-preferred variant keeps composite ID", sourceID: 456, wantExtensionID: "42@456"},
+		{name: "legacy extension without source ID", sourceID: 0, wantExtensionID: "42"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ext := sqlcgen.Extension{
+				ID: 42, SourceID: tt.sourceID, Name: "Reader", PackageName: "eu.example.reader",
+			}
+			source := sqlcgen.MediaSource{ExternalID: "/work/123"}
+			oldExtensionID := "99"
+			media := &model.Media{
+				ExtensionID: &oldExtensionID,
+				ExtensionName: "Old source",
+				ExternalID: "/old/work",
+			}
+
+			applySearchSourceIdentity(media, ext, source)
+
+			if media.ExtensionID == nil || *media.ExtensionID != tt.wantExtensionID {
+				t.Fatalf("extensionId = %v, want %q", media.ExtensionID, tt.wantExtensionID)
+			}
+			if media.ExtensionName != "Reader" {
+				t.Fatalf("extensionName = %q, want Reader", media.ExtensionName)
+			}
+			if media.ExternalID != "/work/123" {
+				t.Fatalf("externalId = %q, want /work/123", media.ExternalID)
+			}
+		})
+	}
+}
+
