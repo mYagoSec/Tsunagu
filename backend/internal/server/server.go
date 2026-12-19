@@ -407,7 +407,8 @@ func Start(opts Options) (*Server, error) {
 			log.Printf("moku-sync: other devices can't reach this one: %v", err)
 		}
 	}
-	s.goBG(func() { syncEngine.Run(syncCtx, nil, 2*time.Second, time.Minute) })
+	// Without paired devices, capture local sync changes at a low idle cadence; pairing wakes the runner immediately.
+	s.goBG(func() { syncEngine.Run(syncCtx, nil, 2*time.Second, 5*time.Minute) })
 	registerRoutes(mux, authMgr)
 	webUI := newWebUI(store, opts.Version)
 	webCtx, stopWebUI := context.WithCancel(life)
