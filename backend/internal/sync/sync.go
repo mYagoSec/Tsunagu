@@ -37,6 +37,9 @@ type Syncer struct {
 	installMu sync.Mutex
 	locks     map[string]*sync.Mutex // one per extension package
 	fetches   singleflight.Group
+	// chapterFetches coalesces the background ensure started by Media with an
+	// explicit foreground SyncChapters mutation for the same media.
+	chapterFetches singleflight.Group
 
 	updateMu   sync.Mutex
 	updateProg LibraryUpdateProgress
@@ -1298,6 +1301,34 @@ func (s *Syncer) hydrateNow(ctx context.Context, sc *sandbox.SupervisedClient, i
 	}
 }
 
+// beginChapterSync makes implicit/background chapter loading and explicit foreground
+// refreshes share one in-flight source fetch per media. In particular, Media starts
+// EnsureChapters in the background while Moku's progressive page loader can issue
+// SyncChapters immediately afterwards; both must not write the same chapter rows.
+func (s *Syncer) beginChapterSync(mediaID int64, fn func() ([]sqlcgen.Chapter, error)) <-chan singleflight.Result {
+	return s.chapterFetches.DoChan(fmt.Sprintf("chapters:%d", mediaID), func() (any, error) {
+		return fn()
+	})
+}
+
+func (s *Syncer) waitChapterSync(ctx context.Context, resultCh <-chan singleflight.Result) ([]sqlcgen.Chapter, error) {
+	select {
+	case result := <-resultCh:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		chapters, ok := result.Val.([]sqlcgen.Chapter)
+		if !ok {
+			return nil, fmt.Errorf("chapter sync returned an unexpected result")
+		}
+		return chapters, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// EnsureChapters keeps the previous fast/best-effort behavior for resolvers that
+// only need already-stored rows. Its work is now coalesced with SyncChapters.
 func (s *Syncer) EnsureChapters(ctx context.Context, sc *sandbox.SupervisedClient, id int64) ([]sqlcgen.Chapter, error) {
 	m, err := s.q.GetMedia(ctx, id)
 	if err != nil {
@@ -1307,23 +1338,50 @@ func (s *Syncer) EnsureChapters(ctx context.Context, sc *sandbox.SupervisedClien
 		return s.q.ListChaptersByMedia(ctx, id)
 	}
 
-	s.runShared(fmt.Sprintf("chapters:%d", id), func() { s.syncChaptersNow(context.Background(), sc, id) })
+	resultCh := s.beginChapterSync(id, func() ([]sqlcgen.Chapter, error) {
+		c, err := sc.Ensure(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("sandbox unavailable: %w", err)
+		}
+		return s.syncChapters(ctx, c, id)
+	})
+	select {
+	case result := <-resultCh:
+		if result.Err != nil {
+			log.Printf("sync chapters media %d: %v", id, result.Err)
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(hydrateWait):
+	}
 	return s.q.ListChaptersByMedia(ctx, id)
 }
 
-func (s *Syncer) syncChaptersNow(ctx context.Context, sc *sandbox.SupervisedClient, id int64) {
-	m, err := s.q.GetMedia(ctx, id)
-	if err != nil || m.ChaptersSyncedAt.Valid {
-		return
-	}
-	c, err := sc.Ensure(ctx)
+// SyncChapters is the foreground variant: it joins an already-running ensure or
+// starts a sync and waits for its result so callers receive source failures.
+func (s *Syncer) SyncChapters(ctx context.Context, c *sandbox.Client, libraryEntryID int64) ([]sqlcgen.Chapter, error) {
+	return s.waitChapterSync(ctx, s.beginChapterSync(libraryEntryID, func() ([]sqlcgen.Chapter, error) {
+		return s.syncChapters(ctx, c, libraryEntryID)
+	}))
+}
+
+// syncChapters performs the database/source work after beginChapterSync has
+// acquired the per-media singleflight slot.
+func (s *Syncer) syncChapters(ctx context.Context, c *sandbox.Client, libraryEntryID int64) ([]sqlcgen.Chapter, error) {
+	sources, err := s.q.ListMediaSources(ctx, libraryEntryID)
 	if err != nil {
-		log.Printf("sync chapters media %d: sandbox unavailable: %v", id, err)
-		return
+		return nil, fmt.Errorf("list sources of media %d: %w", libraryEntryID, err)
 	}
-	if _, err := s.SyncChapters(ctx, c, id); err != nil {
-		log.Printf("sync chapters media %d: %v", id, err)
+	if len(sources) == 0 || sources[0].Kind != "extension" || !sources[0].ExtensionID.Valid {
+		return nil, fmt.Errorf("media %d has no extension (extension was removed)", libraryEntryID)
 	}
+	if err := s.syncSourceChapters(ctx, c, sources[0]); err != nil {
+		return nil, err
+	}
+	if err := s.q.MarkChaptersSynced(ctx, libraryEntryID); err != nil {
+		log.Printf("sync: marking chapters synced for media %d failed: %v", libraryEntryID, err)
+	}
+	return s.q.ListChaptersByMedia(ctx, libraryEntryID)
 }
 
 // chapterUnread holds for chapter c when no copy of its number, from any scanlator, is read; matches CountUnreadChaptersByMediaIDs.
