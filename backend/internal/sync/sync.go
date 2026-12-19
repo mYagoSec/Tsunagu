@@ -607,34 +607,54 @@ func extensionDownloadTarget(ext sqlcgen.Extension, preferAPK bool) (url string,
 	return "", "", fmt.Errorf("extension %s has no jar_url or apk_url", ext.PackageName)
 }
 
+func logExtensionPerf(operation, stage string, started time.Time, err error) {
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("extension_perf operation=%s stage=%s duration_ms=%d status=%s",
+		operation, stage, time.Since(started).Milliseconds(), status)
+}
+
 func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
 
+	lockStarted := time.Now()
 	lock := s.lockFor(packageName)
 	lock.Lock()
+	logExtensionPerf("install", "package_lock_wait", lockStarted, nil)
 	defer lock.Unlock()
 
+	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	logExtensionPerf("install", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
 
+	stageStarted = time.Now()
 	downloadURL, fileExt, err := extensionDownloadTarget(ext, s.preferAPK)
+	logExtensionPerf("install", "artifact_select", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
 
+	stageStarted = time.Now()
 	path, err := repository.DownloadExtensionFile(s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	logExtensionPerf("install", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
 
-	return s.q.MarkExtensionInstalled(ctx, sqlcgen.MarkExtensionInstalledParams{
+	stageStarted = time.Now()
+	installed, err := s.q.MarkExtensionInstalled(ctx, sqlcgen.MarkExtensionInstalledParams{
 		JarPath: nullString(path),
 		ID:      ext.ID,
 	})
+	logExtensionPerf("install", "database_mark_installed", stageStarted, err)
+	return installed, err
 }
 
 func (s *Syncer) UninstallExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
@@ -807,30 +827,40 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
 
+	lockStarted := time.Now()
 	lock := s.lockFor(packageName)
 	lock.Lock()
+	logExtensionPerf("update", "package_lock_wait", lockStarted, nil)
 	defer lock.Unlock()
 
+	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	logExtensionPerf("update", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
 
+	stageStarted = time.Now()
 	downloadURL, fileExt, err := extensionDownloadTarget(ext, s.preferAPK)
+	logExtensionPerf("update", "artifact_select", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
 
 	oldPath := ext.JarPath
+	stageStarted = time.Now()
 	path, err := repository.DownloadExtensionFile(s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	logExtensionPerf("update", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
 
+	stageStarted = time.Now()
 	updated, err := s.q.MarkExtensionUpdated(ctx, sqlcgen.MarkExtensionUpdatedParams{
 		JarPath: nullString(path),
 		ID:      ext.ID,
 	})
+	logExtensionPerf("update", "database_mark_updated", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}

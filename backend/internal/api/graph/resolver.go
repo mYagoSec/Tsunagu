@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -62,6 +63,15 @@ type Resolver struct {
 
 	extensionVariantsMu        sync.Mutex
 	extensionVariantsAttempted map[int64]struct{}
+}
+
+func logExtensionPerf(operation, stage string, started time.Time, err error) {
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("extension_perf operation=%s stage=%s duration_ms=%d status=%s",
+		operation, stage, time.Since(started).Milliseconds(), status)
 }
 
 func (r *Resolver) validateChapterMedia(ctx context.Context, mediaID, chapterID int64) (sqlcgen.Chapter, error) {
