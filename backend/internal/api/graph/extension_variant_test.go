@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"database/sql"
 	"testing"
 
 	"tsunagu/backend/internal/api/graph/model"
@@ -111,6 +112,60 @@ func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
 			}
 			if media.ExternalID != "/work/123" {
 				t.Fatalf("externalId = %q, want /work/123", media.ExternalID)
+			}
+		})
+	}
+}
+
+func TestHasPersistedExtensionVariants(t *testing.T) {
+	tests := []struct {
+		name        string
+		variants    []sqlcgen.ExtensionSourceVariant
+		extensionID int64
+		want        bool
+	}{
+		{
+			name: "current extension has a source variant",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
+				SourceID:    123,
+			}},
+			extensionID: 42,
+			want:        true,
+		},
+		{
+			name: "variant belongs to a previous uninstalled extension",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				ExtensionID: sql.NullInt64{},
+				SourceID:    123,
+			}},
+			extensionID: 42,
+			want:        false,
+		},
+		{
+			name: "source ID is invalid",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				ExtensionID: sql.NullInt64{Int64: 42, Valid: true},
+				SourceID:    0,
+			}},
+			extensionID: 42,
+			want:        false,
+		},
+		{
+			name: "variant belongs to another extension",
+			variants: []sqlcgen.ExtensionSourceVariant{{
+				ExtensionID: sql.NullInt64{Int64: 7, Valid: true},
+				SourceID:    123,
+			}},
+			extensionID: 42,
+			want:        false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hasPersistedExtensionVariants(tt.variants, tt.extensionID); got != tt.want {
+				t.Fatalf("hasPersistedExtensionVariants() = %t, want %t", got, tt.want)
 			}
 		})
 	}

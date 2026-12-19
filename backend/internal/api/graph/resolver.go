@@ -103,6 +103,30 @@ func groupLoadedExtensionsByPackage(loaded []*sandboxv1.Extension) map[string][]
 	return grouped
 }
 
+func hasPersistedExtensionVariants(variants []sqlcgen.ExtensionSourceVariant, extensionID int64) bool {
+	for _, variant := range variants {
+		if variant.ExtensionID.Valid && variant.ExtensionID.Int64 == extensionID && variant.SourceID > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// markExtensionVariantsAttemptedIfPersisted prevents the next catalog refresh
+// from loading an extension a second time immediately after Install/Update.
+func (r *Resolver) markExtensionVariantsAttemptedIfPersisted(ctx context.Context, extensionID int64) {
+	variants, err := r.Q.ListExtensionSourceVariants(ctx, extensionID)
+	if err != nil || !hasPersistedExtensionVariants(variants, extensionID) {
+		return
+	}
+	r.extensionVariantsMu.Lock()
+	if r.extensionVariantsAttempted == nil {
+		r.extensionVariantsAttempted = make(map[int64]struct{})
+	}
+	r.extensionVariantsAttempted[extensionID] = struct{}{}
+	r.extensionVariantsMu.Unlock()
+}
+
 func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *sandbox.Client, exts []sqlcgen.Extension) error {
 	r.extensionVariantsMu.Lock()
 	defer r.extensionVariantsMu.Unlock()
@@ -115,6 +139,16 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 	requests := make([]*sandboxv1.ExtensionToLoad, 0, len(exts))
 	for _, ext := range exts {
 		if _, attempted := r.extensionVariantsAttempted[ext.ID]; attempted {
+			continue
+		}
+		// Variant rows are persisted after a successful extension load/update.
+		// Reuse them across backend restarts instead of reopening every installed JAR.
+		persisted, err := r.Q.ListExtensionSourceVariants(ctx, ext.ID)
+		if err != nil {
+			return fmt.Errorf("list persisted source variants for %s: %w", ext.PackageName, err)
+		}
+		if hasPersistedExtensionVariants(persisted, ext.ID) {
+			r.extensionVariantsAttempted[ext.ID] = struct{}{}
 			continue
 		}
 		// Mark non-loadable entries too, so an incomplete sideload cannot keep
