@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,5 +155,20 @@ func TestSyncAllRepositoriesFetchesIndexesConcurrentlyAndPreservesOrder(t *testi
 	}
 	if maximum := atomic.LoadInt32(&maxActive); maximum != repositoryIndexConcurrency {
 		t.Fatalf("maximum concurrent index requests = %d, want %d", maximum, repositoryIndexConcurrency)
+	}
+
+	firstRemoteID := int64(0)
+	for _, repo := range got {
+		if !strings.HasPrefix(repo.IndexUrl, "local:") {
+			firstRemoteID = repo.ID
+			break
+		}
+	}
+	owner, err := q.GetExtensionByPackageName(ctx, "eu.kanade.tachiyomi.extension.en.shared")
+	if err != nil {
+		t.Fatalf("get extension after sync: %v", err)
+	}
+	if owner.RepositoryID != firstRemoteID {
+		t.Fatalf("mirrored package owner = %d, want first repository %d", owner.RepositoryID, firstRemoteID)
 	}
 }

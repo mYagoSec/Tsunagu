@@ -366,6 +366,13 @@ type repositoryIndexFetch struct {
 	err        error
 }
 
+func logRepositorySyncPerf(stage string, startedAt time.Time, count, failures int, status string) {
+	log.Printf(
+		"repository_sync_perf stage=%s duration_ms=%d count=%d failures=%d status=%s concurrency=%d",
+		stage, time.Since(startedAt).Milliseconds(), count, failures, status, repositoryIndexConcurrency,
+	)
+}
+
 func (s *Syncer) syncFetchedRepository(ctx context.Context, repo sqlcgen.Repository, parsed []repository.ParsedExtension) (sqlcgen.Repository, error) {
 	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
 		return sqlcgen.Repository{}, err
@@ -389,10 +396,15 @@ func (s *Syncer) SyncRepository(ctx context.Context, id int64) (sqlcgen.Reposito
 }
 
 func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository, error) {
+	totalStarted := time.Now()
+	listStarted := time.Now()
 	repos, err := s.q.ListRepositories(ctx)
 	if err != nil {
+		logRepositorySyncPerf("list_repositories", listStarted, 0, 1, "error")
+		logRepositorySyncPerf("total", totalStarted, 0, 1, "error")
 		return nil, err
 	}
+	logRepositorySyncPerf("list_repositories", listStarted, len(repos), 0, "success")
 
 	// Fetch network indexes concurrently, but apply them to SQLite in the
 	// repository's original order. This keeps mirrored-package ownership
@@ -405,6 +417,7 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 		}
 	}
 
+	fetchStarted := time.Now()
 	if remoteCount > 0 {
 		workerCount := remoteCount
 		if workerCount > repositoryIndexConcurrency {
@@ -431,17 +444,48 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 			case <-ctx.Done():
 				close(jobs)
 				workers.Wait()
+				logRepositorySyncPerf("fetch_indexes", fetchStarted, remoteCount, 0, "cancelled")
+				logRepositorySyncPerf("total", totalStarted, len(repos), 0, "cancelled")
 				return nil, ctx.Err()
 			}
 		}
 		close(jobs)
 		workers.Wait()
 		if err := ctx.Err(); err != nil {
+			logRepositorySyncPerf("fetch_indexes", fetchStarted, remoteCount, 0, "cancelled")
+			logRepositorySyncPerf("total", totalStarted, len(repos), 0, "cancelled")
 			return nil, err
 		}
 	}
 
+	fetchFailures := 0
+	fetchedCount := 0
+	for _, repo := range repos {
+		if strings.HasPrefix(repo.IndexUrl, "local:") {
+			continue
+		}
+		index := -1
+		for i := range repos {
+			if repos[i].ID == repo.ID {
+				index = i
+				break
+			}
+		}
+		if index < 0 || fetches[index].err != nil {
+			fetchFailures++
+			continue
+		}
+		fetchedCount++
+	}
+	fetchStatus := "success"
+	if fetchFailures > 0 {
+		fetchStatus = "partial"
+	}
+	logRepositorySyncPerf("fetch_indexes", fetchStarted, remoteCount, fetchFailures, fetchStatus)
+
+	applyStarted := time.Now()
 	out := make([]sqlcgen.Repository, len(repos))
+	applyFailures := 0
 	for index, repo := range repos {
 		if strings.HasPrefix(repo.IndexUrl, "local:") {
 			out[index] = repo
@@ -454,12 +498,25 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 		}
 		updated, err := s.syncFetchedRepository(ctx, repo, fetches[index].extensions)
 		if err != nil {
+			applyFailures++
 			log.Printf("sync repository %d (%s): %v", repo.ID, repo.IndexUrl, err)
 			out[index] = repo
 			continue
 		}
 		out[index] = updated
 	}
+	applyStatus := "success"
+	if applyFailures > 0 {
+		applyStatus = "partial"
+	}
+	logRepositorySyncPerf("apply_indexes", applyStarted, fetchedCount, applyFailures, applyStatus)
+
+	totalFailures := fetchFailures + applyFailures
+	totalStatus := "success"
+	if totalFailures > 0 {
+		totalStatus = "partial"
+	}
+	logRepositorySyncPerf("total", totalStarted, len(repos), totalFailures, totalStatus)
 	return out, nil
 }
 
