@@ -2,6 +2,7 @@ package graph
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -109,5 +110,70 @@ func TestStorageInfoCacheDoesNotCacheErrors(t *testing.T) {
 	}
 	if got != fresh {
 		t.Fatal("failed refresh was unexpectedly cached")
+	}
+}
+
+
+func TestStorageDiskStatsUsesDownloadsVolume(t *testing.T) {
+	volumes := map[string]struct {
+		total int64
+		free  int64
+	}{
+		"media-volume":      {total: 1000, free: 700},
+		"downloads-volume": {total: 2000, free: 125},
+	}
+	var calls []string
+	stats := func(path string) (int64, int64, error) {
+		calls = append(calls, path)
+		volume, ok := volumes[path]
+		if !ok {
+			return 0, 0, fmt.Errorf("unexpected path %q", path)
+		}
+		return volume.total, volume.free, nil
+	}
+
+	total, mediaFree, downloadsFree, err := storageDiskStats("media-volume", "downloads-volume", stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1000 || mediaFree != 700 || downloadsFree != 125 {
+		t.Fatalf("storageDiskStats() = (%d, %d, %d), want (1000, 700, 125)", total, mediaFree, downloadsFree)
+	}
+	if len(calls) != 2 || calls[0] != "media-volume" || calls[1] != "downloads-volume" {
+		t.Fatalf("disk stats paths = %v, want media then downloads volume", calls)
+	}
+}
+
+func TestStorageDiskStatsReusesMediaVolumeWhenPathsMatch(t *testing.T) {
+	calls := 0
+	stats := func(path string) (int64, int64, error) {
+		calls++
+		return 1000, 700, nil
+	}
+
+	total, mediaFree, downloadsFree, err := storageDiskStats("same-volume", "same-volume", stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1000 || mediaFree != 700 || downloadsFree != 700 {
+		t.Fatalf("storageDiskStats() = (%d, %d, %d), want (1000, 700, 700)", total, mediaFree, downloadsFree)
+	}
+	if calls != 1 {
+		t.Fatalf("disk stats called %d times, want one call for a shared path", calls)
+	}
+}
+
+func TestStorageDiskStatsReturnsDownloadsVolumeError(t *testing.T) {
+	wantErr := errors.New("downloads volume unavailable")
+	stats := func(path string) (int64, int64, error) {
+		if path == "downloads-volume" {
+			return 0, 0, wantErr
+		}
+		return 1000, 700, nil
+	}
+
+	_, _, _, err := storageDiskStats("media-volume", "downloads-volume", stats)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("storageDiskStats() error = %v, want wrapped %v", err, wantErr)
 	}
 }

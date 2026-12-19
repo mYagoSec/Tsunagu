@@ -359,6 +359,8 @@ type StorageInfo {
   usedBytes: Float!
   totalBytes: Float!
   freeBytes: Float!
+  # Available space on the volume that stores downloads.
+  downloadsFreeBytes: Float!
   dataDir: String!
   mediaDir: String!
   databasePath: String!

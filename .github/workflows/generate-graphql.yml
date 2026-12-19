@@ -1,0 +1,47 @@
+name: Generate GraphQL
+
+on:
+  push:
+    branches: [work/windows-desktop]
+    paths:
+      - 'backend/internal/api/graph/schema.graphqls'
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Regenerate GraphQL Go files
+        run: nix develop -c bash -c 'cd backend && go tool gqlgen generate'
+      - name: Validate generated backend
+        run: |
+          nix develop -c bash -c '
+            cd backend
+            go build ./...
+            go vet ./...
+            go test ./...
+          '
+      - name: Cross-compile
+        run: |
+          nix develop -c bash -c '
+            cd backend
+            for t in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+              GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/server
+            done
+          '
+      - name: Commit generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/internal/api/graph/generated.go backend/internal/api/graph/model/models_gen.go backend/internal/api/graph/*.resolvers.go backend/go.mod backend/go.sum
+          if git diff --cached --quiet; then
+            echo "gqlgen produced no file changes"
+            exit 0
+          fi
+          git commit -m "chore(graphql): regenerate storage info models"
+          git push

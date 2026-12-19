@@ -21,6 +21,26 @@ func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
 	return r.cachedStorageInfo(r.buildStorageInfo)
 }
 
+type diskStatsFunc func(path string) (totalBytes, freeBytes int64, err error)
+
+// storageDiskStats keeps the library summary tied to MediaDir while measuring
+// queue capacity on the actual DownloadsDir volume.
+func storageDiskStats(mediaDir, downloadsDir string, stats diskStatsFunc) (mediaTotal, mediaFree, downloadsFree int64, err error) {
+	mediaTotal, mediaFree, err = stats(mediaDir)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("media disk stats: %w", err)
+	}
+	if filepath.Clean(downloadsDir) == filepath.Clean(mediaDir) {
+		return mediaTotal, mediaFree, mediaFree, nil
+	}
+	_, downloadsFree, err = stats(downloadsDir)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("downloads disk stats: %w", err)
+	}
+	return mediaTotal, mediaFree, downloadsFree, nil
+}
+
+
 // cachedStorageInfo keeps the refresh under one lock: concurrent callers share a
 // single directory walk, and an invalidation cannot be overwritten by an older
 // refresh that finishes after a clear or relocation.
