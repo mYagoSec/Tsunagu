@@ -1642,24 +1642,6 @@ func chaptersAreNewestFirst(s []chapterSummary) bool {
 	return true
 }
 
-// SyncChapters fetches only the active source's chapters.
-func (s *Syncer) SyncChapters(ctx context.Context, c *sandbox.Client, libraryEntryID int64) ([]sqlcgen.Chapter, error) {
-	sources, err := s.q.ListMediaSources(ctx, libraryEntryID)
-	if err != nil {
-		return nil, fmt.Errorf("list sources of media %d: %w", libraryEntryID, err)
-	}
-	if len(sources) == 0 || sources[0].Kind != "extension" || !sources[0].ExtensionID.Valid {
-		return nil, fmt.Errorf("media %d has no extension (extension was removed)", libraryEntryID)
-	}
-	if err := s.syncSourceChapters(ctx, c, sources[0]); err != nil {
-		return nil, err
-	}
-	if err := s.q.MarkChaptersSynced(ctx, libraryEntryID); err != nil {
-		log.Printf("sync: marking chapters synced for media %d failed: %v", libraryEntryID, err)
-	}
-	return s.q.ListChaptersByMedia(ctx, libraryEntryID)
-}
-
 func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src sqlcgen.MediaSource) error {
 	ext, err := s.q.GetExtension(ctx, src.ExtensionID.Int64)
 	if err != nil {
