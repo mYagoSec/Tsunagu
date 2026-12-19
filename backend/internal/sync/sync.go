@@ -460,18 +460,11 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 
 	fetchFailures := 0
 	fetchedCount := 0
-	for _, repo := range repos {
+	for index, repo := range repos {
 		if strings.HasPrefix(repo.IndexUrl, "local:") {
 			continue
 		}
-		index := -1
-		for i := range repos {
-			if repos[i].ID == repo.ID {
-				index = i
-				break
-			}
-		}
-		if index < 0 || fetches[index].err != nil {
+		if fetches[index].err != nil {
 			fetchFailures++
 			continue
 		}
