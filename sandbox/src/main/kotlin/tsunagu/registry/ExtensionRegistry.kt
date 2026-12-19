@@ -14,6 +14,36 @@ import java.util.concurrent.ConcurrentHashMap
 class ExtensionDownloadException(message: String) : Exception(message)
 class InvalidExtensionIdException(message: String) : Exception(message)
 
+internal fun hasSameExtensionContents(file: File, otherFile: File): Boolean {
+    if (!file.isFile || !otherFile.isFile) return false
+    if (file.canonicalFile == otherFile.canonicalFile) return true
+    if (file.length() != otherFile.length()) return false
+    return Files.mismatch(file.toPath(), otherFile.toPath()) == -1L
+}
+
+internal fun hasSameExtensionContents(file: File, expected: ByteArray): Boolean {
+    if (!file.isFile || file.length() != expected.size.toLong()) return false
+
+    return file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(8192)
+        var offset = 0
+        while (offset < expected.size) {
+            val chunkSize = minOf(buffer.size, expected.size - offset)
+            var read = 0
+            while (read < chunkSize) {
+                val count = input.read(buffer, read, chunkSize - read)
+                if (count < 0) return@use false
+                read += count
+            }
+            for (index in 0 until chunkSize) {
+                if (buffer[index] != expected[offset + index]) return@use false
+            }
+            offset += chunkSize
+        }
+        input.read() == -1
+    }
+}
+
 class ExtensionRegistry(
     private val extensionsDir: File,
     private val novelEnabled: Boolean = false,
@@ -119,8 +149,7 @@ class ExtensionRegistry(
             throw InvalidExtensionIdException("novel extensions are disabled: $extensionId")
         }
         val target = targetFile(extensionId, ext)
-        val upToDate = target.exists() &&
-            (target.canonicalFile == sourceFile.canonicalFile || target.length() == sourceFile.length())
+        val upToDate = hasSameExtensionContents(target, sourceFile)
         // Closing a loader mid-request breaks the call, so keep an up-to-date one.
         if (upToDate) get(extensionId)?.let { return it }
         evict(extensionId)
@@ -173,7 +202,7 @@ class ExtensionRegistry(
         val bytes = response.body.bytes()
 
         val target = targetFile(extensionId, ext)
-        val upToDate = target.exists() && target.length() == bytes.size.toLong()
+        val upToDate = hasSameExtensionContents(target, bytes)
         if (upToDate) get(extensionId)?.let { return it }
         evict(extensionId)
         if (!upToDate) {
