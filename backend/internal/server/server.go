@@ -422,7 +422,9 @@ func Start(opts Options) (*Server, error) {
 	// Reserve the startup batch before HTTP starts accepting requests. The
 	// InstalledExtensions query can then return persisted catalog data without
 	// issuing a duplicate LoadExtensions RPC while this batch is in progress.
+	startupListStarted := time.Now()
 	installedForReload, reloadListErr := syncer.ListInstalledExtensions(life)
+	logStartupExtensionPerf("list_installed", startupListStarted, reloadListErr)
 	var startupExtensionIDs []int64
 	if reloadListErr != nil {
 		log.Printf("warning: could not list installed extensions for startup reload: %v", reloadListErr)
@@ -440,9 +442,11 @@ func Start(opts Options) (*Server, error) {
 			ctx, cancel := context.WithTimeout(life, 3*time.Minute)
 			defer cancel()
 			start := time.Now()
-			if err := reloadInstalledExtensions(ctx, syncer, supervised, installedForReload); err != nil {
+			reloadErr := reloadInstalledExtensions(ctx, syncer, supervised, installedForReload)
+			logStartupExtensionPerf("total", start, reloadErr)
+			if reloadErr != nil {
 				graphResolver.ClearExtensionVariantsAttempted(startupExtensionIDs)
-				log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", err, time.Since(start).Round(time.Second))
+				log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", reloadErr, time.Since(start).Round(time.Second))
 			} else {
 				if graphResolver.Ms != nil {
 					graphResolver.Ms.ExtensionsChanged()
