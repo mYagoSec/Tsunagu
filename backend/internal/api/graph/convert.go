@@ -890,14 +890,13 @@ func toProtoFilterNodes(ins []*model.FilterInput) []*sandboxv1.FilterNode {
 // applySearchSourceIdentity makes a result route back to the exact source variant
 // that produced it. A title's database row can have a different active source or
 // preferred language, so toMedia(row) alone is not sufficient for search results.
-func applySearchSourceIdentity(media *model.Media, ext sqlcgen.Extension, source sqlcgen.MediaSource) {
-	extensionID := graphExtensionVariantID(ext, ext.SourceID)
+func applySearchSourceIdentity(media *model.Media, extensionID, extensionName string, source sqlcgen.MediaSource) {
 	media.ExtensionID = &extensionID
-	media.ExtensionName = ext.Name
+	media.ExtensionName = extensionName
 	media.ExternalID = source.ExternalID
 }
 
-func (r *Resolver) toSearchResponse(ctx context.Context, ext sqlcgen.Extension, resp *sandboxv1.SearchResponse) (*model.SearchResponse, error) {
+func (r *Resolver) toSearchResponse(ctx context.Context, ext sqlcgen.Extension, extensionID string, resp *sandboxv1.SearchResponse) (*model.SearchResponse, error) {
 	var kept []*sandboxv1.EntrySummary
 	listings := make([]titles.Listing, 0, len(resp.Results))
 	for _, res := range resp.Results {
@@ -916,7 +915,7 @@ func (r *Resolver) toSearchResponse(ctx context.Context, ext sqlcgen.Extension, 
 	for i, f := range found {
 		res, row, src := kept[i], f.Title, f.Source
 		m := toMedia(row, r.MediaDir)
-		applySearchSourceIdentity(m, ext, src)
+		applySearchSourceIdentity(m, extensionID, ext.Name, src)
 		if src.Priority != 0 && res.Title != "" {
 			m.Title = res.Title
 		}

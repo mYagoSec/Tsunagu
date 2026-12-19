@@ -2029,7 +2029,7 @@ func (r *queryResolver) Search(ctx context.Context, extensionID string, query st
 	if err != nil {
 		return nil, err
 	}
-	return r.toSearchResponse(ctx, ext, resp)
+	return r.toSearchResponse(ctx, ext, extensionID, resp)
 }
 
 func (r *queryResolver) FilterOptions(ctx context.Context, extensionID string) ([]model.FilterNode, error) {
@@ -2081,7 +2081,7 @@ func (r *queryResolver) PopularManga(ctx context.Context, extensionID string, pa
 	if err != nil {
 		return nil, err
 	}
-	return r.toSearchResponse(ctx, ext, resp)
+	return r.toSearchResponse(ctx, ext, extensionID, resp)
 }
 
 func (r *queryResolver) LatestUpdates(ctx context.Context, extensionID string, page *int32) (*model.SearchResponse, error) {
@@ -2101,7 +2101,7 @@ func (r *queryResolver) LatestUpdates(ctx context.Context, extensionID string, p
 	if err != nil {
 		return nil, err
 	}
-	return r.toSearchResponse(ctx, ext, resp)
+	return r.toSearchResponse(ctx, ext, extensionID, resp)
 }
 
 func (r *queryResolver) LocalSourceSearch(ctx context.Context, query *string, page *int32) (*model.SearchResponse, error) {

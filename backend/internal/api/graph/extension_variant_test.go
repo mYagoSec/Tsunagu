@@ -84,29 +84,24 @@ func TestGroupLoadedExtensionsByPackage(t *testing.T) {
 
 func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
 	tests := []struct {
-		name            string
-		sourceID        int64
+		name           string
+		extensionID    string
 		wantExtensionID string
 	}{
-		{name: "preferred variant keeps legacy ID", sourceID: 123, wantExtensionID: "42"},
-		{name: "non-preferred variant keeps composite ID", sourceID: 456, wantExtensionID: "42@456"},
-		{name: "legacy extension without source ID", sourceID: 0, wantExtensionID: "42"},
+		{name: "preferred extension ID", extensionID: "42", wantExtensionID: "42"},
+		{name: "non-preferred language variant", extensionID: "42@456", wantExtensionID: "42@456"},
+		{name: "legacy package name caller", extensionID: "eu.example.reader", wantExtensionID: "eu.example.reader"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ext := sqlcgen.Extension{
-				ID: 42, SourceID: tt.sourceID, Name: "Reader", PackageName: "eu.example.reader",
-			}
 			source := sqlcgen.MediaSource{ExternalID: "/work/123"}
-			oldExtensionID := "99"
 			media := &model.Media{
-				ExtensionID: &oldExtensionID,
 				ExtensionName: "Old source",
-				ExternalID: "/old/work",
+				ExternalID:    "/old/work",
 			}
 
-			applySearchSourceIdentity(media, ext, source)
+			applySearchSourceIdentity(media, tt.extensionID, "Reader", source)
 
 			if media.ExtensionID == nil || *media.ExtensionID != tt.wantExtensionID {
 				t.Fatalf("extensionId = %v, want %q", media.ExtensionID, tt.wantExtensionID)
@@ -120,4 +115,3 @@ func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
 		})
 	}
 }
-
