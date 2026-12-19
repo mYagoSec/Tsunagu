@@ -117,6 +117,155 @@ func (f *fixture) chapterID(pkg, entry string, n float64) int64 {
 		WHERE s.package_name = ? AND s.external_id = ? AND c.number = ?`, pkg, entry, n)
 }
 
+// A Mihon extension package can register several language-specific sources.
+// The same source entry URL must remain associated with the exact Source ID
+// so reader page requests never cross from one language variant to another.
+func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
+	f := newFixture(t)
+
+	english := f.exts["src.a"]
+	english.SourceID = 11001
+	portuguese := english
+	portuguese.SourceID = 22002
+
+	mEnglish, srcEnglish, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: english, ExternalID: "/same-work", Title: "Same Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.chapters(srcEnglish, 1, 2)
+
+	mPortuguese, srcPortuguese, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: portuguese, ExternalID: "/same-work", Title: "Same Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mEnglish.ID != mPortuguese.ID {
+		t.Fatalf("language variants of the same package entry created separate titles: English=%d Portuguese=%d", mEnglish.ID, mPortuguese.ID)
+	}
+	if srcEnglish.ID == srcPortuguese.ID {
+		t.Fatal("two language variants with distinct source IDs were collapsed into one source row")
+	}
+	if srcPortuguese.Priority <= srcEnglish.Priority {
+		t.Fatalf("second language source priority = %d, want after active source priority %d", srcPortuguese.Priority, srcEnglish.Priority)
+	}
+	f.chapters(srcPortuguese, 1, 2)
+
+	for _, tc := range []struct {
+		name     string
+		media    sqlcgen.Medium
+		source   sqlcgen.MediaSource
+		wantRoute string
+	}{
+		{name: "English", media: mEnglish, source: srcEnglish, wantRoute: "src.a@11001"},
+		{name: "Portuguese", media: mPortuguese, source: srcPortuguese, wantRoute: "src.a@22002"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, chapterNumber := range []float64{1, 2} {
+				var chapterID, chapterSourceID int64
+				if err := f.db.QueryRowContext(f.ctx, `SELECT id, source_id FROM chapters WHERE source_id = ? AND number = ?`, tc.source.ID, chapterNumber).Scan(&chapterID, &chapterSourceID); err != nil {
+					t.Fatal(err)
+				}
+				if chapterSourceID != tc.source.ID {
+					t.Fatalf("chapter %v belongs to source %d, want %d", chapterNumber, chapterSourceID, tc.source.ID)
+				}
+				ctx, err := f.q.GetChapterDownloadContext(f.ctx, chapterID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ctx.ExtensionPackageName != tc.wantRoute {
+					t.Fatalf("chapter %v routes to %q, want %q", chapterNumber, ctx.ExtensionPackageName, tc.wantRoute)
+				}
+			}
+
+			found, err := f.q.GetMediaSourceByIdentity(f.ctx, sqlcgen.GetMediaSourceByIdentityParams{
+				PackageName: english.PackageName, ExternalID: "/same-work", LegacySourceID: tc.source.LegacySourceID.Int64,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found.ID != tc.source.ID || found.MediaID != tc.media.ID {
+				t.Fatalf("source identity resolved to source %d/media %d, want source %d/media %d", found.ID, found.MediaID, tc.source.ID, tc.media.ID)
+			}
+		})
+	}
+}
+
+func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
+	f := newFixture(t)
+	ext := f.exts["src.a"]
+	ext.SourceID = 31001
+	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: ext, ExternalID: "/pt-work", Title: "Portuguese Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.chapters(src, 1)
+
+	variant := sqlcgen.ExtensionSourceVariant{
+		PackageName: ext.PackageName,
+		SourceID: ext.SourceID,
+		ExtensionID: sql.NullInt64{Int64: ext.ID, Valid: true},
+		Name: "Example Portuguese",
+		Lang: "pt-BR",
+		IconUrl: sql.NullString{String: "https://example.test/icon.png", Valid: true},
+		ContentType: "manga",
+		SupportsLatest: true,
+		IsPreferred: false,
+	}
+	if err := f.q.UpsertExtensionSourceVariant(f.ctx, variant); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata := func(row sqlcgen.ListSourcesOfTitlesRow, available bool) {
+		t.Helper()
+		if row.Available != available {
+			t.Errorf("source available = %v, want %v", row.Available, available)
+		}
+		if row.MediaSource.ExtensionName != "Example Portuguese" ||
+			!row.ExtensionLang.Valid || row.ExtensionLang.String != "pt-BR" ||
+			!row.ExtensionIconURL.Valid || row.ExtensionIconURL.String != "https://example.test/icon.png" {
+			t.Errorf("variant metadata was lost: name=%q lang=%+v icon=%+v",
+				row.MediaSource.ExtensionName, row.ExtensionLang, row.ExtensionIconURL)
+		}
+	}
+
+	assertVariantMetadata(rows[0], true)
+	if err := f.q.MarkExtensionSourceVariantsUnavailable(f.ctx, ext.PackageName); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list missing source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata(rows[0], false)
+
+	// When a later extension build registers this language again, the same catalog
+	// record becomes available without losing the title's original source identity.
+	// Simulate removing the repository entry after the extension itself was deleted.
+	// Reinstalling it should relink the source row when the retained catalog variant is upserted.
+	f.exec(`UPDATE media_sources SET extension_id = NULL, extension_removed_at = CURRENT_TIMESTAMP WHERE id = ?`, src.ID)
+	if err := f.q.UpsertExtensionSourceVariant(f.ctx, variant); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list restored source metadata: %d rows, %v", len(rows), err)
+	}
+	assertVariantMetadata(rows[0], true)
+	if !rows[0].MediaSource.ExtensionID.Valid || rows[0].MediaSource.ExtensionID.Int64 != ext.ID ||
+		rows[0].MediaSource.ExtensionRemovedAt.Valid {
+		t.Fatalf("reinstalled extension did not relink its source: %+v", rows[0].MediaSource)
+	}
+}
+
 func TestForSourceFindsTheTitleThroughAnyOfItsSources(t *testing.T) {
 	f := newFixture(t)
 	m, _ := f.title("src.a", "/a", "Title A")
@@ -490,5 +639,49 @@ func TestSplittingTheFirstSourceUsesTheSplitKey(t *testing.T) {
 	}
 	if orig, _ := f.q.GetMedia(f.ctx, m.ID); orig.SyncKey.String != titles.Key("src.a", "/a") {
 		t.Fatalf("original title's key changed to %q", orig.SyncKey.String)
+	}
+}
+
+func TestForSourceRelinksImportedUnavailableVariantAfterExtensionInstall(t *testing.T) {
+	f := newFixture(t)
+	ext := f.exts["src.a"]
+	ext.SourceID = 42002
+
+	// This is the row created by Mihon backup import when the extension was missing:
+	// it retains the original source ID, but has no extension row or package name.
+	f.exec(`INSERT INTO media (id, extension_name, external_id, content_type, title, added_at)
+		VALUES (9000, 'Unavailable Source #42002', '/same-work', 'manga', 'Saved Work', CURRENT_TIMESTAMP)`)
+	f.exec(`INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title,
+		 priority, extension_removed_at, legacy_source_id)
+		VALUES (9001, 9000, 'extension', NULL, 'Unavailable Source #42002', '', '/same-work',
+		        'Saved Work', 0, CURRENT_TIMESTAMP, 42002)`)
+
+	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: ext, ExternalID: "/same-work", Title: "Saved Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != 9000 {
+		t.Fatalf("reinstalled source created a duplicate media row %d; want the imported row 9000", m.ID)
+	}
+	if src.ID != 9001 {
+		t.Fatalf("reinstalled source created source row %d; want the imported row 9001", src.ID)
+	}
+	if !src.ExtensionID.Valid || src.ExtensionID.Int64 != ext.ID {
+		t.Fatalf("source extension ID = %+v, want %d", src.ExtensionID, ext.ID)
+	}
+	if src.PackageName != ext.PackageName {
+		t.Fatalf("source package name = %q, want %q", src.PackageName, ext.PackageName)
+	}
+	if !src.LegacySourceID.Valid || src.LegacySourceID.Int64 != ext.SourceID {
+		t.Fatalf("source variant ID = %+v, want %d", src.LegacySourceID, ext.SourceID)
+	}
+	if src.ExtensionRemovedAt.Valid {
+		t.Fatalf("source still marked as removed: %v", src.ExtensionRemovedAt.Time)
+	}
+	if count := f.int(`SELECT COUNT(*) FROM media WHERE external_id = '/same-work'`); count != 1 {
+		t.Fatalf("library now has %d duplicate media rows for the imported work, want 1", count)
 	}
 }

@@ -48,6 +48,6 @@ extend type Query {
 extend type Mutation {
   "Starts migrating many titles, one after another, in the background. Fails while another migration runs."
   startMigration(items: [MigrationItemInput!]!): MigrationJob!
-  "Stops the running migration after the title in progress; the rest stay on their old sources."
-  cancelMigration: MigrationJob
+  "Without mediaId, stops the whole running job. With mediaId, skips or stops only that title and continues the rest."
+  cancelMigration(mediaId: ID): MigrationJob
 }

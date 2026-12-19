@@ -15,11 +15,14 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class CloudflareInterceptorTest {
     private val solves = AtomicInteger()
@@ -76,6 +79,24 @@ class CloudflareInterceptorTest {
 
     private fun OkHttpClient.get(url: String, accept: String? = null) =
         newCall(Request.Builder().url(url).apply { accept?.let { header("Accept", it) } }.build()).execute()
+
+    @Test
+    fun directsDisabledSolverUsersToNativeServerSettings() {
+        val site = Site()
+        val client = OkHttpClient.Builder()
+            .cookieJar(PersistentCookieJar(store))
+            .addInterceptor(CloudflareInterceptor(store, ""))
+            .addInterceptor(site)
+            .build()
+
+        val error = assertFailsWith<IOException> {
+            client.get("https://site.test/comics/x").use { }
+        }
+
+        assertContains(error.message.orEmpty(), "Settings > Server")
+        assertContains(error.message.orEmpty(), "Managed or External")
+        assertEquals(0, solves.get())
+    }
 
     @Test
     fun replaysTheClearanceWhenTheSiteAcceptsIt() {

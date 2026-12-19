@@ -58,7 +58,17 @@ func DeriveRepoName(indexURL string) string {
 	return u.Host
 }
 
-func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (string, error) {
+func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (path string, resultErr error) {
+	started := time.Now()
+	status := "downloaded"
+	defer func() {
+		if resultErr != nil {
+			status = "error"
+		}
+		log.Printf("extension_perf operation=artifact stage=cache_or_download duration_ms=%d status=%s",
+			time.Since(started).Milliseconds(), status)
+	}()
+
 	if downloadURL == "" {
 		return "", fetchErrorf("no download url available for %s", packageName)
 	}
@@ -68,6 +78,7 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 
 	dest := filepath.Join(cacheDir, fmt.Sprintf("%s-%s.%s", packageName, unsafeFileChars.ReplaceAllString(version, "_"), ext))
 	if _, err := os.Stat(dest); err == nil {
+		status = "cache_hit"
 		return dest, nil
 	}
 

@@ -382,9 +382,12 @@ type MediaSource struct {
 	// extension, or local for the local library.
 	Kind string `json:"kind"`
 	// Null once the extension's repository is removed; the source comes back if it is re-added.
-	ExtensionID   *string `json:"extensionId,omitempty"`
-	ExtensionName string  `json:"extensionName"`
-	PackageName   string  `json:"packageName"`
+	ExtensionID      *string `json:"extensionId,omitempty"`
+	SourceID         *string `json:"sourceId,omitempty"`
+	ExtensionName    string  `json:"extensionName"`
+	ExtensionIconURL *string `json:"extensionIconUrl,omitempty"`
+	ExtensionLang    *string `json:"extensionLang,omitempty"`
+	PackageName      string  `json:"packageName"`
 	ExternalID    string  `json:"externalId"`
 	// What the source says about the entry.
 	Title       string  `json:"title"`
@@ -1739,6 +1742,7 @@ type SolverState string
 const (
 	SolverStateNotInstalled SolverState = "NOT_INSTALLED"
 	SolverStateDownloading  SolverState = "DOWNLOADING"
+	SolverStateStarting     SolverState = "STARTING"
 	SolverStateInstalled    SolverState = "INSTALLED"
 	SolverStateRunning      SolverState = "RUNNING"
 	SolverStateError        SolverState = "ERROR"
@@ -1747,6 +1751,7 @@ const (
 var AllSolverState = []SolverState{
 	SolverStateNotInstalled,
 	SolverStateDownloading,
+	SolverStateStarting,
 	SolverStateInstalled,
 	SolverStateRunning,
 	SolverStateError,
@@ -1754,7 +1759,7 @@ var AllSolverState = []SolverState{
 
 func (e SolverState) IsValid() bool {
 	switch e {
-	case SolverStateNotInstalled, SolverStateDownloading, SolverStateInstalled, SolverStateRunning, SolverStateError:
+	case SolverStateNotInstalled, SolverStateDownloading, SolverStateStarting, SolverStateInstalled, SolverStateRunning, SolverStateError:
 		return true
 	}
 	return false

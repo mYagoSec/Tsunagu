@@ -73,13 +73,17 @@ func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox
 		return err
 	}
 	byPackage := make(map[string]sqlcgen.Extension, len(installed))
+	loadedByPackage := make(map[string][]*sandboxv1.Extension, len(installed))
 	for _, ext := range installed {
 		byPackage[ext.PackageName] = ext
 	}
 	for _, loaded := range resp.GetExtensions() {
-		if ext, ok := byPackage[loaded.GetId()]; ok {
-			sy.PersistExtensionMeta(ctx, ext, loaded)
+		if _, ok := byPackage[loaded.GetId()]; ok {
+			loadedByPackage[loaded.GetId()] = append(loadedByPackage[loaded.GetId()], loaded)
 		}
+	}
+	for packageName, variants := range loadedByPackage {
+		sy.PersistExtensionVariants(ctx, byPackage[packageName], variants)
 	}
 	return nil
 }

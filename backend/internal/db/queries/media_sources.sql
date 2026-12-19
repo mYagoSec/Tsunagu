@@ -1,14 +1,29 @@
 -- name: CreateMediaSource :one
 INSERT INTO media_sources (media_id, kind, extension_id, extension_name, package_name, external_id, title,
-    cover_url, description, status, author, artist, priority)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    cover_url, description, status, author, artist, priority, legacy_source_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetMediaSource :one
 SELECT * FROM media_sources WHERE id = ?;
 
 -- name: GetMediaSourceByIdentity :one
-SELECT * FROM media_sources WHERE kind = 'extension' AND package_name = ? AND external_id = ?;
+-- Imported sources from an unavailable extension may have no package name yet.
+-- Match those by the original source ID and URL, then fill in the package on update.
+SELECT s.* FROM media_sources s
+LEFT JOIN extensions e ON e.package_name = s.package_name
+WHERE s.kind = 'extension' AND s.external_id = ?
+  AND (
+      (s.package_name = ? AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL))
+      OR (s.package_name = '' AND s.legacy_source_id = ?)
+  )
+ORDER BY CASE WHEN s.package_name = ? AND s.legacy_source_id = ? THEN 0
+              WHEN s.package_name = '' AND s.legacy_source_id = ? THEN 1
+              WHEN s.legacy_source_id = e.source_id THEN 2
+              WHEN s.package_name = ? AND s.legacy_source_id IS NULL THEN 3
+              ELSE 4 END,
+         s.priority, s.id
+LIMIT 1;
 
 -- name: GetLocalMediaSource :one
 SELECT * FROM media_sources WHERE media_id = ? AND kind = 'local';
@@ -25,13 +40,17 @@ UPDATE media_sources SET priority = ? WHERE id = ?;
 -- name: UpdateMediaSourceListing :one
 -- What the source says about its entry; fields a listing leaves out keep what was there.
 UPDATE media_sources SET
+    extension_id = COALESCE(sqlc.narg(extension_id), extension_id),
     extension_name = sqlc.arg(extension_name),
+    package_name = COALESCE(NULLIF(sqlc.arg(package_name), ''), package_name),
     title       = COALESCE(NULLIF(sqlc.arg(title), ''), title),
     cover_url   = COALESCE(NULLIF(sqlc.narg(cover_url), ''), cover_url),
     description = COALESCE(NULLIF(sqlc.narg(description), ''), description),
     status      = COALESCE(NULLIF(sqlc.narg(status), ''), status),
     author      = COALESCE(NULLIF(sqlc.narg(author), ''), author),
-    artist      = COALESCE(NULLIF(sqlc.narg(artist), ''), artist)
+    artist      = COALESCE(NULLIF(sqlc.narg(artist), ''), artist),
+    legacy_source_id = COALESCE(legacy_source_id, sqlc.narg(legacy_source_id)),
+    extension_removed_at = NULL
 WHERE id = sqlc.arg(id)
 RETURNING *;
 
@@ -67,9 +86,18 @@ SELECT CAST(EXISTS (SELECT 1 FROM media WHERE sync_key = sqlc.arg(key))
 
 -- name: ListSourcesOfTitles :many
 -- Every source of the given titles in order, with its extension's install state and chapter count.
-SELECT sqlc.embed(s),
-    CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
-    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count
-FROM media_sources s LEFT JOIN extensions e ON e.id = s.extension_id
+SELECT s.id, s.media_id, s.kind, s.extension_id,
+    COALESCE(v.name, e.name, s.extension_name) AS extension_name,
+    s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist,
+    s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
+    s.legacy_source_id AS legacy_source_id,
+    CAST(COALESCE(e.installed AND e.enabled AND (s.legacy_source_id IS NULL OR v.extension_id IS NOT NULL), FALSE) AS BOOLEAN) AS available,
+    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
+    COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
+    COALESCE(v.lang, e.lang) AS extension_lang
+FROM media_sources s
+LEFT JOIN extensions e ON e.id = s.extension_id
+LEFT JOIN extension_source_variants v
+  ON v.package_name = s.package_name AND v.source_id = s.legacy_source_id
 WHERE s.media_id IN (sqlc.slice('media_ids'))
 ORDER BY s.media_id, s.priority;

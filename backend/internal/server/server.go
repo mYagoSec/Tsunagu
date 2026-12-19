@@ -176,15 +176,21 @@ func Start(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("content filter: %w", err)
 	}
-	store.OnChange("content_filter_level", func(context.Context) {
-		cfMgr.SetLevel(contentfilter.ParseLevel(store.Config().ContentFilterLevel))
-	})
-
 	if err := store.Sync(context.Background()); err != nil {
 		return nil, fmt.Errorf("syncing config: %w", err)
 	}
+	// Moku Desktop opts into an always-on managed solver. Promote legacy
+	// "disabled" settings on that desktop launch, but preserve an explicit
+	// External endpoint and leave standalone Tsunagu defaults unchanged.
+	if os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1" &&
+		flaresolverr.SupportedOnPlatform() &&
+		store.Config().CloudflareSolverMode == flaresolverr.ModeDisabled {
+		if _, err := store.Set(context.Background(), "cloudflare_solver_mode", flaresolverr.ModeManaged); err != nil {
+			return nil, fmt.Errorf("enabling managed FlareSolverr for Moku Desktop: %w", err)
+		}
+		log.Print("moku desktop: FlareSolverr set to managed mode for this session")
+	}
 	fsMgr.ApplyConfig(store.Config().CloudflareSolverMode, store.Config().CloudflareSolverURL)
-	cfMgr.SetLevel(contentfilter.ParseLevel(store.Config().ContentFilterLevel))
 
 	cfg := store.Config()
 	if opts.APIToken != "" {
@@ -231,8 +237,6 @@ func Start(opts Options) (*Server, error) {
 	})
 	metadataMgr := metadata.NewManager(conn, q)
 	syncer.SetEnricher(metadataMgr)
-	metadataMgr.SetRecomputer(cfMgr)
-	syncer.SetRecomputer(cfMgr)
 
 	sandboxAddr := cfg.SandboxAddr
 	if opts.ExternalSandbox {
@@ -341,7 +345,6 @@ func Start(opts Options) (*Server, error) {
 	if cfg.MetadataBackfill {
 		s.goBG(func() { metadataMgr.EnrichLibrary(life) })
 	}
-	s.goBG(func() { cfMgr.RecomputeIfStale(life) })
 	s.goBG(func() { pruneBrowsedDaily(life, syncer) })
 	s.goBG(func() {
 		t := time.NewTicker(time.Minute)
@@ -376,7 +379,14 @@ func Start(opts Options) (*Server, error) {
 	mux.Handle("/proxy/img/", remoteImg)
 	mux.Handle("/proxy/icon/", &rest.IconProxyHandler{Q: q, IconCacheDir: filepath.Join(absMediaDir, "icons")})
 	mux.Handle("/internal/flaresolverr/", fsMgr.SolveHandler("/internal/flaresolverr"))
-	mux.Handle("/api/backups/import-file", &rest.BackupImportHandler{Q: q, DB: conn, Cfg: store, Rerank: func() { s.goBG(func() { _ = cfMgr.RecomputeAll(life) }) }})
+	mux.Handle("/api/backups/import-file", &rest.BackupImportHandler{
+		Q: q, DB: conn, Cfg: store, CoverCacheDir: filepath.Join(absMediaDir, "covers"),
+		ExtensionsDir: cfg.SandboxExtDir, Sy: syncer, Sc: supervised,
+	})
+	mux.Handle("/api/backups/export-file", &rest.BackupExportHandler{
+		Q: q, DB: conn, Cfg: store, ExtensionsDir: cfg.SandboxExtDir, JarCacheDir: cfg.JarCacheDir,
+		CoverCacheDir: filepath.Join(absMediaDir, "covers"),
+	})
 	mux.Handle("/api/backups/restore-file", &rest.DatabaseRestoreHandler{Cfg: store})
 	mux.Handle("/api/extensions/install-file", &rest.ExtensionUploadHandler{Sy: syncer, Sc: supervised})
 	mux.HandleFunc("/api/tracker/mal/callback", func(w http.ResponseWriter, r *http.Request) {

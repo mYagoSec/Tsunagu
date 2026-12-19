@@ -683,7 +683,56 @@ func (r *Resolver) chapterIsPdf(ctx context.Context, chapterID int64) (bool, err
 	return ok && strings.ToLower(filepath.Ext(archivePath)) == ".pdf", nil
 }
 
+// parseExtensionVariantID accepts the stable composite ID exposed for one installed
+// language-specific source: <database extension ID>@<Tachiyomi source ID>.
+func parseExtensionVariantID(value string) (int64, int64, bool) {
+	separator := strings.LastIndex(value, "@")
+	if separator <= 0 || separator == len(value)-1 {
+		return 0, 0, false
+	}
+	extensionID, extensionErr := strconv.ParseInt(value[:separator], 10, 64)
+	sourceID, sourceErr := strconv.ParseInt(value[separator+1:], 10, 64)
+	if extensionErr != nil || sourceErr != nil || extensionID <= 0 || sourceID <= 0 {
+		return 0, 0, false
+	}
+	return extensionID, sourceID, true
+}
+
+// runtimeExtensionID is the ID understood by the sandbox.
+func runtimeExtensionID(ext sqlcgen.Extension) string {
+	if ext.SourceID == 0 {
+		return ext.PackageName
+	}
+	return fmt.Sprintf("%s@%d", ext.PackageName, ext.SourceID)
+}
+
+func graphExtensionVariantID(ext sqlcgen.Extension, sourceID int64) string {
+	// Keep the preferred variant's existing ID so old pinned sources and settings remain valid.
+	if sourceID == 0 || sourceID == ext.SourceID {
+		return strconv.FormatInt(ext.ID, 10)
+	}
+	return fmt.Sprintf("%d@%d", ext.ID, sourceID)
+}
+
 func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sqlcgen.Extension, error) {
+	if id, sourceID, ok := parseExtensionVariantID(extensionID); ok {
+		ext, err := r.Q.GetExtension(ctx, id)
+		if err != nil {
+			return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", id, err)
+		}
+		variant, err := r.Q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		if err != nil {
+			return sqlcgen.Extension{}, fmt.Errorf("lookup source variant %s/%d: %w", ext.PackageName, sourceID, err)
+		}
+		if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != id {
+			return sqlcgen.Extension{}, fmt.Errorf("source variant %s/%d is not installed", ext.PackageName, sourceID)
+		}
+		ext.SourceID = variant.SourceID
+		ext.Lang = variant.Lang
+		ext.SupportsLatest = variant.SupportsLatest
+		ext.BaseUrl = variant.BaseUrl
+		return ext, nil
+	}
 	if id, err := parseID(extensionID); err == nil {
 		ext, err := r.Q.GetExtension(ctx, id)
 		if err != nil {
@@ -838,6 +887,16 @@ func toProtoFilterNodes(ins []*model.FilterInput) []*sandboxv1.FilterNode {
 	return out
 }
 
+// applySearchSourceIdentity makes a result route back to the exact source variant
+// that produced it. A title's database row can have a different active source or
+// preferred language, so toMedia(row) alone is not sufficient for search results.
+func applySearchSourceIdentity(media *model.Media, ext sqlcgen.Extension, source sqlcgen.MediaSource) {
+	extensionID := graphExtensionVariantID(ext, ext.SourceID)
+	media.ExtensionID = &extensionID
+	media.ExtensionName = ext.Name
+	media.ExternalID = source.ExternalID
+}
+
 func (r *Resolver) toSearchResponse(ctx context.Context, ext sqlcgen.Extension, resp *sandboxv1.SearchResponse) (*model.SearchResponse, error) {
 	var kept []*sandboxv1.EntrySummary
 	listings := make([]titles.Listing, 0, len(resp.Results))
@@ -857,12 +916,9 @@ func (r *Resolver) toSearchResponse(ctx context.Context, ext sqlcgen.Extension, 
 	for i, f := range found {
 		res, row, src := kept[i], f.Title, f.Source
 		m := toMedia(row, r.MediaDir)
-		if src.Priority != 0 {
-			extID := strconv.FormatInt(ext.ID, 10)
-			m.ExtensionID, m.ExtensionName, m.ExternalID = &extID, ext.Name, src.ExternalID
-			if res.Title != "" {
-				m.Title = res.Title
-			}
+		applySearchSourceIdentity(m, ext, src)
+		if src.Priority != 0 && res.Title != "" {
+			m.Title = res.Title
 		}
 		results = append(results, m)
 	}
@@ -923,16 +979,23 @@ func webUIStatus(st webui.Status) *model.WebUIStatus {
 
 func toMediaSource(row sqlcgen.ListSourcesOfTitlesRow) *model.MediaSource {
 	s := row.MediaSource
-	var extID *string
+	var extID, sourceID *string
 	if s.ExtensionID.Valid {
 		v := strconv.FormatInt(s.ExtensionID.Int64, 10)
 		extID = &v
+	}
+	if s.LegacySourceID.Valid {
+		v := strconv.FormatInt(s.LegacySourceID.Int64, 10)
+		sourceID = &v
 	}
 	return &model.MediaSource{
 		ID:                 strconv.FormatInt(s.ID, 10),
 		Kind:               s.Kind,
 		ExtensionID:        extID,
+		SourceID:           sourceID,
 		ExtensionName:      s.ExtensionName,
+		ExtensionIconURL:   nullStringPtr(row.ExtensionIconURL),
+		ExtensionLang:      nullStringPtr(row.ExtensionLang),
 		PackageName:        s.PackageName,
 		ExternalID:         s.ExternalID,
 		Title:              s.Title,

@@ -81,6 +81,22 @@ func Export(ctx context.Context, q *sqlcgen.Queries) (*mihonpb.Backup, error) {
 		}
 	}
 
+	// An unavailable source has no extension_id, but its legacy Mihon source ID
+	// still identifies the entry. Keep that ID in exports until the extension returns.
+	unavailableSources, err := q.ListUnavailableSourcesForBackup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unavailableSourceByMedia := make(map[int64]sqlcgen.UnavailableSourceForBackup, len(unavailableSources))
+	for _, source := range unavailableSources {
+		unavailableSourceByMedia[source.MediaID] = source
+		if source.LegacySourceID != 0 {
+			if _, exists := sourceIDSeen[source.LegacySourceID]; !exists {
+				sourceIDSeen[source.LegacySourceID] = source.ExtensionName
+			}
+		}
+	}
+
 	folderRows, err := q.ListFoldersByMediaIDs(ctx, mediaIDs)
 	if err != nil {
 		return nil, err
@@ -126,7 +142,9 @@ func Export(ctx context.Context, q *sqlcgen.Queries) (*mihonpb.Backup, error) {
 	backupManga := make([]*mihonpb.BackupManga, 0, len(mediaList))
 	for _, m := range mediaList {
 		var sourceID int64
-		if m.ExtensionID.Valid {
+		if unavailable, ok := unavailableSourceByMedia[m.ID]; ok {
+			sourceID = unavailable.LegacySourceID
+		} else if m.ExtensionID.Valid {
 			sourceID = extByID[m.ExtensionID.Int64].SourceID
 		}
 

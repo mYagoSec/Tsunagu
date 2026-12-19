@@ -1,0 +1,78 @@
+package sqlcgen
+
+import (
+    "context"
+    "database/sql"
+)
+
+func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName string) error {
+    _, err := q.db.ExecContext(ctx, `DELETE FROM extension_source_variants WHERE package_name = ?`, packageName)
+    return err
+}
+
+func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, packageName string) error {
+	_, err := q.db.ExecContext(ctx, `
+		UPDATE extension_source_variants
+		SET extension_id = NULL, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		WHERE package_name = ?
+	`, packageName)
+	return err
+}
+
+func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
+    _, err := q.db.ExecContext(ctx, `
+        INSERT INTO extension_source_variants
+            (package_name, source_id, extension_id, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(package_name, source_id) DO UPDATE SET
+            extension_id = excluded.extension_id,
+            name = excluded.name,
+            lang = excluded.lang,
+            icon_url = excluded.icon_url,
+            content_type = excluded.content_type,
+            supports_latest = excluded.supports_latest,
+            base_url = excluded.base_url,
+            is_preferred = excluded.is_preferred,
+            updated_at = CURRENT_TIMESTAMP
+    `, v.PackageName, v.SourceID, v.ExtensionID, v.Name, v.Lang, v.IconUrl, v.ContentType, v.SupportsLatest, v.BaseUrl, v.IsPreferred)
+    return err
+}
+
+func (q *Queries) ListExtensionSourceVariants(ctx context.Context, extensionID int64) ([]ExtensionSourceVariant, error) {
+    rows, err := q.db.QueryContext(ctx, `
+        SELECT v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url, v.content_type,
+               v.supports_latest, v.base_url, v.is_preferred
+        FROM extension_source_variants v
+        WHERE v.extension_id = ?
+        ORDER BY v.is_preferred DESC, v.lang, v.source_id
+    `, extensionID)
+    if err != nil { return nil, err }
+    defer rows.Close()
+    out := make([]ExtensionSourceVariant, 0)
+    for rows.Next() {
+        var v ExtensionSourceVariant
+        if err := rows.Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang, &v.IconUrl,
+            &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred); err != nil {
+            return nil, err
+        }
+        out = append(out, v)
+    }
+    return out, rows.Err()
+}
+
+func (q *Queries) GetExtensionSourceVariant(ctx context.Context, packageName string, sourceID int64) (ExtensionSourceVariant, error) {
+    var v ExtensionSourceVariant
+    err := q.db.QueryRowContext(ctx, `
+        SELECT package_name, source_id, extension_id, name, lang, icon_url, content_type,
+               supports_latest, base_url, is_preferred
+        FROM extension_source_variants
+        WHERE package_name = ? AND source_id = ?
+    `, packageName, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang,
+        &v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
+    return v, err
+}
+
+func nullableString(v string) sql.NullString {
+    if v == "" { return sql.NullString{} }
+    return sql.NullString{String: v, Valid: true}
+}

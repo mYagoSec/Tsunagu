@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, work/windows-desktop]
     paths:
       - 'backend/**'
       - 'sandbox/**'
@@ -16,6 +16,7 @@ on:
       - 'proto/**'
       - 'flake.nix'
       - 'flake.lock'
+  workflow_dispatch:
 
 jobs:
   backend:

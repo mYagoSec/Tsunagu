@@ -20,7 +20,6 @@ type Manager struct {
 	m     *matcher
 	rules []Rule
 
-	level        atomic.Int32
 	recomputing  atomic.Bool
 	recomputeDue atomic.Bool
 }
@@ -33,8 +32,10 @@ func New(q *sqlcgen.Queries) (*Manager, error) {
 	return mgr, nil
 }
 
-func (mgr *Manager) SetLevel(l Level) { mgr.level.Store(int32(l)) }
-func (mgr *Manager) Level() Level     { return Level(mgr.level.Load()) }
+// Content filtering is permanently disabled: retain the legacy API for compatibility,
+// but no saved level can hide titles in the Moku library.
+func (mgr *Manager) SetLevel(Level) {}
+func (mgr *Manager) Level() Level { return Unrestricted }
 
 func (mgr *Manager) reload(ctx context.Context) error {
 	rows, err := mgr.q.ListContentFilterRules(ctx)
@@ -218,17 +219,8 @@ func (mgr *Manager) recomputePass(ctx context.Context) error {
 	return mgr.q.SetSetting(ctx, sqlcgen.SetSettingParams{Key: keyRankedWith, Value: rulesStamp(rules)})
 }
 
+// BrowseAllowed always permits every title. Legacy rules/ranks remain stored only
+// so existing databases migrate without destructive schema changes.
 func (mgr *Manager) BrowseAllowed(title string, genres []string) bool {
-	lvl := mgr.Level()
-	if lvl == Unrestricted {
-		return true
-	}
-	m, _ := mgr.snapshot()
-	rank := m.titleBlockRank(title)
-	if len(genres) > 0 {
-		if r := m.blockRank("", "", genres, nil, nil); r != 0 && (rank == 0 || r < rank) {
-			rank = r
-		}
-	}
-	return !Hidden(rank, lvl)
+	return true
 }

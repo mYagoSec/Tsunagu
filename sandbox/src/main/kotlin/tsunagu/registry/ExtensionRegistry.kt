@@ -81,25 +81,34 @@ class ExtensionRegistry(
     }
 
     fun get(extensionId: String): LoadedExtension? {
-        extensions[extensionId]?.let { return it }
-        val pendingFile = pendingFiles[extensionId] ?: return null
-        val lock = loadLocks.computeIfAbsent(extensionId) { Any() }
-        synchronized(lock) {
-            extensions[extensionId]?.let { return it }
-            if (!pendingFiles.containsKey(extensionId)) {
-                return extensions.values.firstOrNull { it.packageName == extensionId }
+        // RPC callers may pass packageName@sourceId to address a specific language
+        // variant. Resolve the package first; never use the composite key as a file name.
+        val separator = extensionId.lastIndexOf('@')
+        val requestedSourceId = if (separator > 0) extensionId.substring(separator + 1).toLongOrNull() else null
+        val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
+
+        val loaded = extensions[packageName] ?: run {
+            val pendingFile = pendingFiles[packageName] ?: return null
+            val lock = loadLocks.computeIfAbsent(packageName) { Any() }
+            synchronized(lock) {
+                extensions[packageName]?.let { return@synchronized it }
+                if (!pendingFiles.containsKey(packageName)) {
+                    return@synchronized extensions.values.firstOrNull { it.packageName == packageName }
+                }
+                val result = runCatching { load(pendingFile) }.getOrElse { e ->
+                    println("FAILED to lazily load extension $packageName: ${e.stackTraceToString()}")
+                    pendingFiles.remove(packageName)
+                    return@synchronized null
+                }
+                pendingFiles.remove(packageName)
+                if (result.packageName != packageName) {
+                    println("WARNING: extension file '${pendingFile.name}' declares id '${result.packageName}' (key mismatch, was cataloged as '$packageName')")
+                }
+                result
             }
-            val loaded = runCatching { load(pendingFile) }.getOrElse { e ->
-                println("FAILED to lazily load extension $extensionId: ${e.stackTraceToString()}")
-                pendingFiles.remove(extensionId)
-                return null
-            }
-            pendingFiles.remove(extensionId)
-            if (loaded.packageName != extensionId) {
-                println("WARNING: extension file '${pendingFile.name}' declares id '${loaded.packageName}' (key mismatch, was cataloged as '$extensionId')")
-            }
-            return loaded
-        }
+        } ?: return null
+
+        return if (requestedSourceId == null) loaded else loaded.forSourceId(requestedSourceId)
     }
 
     fun list(): List<LoadedExtension> = extensions.values.toList()
