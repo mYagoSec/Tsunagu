@@ -23,17 +23,58 @@ func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
 
 type diskStatsFunc func(path string) (totalBytes, freeBytes int64, err error)
 
+// existingDirectoryAncestor resolves a directory that may not have been created
+// yet to its nearest existing parent. Disk capacity belongs to the containing
+// volume, so this is sufficient until the downloads directory is created.
+func existingDirectoryAncestor(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("directory path is empty")
+	}
+	candidate := filepath.Clean(path)
+	for {
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("%q is not a directory", candidate)
+			}
+			return candidate, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect directory %q: %w", candidate, err)
+		}
+		// Do not mistake a broken symlink for a missing directory underneath
+		// its parent: its eventual target volume cannot be inferred safely.
+		if linkInfo, linkErr := os.Lstat(candidate); linkErr == nil && linkInfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("directory %q is a broken symlink", candidate)
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return "", fmt.Errorf("no existing directory ancestor for %q: %w", path, err)
+		}
+		candidate = parent
+	}
+}
+
+func diskStatsForDirectory(path string, stats diskStatsFunc) (totalBytes, freeBytes int64, err error) {
+	existing, err := existingDirectoryAncestor(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return stats(existing)
+}
+
 // storageDiskStats keeps the library summary tied to MediaDir while measuring
-// queue capacity on the actual DownloadsDir volume.
+// queue capacity on the actual DownloadsDir volume. If DownloadsDir does not
+// exist yet, it checks the nearest existing parent on that same volume.
 func storageDiskStats(mediaDir, downloadsDir string, stats diskStatsFunc) (mediaTotal, mediaFree, downloadsFree int64, err error) {
-	mediaTotal, mediaFree, err = stats(mediaDir)
+	mediaTotal, mediaFree, err = diskStatsForDirectory(mediaDir, stats)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("media disk stats: %w", err)
 	}
 	if filepath.Clean(downloadsDir) == filepath.Clean(mediaDir) {
 		return mediaTotal, mediaFree, mediaFree, nil
 	}
-	_, downloadsFree, err = stats(downloadsDir)
+	_, downloadsFree, err = diskStatsForDirectory(downloadsDir, stats)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("downloads disk stats: %w", err)
 	}

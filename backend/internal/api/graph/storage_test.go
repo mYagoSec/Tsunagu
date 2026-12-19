@@ -3,6 +3,8 @@ package graph
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,12 +117,20 @@ func TestStorageInfoCacheDoesNotCacheErrors(t *testing.T) {
 
 
 func TestStorageDiskStatsUsesDownloadsVolume(t *testing.T) {
+	root := t.TempDir()
+	mediaPath := filepath.Join(root, "media")
+	downloadsPath := filepath.Join(root, "downloads")
+	for _, path := range []string{mediaPath, downloadsPath} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	volumes := map[string]struct {
 		total int64
 		free  int64
 	}{
-		"media-volume":      {total: 1000, free: 700},
-		"downloads-volume": {total: 2000, free: 125},
+		mediaPath:     {total: 1000, free: 700},
+		downloadsPath: {total: 2000, free: 125},
 	}
 	var calls []string
 	stats := func(path string) (int64, int64, error) {
@@ -132,26 +142,63 @@ func TestStorageDiskStatsUsesDownloadsVolume(t *testing.T) {
 		return volume.total, volume.free, nil
 	}
 
-	total, mediaFree, downloadsFree, err := storageDiskStats("media-volume", "downloads-volume", stats)
+	total, mediaFree, downloadsFree, err := storageDiskStats(mediaPath, downloadsPath, stats)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if total != 1000 || mediaFree != 700 || downloadsFree != 125 {
 		t.Fatalf("storageDiskStats() = (%d, %d, %d), want (1000, 700, 125)", total, mediaFree, downloadsFree)
 	}
-	if len(calls) != 2 || calls[0] != "media-volume" || calls[1] != "downloads-volume" {
+	if len(calls) != 2 || calls[0] != mediaPath || calls[1] != downloadsPath {
 		t.Fatalf("disk stats paths = %v, want media then downloads volume", calls)
 	}
 }
 
+func TestStorageDiskStatsUsesExistingParentWhenDownloadsDirIsMissing(t *testing.T) {
+	root := t.TempDir()
+	mediaPath := filepath.Join(root, "media")
+	if err := os.MkdirAll(mediaPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	downloadsPath := filepath.Join(root, "not-created", "nested")
+
+	var calls []string
+	stats := func(path string) (int64, int64, error) {
+		calls = append(calls, path)
+		switch path {
+		case mediaPath:
+			return 1000, 700, nil
+		case root:
+			return 2000, 300, nil
+		default:
+			return 0, 0, fmt.Errorf("unexpected path %q", path)
+		}
+	}
+
+	total, mediaFree, downloadsFree, err := storageDiskStats(mediaPath, downloadsPath, stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1000 || mediaFree != 700 || downloadsFree != 300 {
+		t.Fatalf("storageDiskStats() = (%d, %d, %d), want (1000, 700, 300)", total, mediaFree, downloadsFree)
+	}
+	if len(calls) != 2 || calls[0] != mediaPath || calls[1] != root {
+		t.Fatalf("disk stats paths = %v, want media then nearest existing Downloads parent", calls)
+	}
+}
+
 func TestStorageDiskStatsReusesMediaVolumeWhenPathsMatch(t *testing.T) {
+	mediaPath := t.TempDir()
 	calls := 0
 	stats := func(path string) (int64, int64, error) {
 		calls++
+		if path != mediaPath {
+			return 0, 0, fmt.Errorf("unexpected path %q", path)
+		}
 		return 1000, 700, nil
 	}
 
-	total, mediaFree, downloadsFree, err := storageDiskStats("same-volume", "same-volume", stats)
+	total, mediaFree, downloadsFree, err := storageDiskStats(mediaPath, mediaPath, stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,16 +211,43 @@ func TestStorageDiskStatsReusesMediaVolumeWhenPathsMatch(t *testing.T) {
 }
 
 func TestStorageDiskStatsReturnsDownloadsVolumeError(t *testing.T) {
+	root := t.TempDir()
+	mediaPath := filepath.Join(root, "media")
+	downloadsPath := filepath.Join(root, "downloads")
+	for _, path := range []string{mediaPath, downloadsPath} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	wantErr := errors.New("downloads volume unavailable")
 	stats := func(path string) (int64, int64, error) {
-		if path == "downloads-volume" {
+		if path == downloadsPath {
 			return 0, 0, wantErr
 		}
 		return 1000, 700, nil
 	}
 
-	_, _, _, err := storageDiskStats("media-volume", "downloads-volume", stats)
+	_, _, _, err := storageDiskStats(mediaPath, downloadsPath, stats)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("storageDiskStats() error = %v, want wrapped %v", err, wantErr)
+	}
+}
+
+func TestExistingDirectoryAncestorRejectsFileAndBrokenSymlink(t *testing.T) {
+	root := t.TempDir()
+	filePath := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(filePath, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := existingDirectoryAncestor(filePath); err == nil {
+		t.Fatal("expected a regular file path to be rejected")
+	}
+
+	linkPath := filepath.Join(root, "broken-link")
+	if err := os.Symlink(filepath.Join(root, "missing-target"), linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if _, err := existingDirectoryAncestor(linkPath); err == nil {
+		t.Fatal("expected a broken symlink to be rejected")
 	}
 }
