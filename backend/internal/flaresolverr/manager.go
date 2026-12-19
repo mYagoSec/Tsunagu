@@ -30,6 +30,12 @@ const (
 	ModeManaged  = "managed"
 
 	solverPort = 8191
+
+	// FlareSolverr performs a Chrome/WebDriver preflight before opening its HTTP health endpoint.
+	managedStartupHealthTimeout    = 120 * time.Second
+	managedSupervisorStartupWindow = managedStartupHealthTimeout + 5*time.Second
+	// A source request must not remain blocked for the full background startup/retry cycle.
+	managedRequestReadyTimeout = 45 * time.Second
 )
 
 type Manager struct {
@@ -217,7 +223,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 
 		lastInstallError = ""
 		installRetryAt = time.Time{}
-		checkCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+		checkCtx, cancel := context.WithTimeout(ctx, managedSupervisorStartupWindow)
 		err := m.EnsureRunning(checkCtx)
 		cancel()
 		if ctx.Err() != nil {
@@ -353,7 +359,7 @@ func (m *Manager) Install(ctx context.Context) error {
 			return
 		}
 		if m.currentMode() == ModeManaged {
-			startCtx, cancel := context.WithTimeout(lifecycle, 45*time.Second)
+			startCtx, cancel := context.WithTimeout(lifecycle, managedSupervisorStartupWindow)
 			defer cancel()
 			if err := m.EnsureRunning(startCtx); err != nil && m.currentMode() == ModeManaged && !m.closed.Load() {
 				log.Printf("flaresolverr: installed but could not start: %v", err)
@@ -488,7 +494,7 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		m.setErr(err.Error())
 		return err
 	}
-	if err := m.waitHealthy(ctx, 45*time.Second); err != nil {
+	if err := m.waitHealthy(ctx, managedStartupHealthTimeout); err != nil {
 		m.stop()
 		if m.currentMode() != ModeManaged || m.closed.Load() {
 			return fmt.Errorf("managed solver was disabled while starting")
@@ -758,22 +764,40 @@ func (m *Manager) Status(ctx context.Context) Status {
 // supervisor keeps retrying in the background; this request proceeds only
 // after the manager-owned process answers its health check.
 func (m *Manager) waitManagedReady(ctx context.Context) error {
+	return m.waitManagedReadyWithTimeout(ctx, managedRequestReadyTimeout)
+}
+
+// waitManagedReadyWithTimeout bounds one challenged extension request independently
+// of the background supervisor, which may continue trying to recover FlareSolverr.
+func (m *Manager) waitManagedReadyWithTimeout(ctx context.Context, timeout time.Duration) error {
 	ctx, cancel := m.withLifecycle(ctx)
 	defer cancel()
+	waitCtx, cancelWait := context.WithTimeout(ctx, timeout)
+	defer cancelWait()
 	m.startManagedSupervisor()
 
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := waitCtx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("managed FlareSolverr did not become ready within %s", timeout)
+			}
 			return err
 		}
 		if m.currentMode() != ModeManaged {
 			return fmt.Errorf("managed FlareSolverr was disabled while waiting for availability")
 		}
+
+		// Once a startup attempt has failed, don't make every waiting source call
+		// sit through the supervisor's exponential backoff and another full probe.
+		if !m.Running() && !m.downloading.Load() && m.errStr() != "" {
+			return fmt.Errorf("managed FlareSolverr is unavailable")
+		}
+
 		if m.Installed() {
 			running := m.Running()
-			probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+			probeCtx, probeCancel := context.WithTimeout(waitCtx, 2*time.Second)
 			healthy := m.pingLocal(probeCtx)
 			probeCancel()
 			if healthy && running && m.Running() && m.currentMode() == ModeManaged {
@@ -786,8 +810,11 @@ func (m *Manager) waitManagedReady(ctx context.Context) error {
 			}
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-waitCtx.Done():
+			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("managed FlareSolverr did not become ready within %s", timeout)
+			}
+			return waitCtx.Err()
 		case <-ticker.C:
 		}
 	}

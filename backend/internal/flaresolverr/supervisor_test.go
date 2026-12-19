@@ -114,6 +114,47 @@ func waitForHealthyManagedPID(t *testing.T, manager *Manager, previousPID int) i
 	return 0
 }
 
+func TestWaitManagedReadyReturnsWhenStartupFailureIsKnown(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.mu.Unlock()
+	manager.setErr("private startup detail")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	defer manager.Shutdown()
+
+	started := time.Now()
+	err := manager.waitManagedReady(ctx)
+	if err == nil || err.Error() != "managed FlareSolverr is unavailable" {
+		t.Fatalf("waitManagedReady error = %v, want generic unavailable error", err)
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("waitManagedReady took %s after a startup failure was already known", elapsed)
+	}
+}
+
+func TestWaitManagedReadyHasAnIndependentDeadline(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.mu.Unlock()
+	// Prevent the background supervisor from starting a real installation in this unit test.
+	manager.downloading.Store(true)
+	defer manager.Shutdown()
+
+	timeout := 25 * time.Millisecond
+	started := time.Now()
+	err := manager.waitManagedReadyWithTimeout(context.Background(), timeout)
+	if err == nil || !strings.Contains(err.Error(), "did not become ready within 25ms") {
+		t.Fatalf("waitManagedReady error = %v, want bounded timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("waitManagedReady exceeded its deadline by too much: %s", elapsed)
+	}
+}
+
 func TestSolveHandlerWaitsForInitialManagedInstall(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("uses a small executable Python HTTP fixture on Linux")
