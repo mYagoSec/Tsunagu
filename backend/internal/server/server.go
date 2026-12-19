@@ -280,17 +280,6 @@ func Start(opts Options) (*Server, error) {
 	store.OnChange("novel_enabled", applySpawnOptions)
 	store.OnChange("sandbox_heap_mb", applySpawnOptions)
 
-	s.goBG(func() {
-		ctx, cancel := context.WithTimeout(life, 3*time.Minute)
-		defer cancel()
-		start := time.Now()
-		if err := reloadInstalledExtensions(ctx, syncer, supervised); err != nil {
-			log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", err, time.Since(start).Round(time.Second))
-		} else {
-			log.Printf("reloaded installed extensions in %s", time.Since(start).Round(time.Second))
-		}
-	})
-
 	resolveDownloadsDir := func() string {
 		d := strings.TrimSpace(store.Config().DownloadsDir)
 		if d == "" {
@@ -425,11 +414,43 @@ func Start(opts Options) (*Server, error) {
 	s.cleanups = append(s.cleanups, stopWebUI)
 	s.goBG(func() { webUI.Run(webCtx) })
 	mux.Handle("/", webUI)
-	registerGraphQL(mux, &graph.Resolver{
+	graphResolver := &graph.Resolver{
 		Sy: syncer, Sc: supervised, Dm: downloadMgr, Au: automationMgr, Ls: localScanner, Tk: trackerMgr,
 		Md: metadataMgr, Sr: streamResolver, Q: q, DB: conn, Fs: fsMgr, Cfg: store, Cf: cfMgr, Am: authMgr, Ms: syncEngine, Wu: webUI, Sv: serving,
 		MediaDir: absMediaDir, Name: Name, Version: opts.Version, BuildTime: opts.BuildTime,
-	})
+	}
+	// Reserve the startup batch before HTTP starts accepting requests. The
+	// InstalledExtensions query can then return persisted catalog data without
+	// issuing a duplicate LoadExtensions RPC while this batch is in progress.
+	installedForReload, reloadListErr := syncer.ListInstalledExtensions(life)
+	var startupExtensionIDs []int64
+	if reloadListErr != nil {
+		log.Printf("warning: could not list installed extensions for startup reload: %v", reloadListErr)
+	} else {
+		for _, ext := range installedForReload {
+			if ext.JarPath.Valid && ext.JarPath.String != "" {
+				startupExtensionIDs = append(startupExtensionIDs, ext.ID)
+			}
+		}
+		graphResolver.MarkExtensionVariantsAttempted(startupExtensionIDs)
+	}
+	registerGraphQL(mux, graphResolver)
+	if reloadListErr == nil && len(startupExtensionIDs) > 0 {
+		s.goBG(func() {
+			ctx, cancel := context.WithTimeout(life, 3*time.Minute)
+			defer cancel()
+			start := time.Now()
+			if err := reloadInstalledExtensions(ctx, syncer, supervised, installedForReload); err != nil {
+				graphResolver.ClearExtensionVariantsAttempted(startupExtensionIDs)
+				log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", err, time.Since(start).Round(time.Second))
+			} else {
+				if graphResolver.Ms != nil {
+					graphResolver.Ms.ExtensionsChanged()
+				}
+				log.Printf("reloaded installed extensions in %s", time.Since(start).Round(time.Second))
+			}
+		})
+	}
 
 	s.http = &http.Server{
 		Addr: cfg.HTTPAddr,
