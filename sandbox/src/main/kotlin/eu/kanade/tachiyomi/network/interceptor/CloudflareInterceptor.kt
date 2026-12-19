@@ -203,7 +203,7 @@ class CloudflareInterceptor(
                 logger.warn { "FlareSolverr: ${parsed?.message ?: "unparseable response"}" }
                 return null
             }
-            val url = targetUrl.toHttpUrlOrNull() ?: return null
+            val url = request.url
             val cookies = parsed.solution.cookies.mapNotNull { c ->
                 if (c.name.isBlank()) return@mapNotNull null
                 Cookie.Builder()
@@ -216,7 +216,7 @@ class CloudflareInterceptor(
                     .build()
             }
             val s = parsed.solution
-            return Solved(cookies, s.userAgent, s.url.ifEmpty { targetUrl }, s.status.takeIf { it in 100..599 } ?: 200, s.response)
+            return Solved(cookies, s.userAgent, s.url.ifEmpty { request.url.toString() }, s.status.takeIf { it in 100..599 } ?: 200, s.response)
         }
     }
 
