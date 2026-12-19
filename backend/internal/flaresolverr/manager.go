@@ -351,8 +351,11 @@ func (m *Manager) waitManagedRunning(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if m.currentMode() != ModeManaged || !m.Running() {
-			if !m.Running() {
+		if m.currentMode() != ModeManaged {
+			return true
+		}
+		if !m.Running() {
+			if m.currentMode() == ModeManaged {
 				m.setErr("FlareSolverr stopped unexpectedly")
 			}
 			return true

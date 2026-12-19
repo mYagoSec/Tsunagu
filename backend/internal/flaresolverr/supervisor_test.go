@@ -143,6 +143,22 @@ func waitForHealthyManagedPID(t *testing.T, manager *Manager, previousPID int) i
 	return 0
 }
 
+func TestWaitManagedRunningDoesNotReportUnexpectedExitAfterDisable(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	defer manager.Shutdown()
+
+	manager.mu.Lock()
+	manager.mode = ModeDisabled
+	manager.mu.Unlock()
+
+	if !manager.waitManagedRunning(context.Background()) {
+		t.Fatal("waitManagedRunning should return when managed mode is disabled")
+	}
+	if got := manager.errStr(); got != "" {
+		t.Fatalf("disabled managed solver reported an unexpected exit: %q", got)
+	}
+}
+
 func TestApplyConfigManagedStaysDormantWithoutRequests(t *testing.T) {
 	manager := NewManager(t.TempDir())
 	defer manager.Shutdown()
