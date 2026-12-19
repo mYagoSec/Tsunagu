@@ -67,7 +67,12 @@ func DeriveRepoName(indexURL string) string {
 	return u.Host
 }
 
-func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (path string, resultErr error) {
+func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (string, error) {
+	return DownloadExtensionFileContext(context.Background(), cacheDir, packageName, version, downloadURL, ext)
+}
+
+// DownloadExtensionFileContext downloads an extension artifact while honoring cancellation.
+func DownloadExtensionFileContext(ctx context.Context, cacheDir, packageName, version, downloadURL, ext string) (path string, resultErr error) {
 	started := time.Now()
 	status := "downloaded"
 	defer func() {
@@ -78,6 +83,9 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 			time.Since(started).Milliseconds(), status)
 	}()
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if downloadURL == "" {
 		return "", fetchErrorf("no download url available for %s", packageName)
 	}
@@ -91,8 +99,15 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 		return dest, nil
 	}
 
-	resp, err := repoClient.Get(downloadURL)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
+		return "", fetchErrorf("invalid download request for %s: %v", ext, err)
+	}
+	resp, err := repoClient.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fetchErrorf("failed to fetch %s %s: %v", ext, downloadURL, err)
 	}
 	defer resp.Body.Close()
@@ -108,11 +123,18 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		f.Close()
 		os.Remove(tmp)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("write %s to %s: %w", ext, tmp, err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("close %s file: %w", ext, err)
+	}
+	if err := ctx.Err(); err != nil {
+		os.Remove(tmp)
+		return "", err
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		os.Remove(tmp)
@@ -120,7 +142,6 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 	}
 	return dest, nil
 }
-
 func filterValid(indexURL string, exts []ParsedExtension) []ParsedExtension {
 	out := make([]ParsedExtension, 0, len(exts))
 	var skipped []string

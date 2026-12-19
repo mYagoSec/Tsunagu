@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -135,6 +137,49 @@ func TestDownloadExtensionFileStaysInCache(t *testing.T) {
 	}
 }
 
+
+func TestDownloadExtensionFileContextRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := DownloadExtensionFileContext(ctx, t.TempDir(), "eu.kanade.tachiyomi.extension.en.x", "1", "http://127.0.0.1/file.jar", "jar"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadExtensionFileContext with canceled context returned %v, want context.Canceled", err)
+	}
+}
+
+func TestDownloadExtensionFileContextCancelsInFlightRequest(t *testing.T) {
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cacheDir := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := DownloadExtensionFileContext(ctx, cacheDir, "eu.kanade.tachiyomi.extension.en.x", "1", srv.URL+"/file.jar", "jar")
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download request did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("download returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not stop after context cancellation")
+	}
+}
 
 func TestFetchIndexContextRejectsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

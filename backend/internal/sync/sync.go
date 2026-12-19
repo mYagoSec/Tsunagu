@@ -774,7 +774,7 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 	}
 
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFile(s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
 	logExtensionPerf("install", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
@@ -981,7 +981,7 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 
 	oldPath := ext.JarPath
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFile(s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
 	logExtensionPerf("update", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
