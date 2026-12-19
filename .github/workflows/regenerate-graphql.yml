@@ -1,0 +1,87 @@
+name: One-time GraphQL code generation
+
+on:
+  push:
+    branches: [work/windows-desktop]
+    paths:
+      - '.github/workflows/regenerate-graphql.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact development branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/windows-desktop
+          fetch-depth: 0
+
+      - name: Install the pinned development toolchain
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Prepare Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Regenerate gqlgen output and commit only generated files
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/regenerate-graphql.sh" <<'SCRIPT'
+          set -euo pipefail
+
+          if [[ "$GITHUB_REPOSITORY" != "mYagoSec/Tsunagu" || "$GITHUB_REF_NAME" != "work/windows-desktop" ]]; then
+            echo "Unexpected repository or branch; refusing to write."
+            exit 1
+          fi
+
+          cd "$GITHUB_WORKSPACE"
+          git fetch origin work/windows-desktop
+          remote_sha="$(git rev-parse origin/work/windows-desktop)"
+          if [[ "$remote_sha" != "$GITHUB_SHA" ]]; then
+            echo "Development branch moved after this workflow was queued; refusing to overwrite it."
+            exit 1
+          fi
+
+          cd backend
+          go run github.com/99designs/gqlgen generate
+          cd "$GITHUB_WORKSPACE"
+
+          generated="$RUNNER_TEMP/media-source-generated.txt"
+          sed -n '/func (ec \*executionContext) _MediaSource(ctx/,/^var metadataCandidateImplementors/p' backend/internal/api/graph/generated.go > "$generated"
+
+          for field in sourceId extensionIconUrl extensionLang; do
+            if ! grep -Fq "case \"$field\":" "$generated"; then
+              echo "gqlgen did not generate MediaSource.$field; refusing to commit."
+              exit 1
+            fi
+          done
+
+          git diff --check
+          while IFS= read -r changed; do
+            case "$changed" in
+              backend/internal/api/graph/generated.go|backend/internal/api/graph/model/models_gen.go) ;;
+              *)
+                echo "Unexpected generated change: $changed"
+                exit 1
+                ;;
+            esac
+          done < <(git diff --name-only)
+
+          if git diff --quiet -- backend/internal/api/graph/generated.go backend/internal/api/graph/model/models_gen.go; then
+            echo "The generated files did not change; expected MediaSource fields are still missing."
+            exit 1
+          fi
+
+          nix develop -c bash -c 'cd backend && go test ./internal/api/graph/...'
+
+          git add backend/internal/api/graph/generated.go backend/internal/api/graph/model/models_gen.go
+          git rm .github/workflows/regenerate-graphql.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(graphql): regenerate MediaSource field resolvers"
+          git push origin HEAD:refs/heads/work/windows-desktop
+          SCRIPT
+
+          nix develop -c bash -euo pipefail "$RUNNER_TEMP/regenerate-graphql.sh"
