@@ -32,11 +32,7 @@ import (
 	"tsunagu/backend/internal/webui"
 )
 
-func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient) error {
-	installed, err := sy.ListInstalledExtensions(ctx)
-	if err != nil {
-		return err
-	}
+func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient, installed []sqlcgen.Extension) error {
 	if len(installed) == 0 {
 		return nil
 	}
