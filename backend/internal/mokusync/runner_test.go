@@ -6,6 +6,23 @@ import (
 	"time"
 )
 
+func TestMissingInventoryFallbackInterval(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	if !shouldResolveMissing(false, time.Time{}, now) {
+		t.Fatal("first fallback pass should run at startup")
+	}
+	last := now
+	if shouldResolveMissing(false, last, now.Add(missingResolveInterval-time.Second)) {
+		t.Fatal("fallback sweep ran before its interval elapsed")
+	}
+	if !shouldResolveMissing(false, last, now.Add(missingResolveInterval)) {
+		t.Fatal("fallback sweep did not run after its interval elapsed")
+	}
+	if !shouldResolveMissing(true, last, now.Add(time.Second)) {
+		t.Fatal("new remote changes should trigger an immediate repair pass")
+	}
+}
+
 func TestHeldExchangeAnswersWhenSomethingChanges(t *testing.T) {
 	hub := newNode(t, "hub", nil)
 	phone := newNode(t, "phone", nil)
