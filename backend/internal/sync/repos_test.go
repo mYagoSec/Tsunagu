@@ -1,14 +1,14 @@
 package sync
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
-	"time"
-	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
