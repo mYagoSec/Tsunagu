@@ -16,6 +16,15 @@ var compactEvery = 10 * time.Minute
 // Covers the gap after pairing before the peer has saved this node's token.
 var unpairedAfter = time.Minute
 
+// Missing source inventories are repaired in batches during background sync.
+// Remote changes still trigger an immediate pass; this interval only limits the
+// fallback sweep when no new remote data has arrived.
+const missingResolveInterval = 10 * time.Minute
+
+func shouldResolveMissing(remoteChanged bool, lastResolve, now time.Time) bool {
+	return remoteChanged || lastResolve.IsZero() || now.Sub(lastResolve) >= missingResolveInterval
+}
+
 func (e *Engine) Run(ctx context.Context, client *http.Client, interval, idle time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -100,10 +109,13 @@ func (e *Engine) Run(ctx context.Context, client *http.Client, interval, idle ti
 				log.Printf("moku-sync: drop old deletion records: %v", err)
 			}
 		}
-		if e.resolver != nil && (e.remoteChanged.Swap(false) || time.Since(lastResolve) >= idle) {
-			lastResolve = time.Now()
-			if _, err := e.ResolveMissing(ctx, e.resolver); err != nil && ctx.Err() == nil {
-				log.Printf("moku-sync: fetch missing titles: %v", err)
+		if e.resolver != nil {
+			now := time.Now()
+			if shouldResolveMissing(e.remoteChanged.Swap(false), lastResolve, now) {
+				lastResolve = now
+				if _, err := e.ResolveMissing(ctx, e.resolver); err != nil && ctx.Err() == nil {
+					log.Printf("moku-sync: fetch missing titles: %v", err)
+				}
 			}
 		}
 	}
