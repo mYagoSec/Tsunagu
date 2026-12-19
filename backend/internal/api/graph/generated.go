@@ -325,6 +325,8 @@ type ComplexityRoot struct {
 		CoverURL           func(childComplexity int) int
 		Description        func(childComplexity int) int
 		ExtensionID        func(childComplexity int) int
+		ExtensionIconURL   func(childComplexity int) int
+		ExtensionLang      func(childComplexity int) int
 		ExtensionName      func(childComplexity int) int
 		ExtensionRemovedAt func(childComplexity int) int
 		ExternalID         func(childComplexity int) int
@@ -332,6 +334,7 @@ type ComplexityRoot struct {
 		Kind               func(childComplexity int) int
 		PackageName        func(childComplexity int) int
 		Priority           func(childComplexity int) int
+		SourceID           func(childComplexity int) int
 		Status             func(childComplexity int) int
 		Title              func(childComplexity int) int
 	}
@@ -2369,6 +2372,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.MediaSource.ExtensionID(childComplexity), true
+	case "MediaSource.extensionIconUrl":
+		if e.ComplexityRoot.MediaSource.ExtensionIconURL == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.ExtensionIconURL(childComplexity), true
+	case "MediaSource.extensionLang":
+		if e.ComplexityRoot.MediaSource.ExtensionLang == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.ExtensionLang(childComplexity), true
 	case "MediaSource.extensionName":
 		if e.ComplexityRoot.MediaSource.ExtensionName == nil {
 			break
@@ -2411,6 +2426,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.MediaSource.Priority(childComplexity), true
+	case "MediaSource.sourceId":
+		if e.ComplexityRoot.MediaSource.SourceID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.SourceID(childComplexity), true
 	case "MediaSource.status":
 		if e.ComplexityRoot.MediaSource.Status == nil {
 			break
@@ -6141,8 +6162,14 @@ func (ec *executionContext) childFields_MediaSource(ctx context.Context, field g
 		return ec.fieldContext_MediaSource_kind(ctx, field)
 	case "extensionId":
 		return ec.fieldContext_MediaSource_extensionId(ctx, field)
+	case "sourceId":
+		return ec.fieldContext_MediaSource_sourceId(ctx, field)
 	case "extensionName":
 		return ec.fieldContext_MediaSource_extensionName(ctx, field)
+	case "extensionIconUrl":
+		return ec.fieldContext_MediaSource_extensionIconUrl(ctx, field)
+	case "extensionLang":
+		return ec.fieldContext_MediaSource_extensionLang(ctx, field)
 	case "packageName":
 		return ec.fieldContext_MediaSource_packageName(ctx, field)
 	case "externalId":
@@ -7226,6 +7253,20 @@ func (ec *executionContext) field_Mutation_bindTrack_args(ctx context.Context, r
 		return nil, err
 	}
 	args["remoteId"] = arg2
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_cancelMigration_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOID2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["mediaId"] = arg0
 	return args, nil
 }
 
@@ -8426,20 +8467,6 @@ func (ec *executionContext) field_Mutation_startMigration_args(ctx context.Conte
 		return nil, err
 	}
 	args["items"] = arg0
-	return args, nil
-}
-
-func (ec *executionContext) field_Mutation_cancelMigration_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
-	var err error
-	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
-		func(ctx context.Context, v any) (*string, error) {
-			return ec.unmarshalOID2ᚖstring(ctx, v)
-		})
-	if err != nil {
-		return nil, err
-	}
-	args["mediaId"] = arg0
 	return args, nil
 }
 
@@ -14298,6 +14325,29 @@ func (ec *executionContext) fieldContext_MediaSource_extensionId(_ context.Conte
 	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type ID does not have child fields"))
 }
 
+func (ec *executionContext) _MediaSource_sourceId(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_sourceId(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SourceID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOID2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_sourceId(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type ID does not have child fields"))
+}
+
 func (ec *executionContext) _MediaSource_extensionName(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -14318,6 +14368,52 @@ func (ec *executionContext) _MediaSource_extensionName(ctx context.Context, fiel
 	)
 }
 func (ec *executionContext) fieldContext_MediaSource_extensionName(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _MediaSource_extensionIconUrl(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_extensionIconUrl(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ExtensionIconURL, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_extensionIconUrl(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _MediaSource_extensionLang(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_extensionLang(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ExtensionLang, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_extensionLang(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
@@ -31595,9 +31691,24 @@ func (ec *executionContext) _MediaSource(ctx context.Context, sel ast.SelectionS
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
+		case "sourceId":
+			out.Values[i] = ec._MediaSource_sourceId(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		case "extensionName":
 			out.Values[i] = ec._MediaSource_extensionName(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "extensionIconUrl":
+			out.Values[i] = ec._MediaSource_extensionIconUrl(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "extensionLang":
+			out.Values[i] = ec._MediaSource_extensionLang(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
 		case "packageName":

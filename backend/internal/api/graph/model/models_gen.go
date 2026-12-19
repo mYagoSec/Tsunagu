@@ -388,7 +388,7 @@ type MediaSource struct {
 	ExtensionIconURL *string `json:"extensionIconUrl,omitempty"`
 	ExtensionLang    *string `json:"extensionLang,omitempty"`
 	PackageName      string  `json:"packageName"`
-	ExternalID    string  `json:"externalId"`
+	ExternalID       string  `json:"externalId"`
 	// What the source says about the entry.
 	Title       string  `json:"title"`
 	CoverURL    *string `json:"coverUrl,omitempty"`
