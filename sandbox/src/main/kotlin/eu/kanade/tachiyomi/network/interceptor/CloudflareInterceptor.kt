@@ -63,7 +63,13 @@ class CloudflareInterceptor(
         }
 
         response.close()
-        val servable = request.method in SOLVABLE_METHODS && !request.wantsImage()
+        val servable = request.method == "GET" && !request.wantsImage()
+        if (request.method == "POST" && !request.wantsImage()) {
+            // FlareSolverr executes the POST and returns its response. Replaying the
+            // original POST as well could duplicate a source-side action or search.
+            logger.info { "Cloudflare POST on $host; using FlareSolverr response directly" }
+            return solverPage(request, solveAndStore(request))
+        }
         if (servable && host in solverOnlyHosts) return solverPage(request, solveAndStore(request))
 
         var fresh: Solved? = null
@@ -250,7 +256,6 @@ class CloudflareInterceptor(
 
     companion object {
         private val ERROR_CODES = listOf(403, 503)
-        private val SOLVABLE_METHODS = setOf("GET", "POST")
         private val SERVER_CHECK = arrayOf("cloudflare-nginx", "cloudflare")
         private const val CF_MITIGATED = "cf-mitigated"
         private const val CHALLENGE_PEEK_BYTES = 64L * 1024

@@ -130,6 +130,7 @@ class CloudflareInterceptorTest {
         assertContains(lastSolverRequest, "\"cmd\":\"request.post\"")
         assertContains(lastSolverRequest, "\"postData\":\"query=one\"")
         assertEquals(1, solves.get())
+        assertEquals(1, site.hits.get())
     }
 
     @Test
