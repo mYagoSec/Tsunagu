@@ -147,6 +147,21 @@ func (sc *SupervisedClient) Ensure(ctx context.Context) (*Client, error) {
 	}
 }
 
+// ReadyClient returns the current sandbox client only when its process is ready.
+// Unlike Ensure, it never waits for the JVM to boot.
+func (sc *SupervisedClient) ReadyClient() *Client {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.life.Err() != nil || sc.client == nil {
+		return nil
+	}
+	if sc.processAlive() || sc.adopted && sc.client.usable() {
+		sc.lastAccess = time.Now()
+		return sc.client
+	}
+	return nil
+}
+
 func (sc *SupervisedClient) runStart(b *start) {
 	client, adopted, err := sc.bringUp()
 	sc.mu.Lock()
