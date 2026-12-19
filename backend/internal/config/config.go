@@ -92,7 +92,7 @@ func Defaults() Config {
 		SandboxStorageDir:    "data/plugin-storage",
 		NovelEnabled:         true,
 		MetadataBackfill:     false,
-		IdleTimeoutMin:       15,
+		IdleTimeoutMin:       5,
 		TrackerPollHours:     6,
 		BackupIntervalHours:  24,
 		BackupRetentionCount: 7,
