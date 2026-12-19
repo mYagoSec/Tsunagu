@@ -1,11 +1,9 @@
 package tsunagu.registry
 
-import java.io.Closeable
 import tsunagu.loader.ContentType
 import tsunagu.loader.LoadedExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 class ExtensionRegistryLifecycleTest {
     private class TrackingSource : AutoCloseable {
@@ -16,7 +14,7 @@ class ExtensionRegistryLifecycleTest {
         }
     }
 
-    private class TrackingClassLoader : ClassLoader(), Closeable {
+    private class TrackingClassLoader : ClassLoader() {
         var closeCount = 0
 
         override fun close() {
