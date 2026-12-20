@@ -164,7 +164,8 @@ class ExtensionServiceImpl(
         request: Sandbox.SearchRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val builder = Sandbox.SearchResponse.newBuilder()
                 when (val source = extension.source) {
                     is HttpSource -> {
@@ -214,7 +215,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -222,7 +223,8 @@ class ExtensionServiceImpl(
         request: Sandbox.GetSourcePreferencesRequest,
         responseObserver: StreamObserver<Sandbox.GetSourcePreferencesResponse>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val prefs = SourcePrefSerde.harvest(extension.source)
                 responseObserver.onNext(
                     Sandbox.GetSourcePreferencesResponse.newBuilder().addAllPreferences(prefs).build(),
@@ -232,7 +234,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -240,7 +242,8 @@ class ExtensionServiceImpl(
         request: Sandbox.SetSourcePreferenceRequest,
         responseObserver: StreamObserver<Sandbox.Empty>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 SourcePrefSerde.apply(extension.source, request.key, request.value)
                 responseObserver.onNext(Sandbox.Empty.getDefaultInstance())
                 responseObserver.onCompleted()
@@ -248,7 +251,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -274,7 +277,8 @@ class ExtensionServiceImpl(
         request: Sandbox.GetFilterListRequest,
         responseObserver: StreamObserver<Sandbox.GetFilterListResponse>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val nodes = when (val source = extension.source) {
                     is HttpSource -> source.getFilterList().toProto()
                     is AnimeHttpSource -> with(AnimeFilterSerde) { source.getFilterList().toProto() }
@@ -287,7 +291,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -296,7 +300,8 @@ class ExtensionServiceImpl(
         request: Sandbox.BrowseRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val builder = Sandbox.SearchResponse.newBuilder()
                 when (val source = extension.source) {
                     is HttpSource -> {
@@ -346,7 +351,7 @@ class ExtensionServiceImpl(
                     responseObserver.onError(internal(e))
                 }
             }
-        
+
         }
     }
 
@@ -355,7 +360,8 @@ class ExtensionServiceImpl(
         request: Sandbox.BrowseRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val builder = Sandbox.SearchResponse.newBuilder()
                 when (val source = extension.source) {
                     is HttpSource -> {
@@ -394,7 +400,7 @@ class ExtensionServiceImpl(
                     responseObserver.onError(internal(e))
                 }
             }
-        
+
         }
     }
 
@@ -434,7 +440,8 @@ class ExtensionServiceImpl(
         request: Sandbox.EntryRequest,
         responseObserver: StreamObserver<Sandbox.EntryDetails>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val details = when (val source = extension.source) {
                     is NovelPlugin -> toEntryDetailsNovel(source.parseNovel(request.sourceEntryId))
                     is AnimeHttpSource -> {
@@ -464,7 +471,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -478,7 +485,8 @@ class ExtensionServiceImpl(
         request: Sandbox.EntryRequest,
         responseObserver: StreamObserver<Sandbox.ChapterList>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    try {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            try {
                 val list = when (val source = extension.source) {
                     is NovelPlugin -> {
                         val novel = source.parseNovel(request.sourceEntryId)
@@ -508,7 +516,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -536,7 +544,8 @@ class ExtensionServiceImpl(
         request: Sandbox.ChapterRequest,
         responseObserver: StreamObserver<Sandbox.TextContent>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    if (extension.contentType != ContentType.NOVEL) {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            if (extension.contentType != ContentType.NOVEL) {
                 responseObserver.onError(unimplemented())
                 return
             }
@@ -557,7 +566,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -604,7 +613,8 @@ class ExtensionServiceImpl(
         request: Sandbox.ImageRequest,
         responseObserver: StreamObserver<Sandbox.ImageData>,
     ) {
-        withExtension(request.extensionId, responseObserver) { extension ->    val (client, headers) = when (val s = extension.source) {
+        withExtension(request.extensionId, responseObserver) { extension ->
+            val (client, headers) = when (val s = extension.source) {
                 is HttpSource -> s.client to s.headers
                 is AnimeHttpSource -> s.client to s.headers
                 // Browsers send the origin with a trailing slash; sites that check Referer expect that form.
@@ -643,7 +653,7 @@ class ExtensionServiceImpl(
             } finally {
                 imageFetches.release()
             }
-        
+
         }
     }
 
@@ -652,7 +662,8 @@ class ExtensionServiceImpl(
         extensionId: String,
         block: (HttpSource) -> T,
     ) {
-        withExtension(extensionId, responseObserver) { extension ->    try {
+        withExtension(extensionId, responseObserver) { extension ->
+            try {
                 val httpSource = extension.source as? HttpSource
                     ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an HttpSource")))
                 responseObserver.onNext(block(httpSource))
@@ -661,7 +672,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
@@ -670,7 +681,8 @@ class ExtensionServiceImpl(
         extensionId: String,
         block: (AnimeHttpSource) -> T,
     ) {
-        withExtension(extensionId, responseObserver) { extension ->    try {
+        withExtension(extensionId, responseObserver) { extension ->
+            try {
                 val animeSource = extension.source as? AnimeHttpSource
                     ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an AnimeHttpSource")))
                 responseObserver.onNext(block(animeSource))
@@ -679,7 +691,7 @@ class ExtensionServiceImpl(
                 logExtensionFailure(e)
                 responseObserver.onError(internal(e))
             }
-        
+
         }
     }
 
