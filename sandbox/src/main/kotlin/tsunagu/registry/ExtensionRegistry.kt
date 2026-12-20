@@ -103,6 +103,23 @@ class ExtensionRegistry(
         }
     }
 
+    /**
+     * Takes a stable, leased snapshot for RPCs that enumerate loaded extensions.
+     * Acquire in a deterministic order and release partial acquisition on failure.
+     */
+    internal fun acquireAll(): List<ExtensionLease> {
+        val leases = mutableListOf<ExtensionLease>()
+        try {
+            extensions.keys.toList().sorted().forEach { extensionId ->
+                acquire(extensionId)?.let(leases::add)
+            }
+            return leases
+        } catch (failure: Throwable) {
+            leases.asReversed().forEach { lease -> runCatching { lease.close() } }
+            throw failure
+        }
+    }
+
     private fun requireSafeExtensionId(extensionId: String) {
         val safe = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
         if (!safe.matches(extensionId)) {
