@@ -959,7 +959,6 @@ class ExtensionServiceImpl(
                 return
             }
 
-            val ext = sourceFile.extension.ifBlank { "apk" }
             // Store sideloaded .js under its plugin id.
             val packageName = ExtensionLoader.peekPackageName(sourceFile)
 
