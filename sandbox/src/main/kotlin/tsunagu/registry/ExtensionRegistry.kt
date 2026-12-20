@@ -8,6 +8,7 @@ import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class InvalidExtensionIdException(message: String) : Exception(message)
 
@@ -126,11 +127,14 @@ class ExtensionRegistry(
             releaseAccessGate(packageName, gate)
             throw failure
         }
+        val released = AtomicBoolean(false)
         val leaseAccess = AutoCloseable {
-            try {
-                access.close()
-            } finally {
-                releaseAccessGate(packageName, gate)
+            if (released.compareAndSet(false, true)) {
+                try {
+                    access.close()
+                } finally {
+                    releaseAccessGate(packageName, gate)
+                }
             }
         }
         return try {
