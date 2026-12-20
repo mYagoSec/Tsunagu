@@ -262,9 +262,12 @@ class ExtensionRegistry(
         }
     }
 
-    fun invalidateAll() {
+    fun invalidateAll(beforeInvalidate: (String) -> Unit = {}) {
         extensions.keys.toList().forEach { extensionId ->
-            withExclusiveAccess(extensionId) { evict(extensionId) }
+            withExclusiveAccess(extensionId) {
+                beforeInvalidate(extensionId)
+                evict(extensionId)
+            }
         }
         loadAll()
     }
