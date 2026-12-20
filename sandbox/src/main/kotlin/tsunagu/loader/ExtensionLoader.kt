@@ -12,7 +12,7 @@ import java.util.zip.ZipFile
 import tsunagu.novel.NovelPluginLoader
 import javax.xml.parsers.DocumentBuilderFactory
 
-data class LoadedExtension(
+internal data class LoadedExtension(
     val packageName: String,
     val source: Any,
     val classLoader: ClassLoader,
@@ -77,7 +77,7 @@ object ExtensionLoader {
         return ApkFile(file).use { apk -> apk.apkMeta.packageName }
     }
 
-    fun load(file: File): LoadedExtension {
+    internal fun load(file: File): LoadedExtension {
         if (file.extension == "js") {
             return NovelPluginLoader.load(file)
         }
