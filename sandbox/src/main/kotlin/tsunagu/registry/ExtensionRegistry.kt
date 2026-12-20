@@ -206,7 +206,19 @@ class ExtensionRegistry(
 
     fun list(): List<LoadedExtension> = extensions.values.toList()
 
-    fun install(sourceFile: File, extensionId: String): LoadedExtension {
+    fun install(sourceFile: File, extensionId: String): LoadedExtension =
+        installAndUse(sourceFile, extensionId) { it }
+
+    /**
+     * Runs a short operation against the installed extension before releasing its
+     * exclusive lifecycle lock. Use this when the caller needs source objects only
+     * to build an immutable response and must not retain them after installation.
+     */
+    internal fun <T> installAndUse(
+        sourceFile: File,
+        extensionId: String,
+        block: (LoadedExtension) -> T,
+    ): T {
         val ext = sourceFile.extension.ifBlank { "apk" }
         if (ext == "js" && !novelEnabled) {
             throw InvalidExtensionIdException("novel extensions are disabled: $extensionId")
@@ -215,12 +227,12 @@ class ExtensionRegistry(
         return withExclusiveAccess(extensionId) {
             val upToDate = hasSameExtensionContents(target, sourceFile)
             // Active RPC calls hold read access until their source operation finishes.
-            if (upToDate) get(extensionId)?.let { return@withExclusiveAccess it }
+            if (upToDate) get(extensionId)?.let { return@withExclusiveAccess block(it) }
             evict(extensionId)
             if (!upToDate) {
                 retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
             }
-            load(target)
+            block(load(target))
         }
     }
 
