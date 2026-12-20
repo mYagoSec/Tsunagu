@@ -1,5 +1,6 @@
 package tsunagu.registry
 
+import java.io.Closeable
 import tsunagu.loader.ContentType
 import tsunagu.loader.LoadedExtension
 import kotlin.test.Test
@@ -14,7 +15,7 @@ class ExtensionRegistryLifecycleTest {
         }
     }
 
-    private class TrackingClassLoader : ClassLoader() {
+    private class TrackingClassLoader : ClassLoader(), Closeable {
         var closeCount = 0
 
         override fun close() {
