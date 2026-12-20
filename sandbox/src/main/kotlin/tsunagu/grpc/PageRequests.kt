@@ -21,4 +21,12 @@ internal object PageRequests {
 
     @Synchronized
     fun get(extensionId: String, url: String): Request? = requests[key(extensionId, url)]
+
+    @Synchronized
+    fun clearExtension(extensionId: String) {
+        requests.keys.removeIf { cacheKey ->
+            val cachedId = cacheKey.substringBefore('\u0000')
+            cachedId == extensionId || cachedId.startsWith("$extensionId@")
+        }
+    }
 }
