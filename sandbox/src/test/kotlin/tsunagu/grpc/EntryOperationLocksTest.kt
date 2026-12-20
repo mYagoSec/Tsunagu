@@ -1,6 +1,7 @@
 package tsunagu.grpc
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -23,16 +24,16 @@ class EntryOperationLocksTest {
                 releaseFirst.await()
             }
         }
-        var second: kotlinx.coroutines.Deferred<Unit>? = null
+        val second = async(start = CoroutineStart.LAZY) {
+            // A separate service instance uses the same shared lock registry.
+            EntryOperationLocks.withLock(extensionId, entryId) {
+                secondEntered.complete(Unit)
+            }
+        }
 
         try {
             firstEntered.await()
-            second = async {
-                // A separate service instance uses the same shared lock registry.
-                EntryOperationLocks.withLock(extensionId, entryId) {
-                    secondEntered.complete(Unit)
-                }
-            }
+            second.start()
             delay(25)
             assertFalse(secondEntered.isCompleted)
 
@@ -48,7 +49,7 @@ class EntryOperationLocksTest {
         } finally {
             releaseFirst.complete(Unit)
             first.cancel()
-            second?.cancel()
+            second.cancel()
             EntryOperationLocks.clearExtension(extensionId)
         }
     }
