@@ -52,6 +52,6 @@ class ExtensionAccessGateTest {
         }
 
         assertFalse(updateThread.isAlive)
-        assertFalse(newCallThread?.isAlive == true)
+        assertFalse(newCallThread.isAlive)
     }
 }
