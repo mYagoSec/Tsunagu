@@ -63,4 +63,29 @@ class MemoStoreTest {
         assertTrue(file.isFile)
     }
 
+    @Test
+    fun clearExtensionAlsoDropsSourceVariantCachesButNotSimilarNamespaces() {
+        val dir = freshDir()
+        MemoStore.baseDir = dir
+        MemoStore.put("ext", "chapter", "/base", memo(1))
+        MemoStore.put("ext@17", "chapter", "/variant", memo(2))
+        MemoStore.put("ext-other", "chapter", "/other", memo(3))
+
+        val baseFile = File(dir, "ext.jsonl")
+        val variantFile = File(dir, "ext@17.jsonl")
+        val otherFile = File(dir, "ext-other.jsonl")
+        assertEquals(memo(1), MemoStore.get("ext", "chapter", "/base"))
+        assertEquals(memo(2), MemoStore.get("ext@17", "chapter", "/variant"))
+        assertEquals(memo(3), MemoStore.get("ext-other", "chapter", "/other"))
+
+        MemoStore.clearExtension("ext")
+
+        assertTrue(baseFile.isFile)
+        assertTrue(variantFile.isFile)
+        assertTrue(otherFile.isFile)
+        variantFile.writeText("""{"k":"chapter","u":"/variant","m":{"id":4}}""" + "\n")
+        assertEquals(memo(4), MemoStore.get("ext@17", "chapter", "/variant"))
+        assertEquals(memo(3), MemoStore.get("ext-other", "chapter", "/other"))
+    }
+
 }
