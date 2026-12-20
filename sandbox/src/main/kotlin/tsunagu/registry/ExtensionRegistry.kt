@@ -239,6 +239,9 @@ class ExtensionRegistry(
                 val result = runCatching { load(pendingFile) }.getOrElse { e ->
                     println("FAILED to lazily load extension $packageName: ${e.stackTraceToString()}")
                     pendingFiles.remove(packageName)
+                    // No pending file remains for this ID, so queued callers can
+                    // finish on this lock and future callers must not retain it.
+                    loadLocks.remove(packageName, lock)
                     return@synchronized null
                 }
                 pendingFiles.remove(packageName)
