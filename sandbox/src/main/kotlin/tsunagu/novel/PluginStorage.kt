@@ -42,6 +42,14 @@ object PluginStorage {
         }
     }
 
+    /**
+     * Releases only the in-memory synchronization object. The JSON storage file
+     * belongs to the plugin namespace and is intentionally preserved on unload.
+     */
+    internal fun clearNamespace(namespace: String) {
+        locks.remove(namespace)
+    }
+
     private fun storeFile(namespace: String): File {
         val safeName = namespace.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(baseDir, "$safeName.json")
