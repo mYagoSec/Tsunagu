@@ -208,6 +208,7 @@ class ExtensionRegistry(
     internal fun <T> installAndUse(
         sourceFile: File,
         extensionId: String,
+        beforeReplace: () -> Unit = {},
         block: (LoadedExtension) -> T,
     ): T {
         val ext = sourceFile.extension.ifBlank { "apk" }
@@ -219,6 +220,7 @@ class ExtensionRegistry(
             val upToDate = hasSameExtensionContents(target, sourceFile)
             // Active RPC calls hold read access until their source operation finishes.
             if (upToDate) get(extensionId)?.let { return@withExclusiveAccess block(it) }
+            beforeReplace()
             evict(extensionId)
             if (!upToDate) {
                 retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
@@ -248,9 +250,10 @@ class ExtensionRegistry(
         throw lastErr ?: IllegalStateException("could not write $target")
     }
 
-    fun uninstall(extensionId: String) {
+    fun uninstall(extensionId: String, beforeUninstall: () -> Unit = {}) {
         requireSafeExtensionId(extensionId)
         withExclusiveAccess(extensionId) {
+            beforeUninstall()
             evict(extensionId)
             for (ext in listOf("apk", "jar", "js")) {
                 val file = File(extensionsDir, "$extensionId.$ext")
