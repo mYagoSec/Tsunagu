@@ -39,6 +39,24 @@ import java.util.concurrent.Semaphore
 
 private const val MAX_IMAGE_FETCHES = 8
 
+/**
+ * Shared per-entry mutexes so both individual unload and legacy bulk invalidation
+ * can release keys after the registry has drained all active extension leases.
+ */
+internal object EntryOperationLocks {
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    suspend fun <T> withLock(extensionId: String, entryId: String, block: suspend () -> T): T =
+        locks.computeIfAbsent("$extensionId\u0000$entryId") { Mutex() }.withLock { block() }
+
+    fun clearExtension(extensionId: String) {
+        locks.keys.removeIf { key ->
+            val cachedId = key.substringBefore('\u0000')
+            cachedId == extensionId || cachedId.startsWith("$extensionId@")
+        }
+    }
+}
+
 private val RUNTIME_PACKAGES = listOf("java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "okhttp3.", "okio.", "io.grpc.", "com.google.", "android.", "org.jsoup.")
 
 class ExtensionServiceImpl(
@@ -52,10 +70,7 @@ class ExtensionServiceImpl(
         PageRequests.clearExtension(extensionId)
         MemoStore.clearExtension(extensionId)
         tsunagu.novel.PluginStorage.clearNamespace(extensionId)
-        entryLocks.keys.removeIf { cacheKey ->
-            val cachedId = cacheKey.substringBefore('\u0000')
-            cachedId == extensionId || cachedId.startsWith("$extensionId@")
-        }
+        EntryOperationLocks.clearExtension(extensionId)
     }
 
     private inline fun <T> withExtension(
@@ -501,10 +516,8 @@ class ExtensionServiceImpl(
     }
 
     // Sources reject overlapping updates for one title, and the server asks for details and chapters at once.
-    private val entryLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
-
     private suspend fun <T> withEntryLock(extensionId: String, entryId: String, block: suspend () -> T): T =
-        entryLocks.computeIfAbsent("$extensionId\u0000$entryId") { Mutex() }.withLock { block() }
+        EntryOperationLocks.withLock(extensionId, entryId, block)
 
     override fun getChapters(
         request: Sandbox.EntryRequest,
