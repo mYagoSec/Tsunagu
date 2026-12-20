@@ -11,6 +11,7 @@ import org.koin.dsl.module
 import tsunagu.grpc.MemoStore
 import tsunagu.grpc.EntryModelCache
 import tsunagu.grpc.PageRequests
+import tsunagu.novel.PluginStorage
 import tsunagu.loader.Dex2JarConverter
 import tsunagu.novel.PluginStorage
 import tsunagu.registry.ExtensionRegistry
@@ -28,6 +29,7 @@ internal fun bootstrap(extensionsDir: File, storageDir: File, novelEnabled: Bool
     GetSource.bind(registry) { extensionId ->
         EntryModelCache.clearExtension(extensionId)
         PageRequests.clearExtension(extensionId)
+        PluginStorage.clearNamespace(extensionId)
     }
     registry.loadAll()
     return registry
