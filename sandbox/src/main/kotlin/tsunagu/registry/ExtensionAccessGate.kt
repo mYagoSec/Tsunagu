@@ -9,6 +9,20 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
  */
 internal class ExtensionAccessGate {
     private val lock = ReentrantReadWriteLock(true)
+    private var references = 0
+
+    // Calls are made while ConcurrentHashMap.compute() serializes this extension ID.
+    @Synchronized
+    fun retain() {
+        references++
+    }
+
+    @Synchronized
+    fun release(): Boolean {
+        check(references > 0) { "extension access gate released without a reference" }
+        references--
+        return references == 0
+    }
 
     fun acquire(): AutoCloseable {
         val readLock = lock.readLock()
