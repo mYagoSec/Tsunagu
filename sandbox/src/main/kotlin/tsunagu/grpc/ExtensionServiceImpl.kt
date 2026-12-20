@@ -138,12 +138,20 @@ class ExtensionServiceImpl(
         request: Sandbox.Empty,
         responseObserver: StreamObserver<Sandbox.ExtensionList>,
     ) {
-        val builder = Sandbox.ExtensionList.newBuilder()
-        registry.list().forEach { ext -> ext.sources.forEach { source ->
-            builder.addExtensions(toExtensionProto(ext.copy(source = source)))
-        } }
-        responseObserver.onNext(builder.build())
-        responseObserver.onCompleted()
+        val leases = registry.acquireAll()
+        try {
+            val builder = Sandbox.ExtensionList.newBuilder()
+            leases.forEach { lease ->
+                val extension = lease.extension
+                extension.sources.forEach { source ->
+                    builder.addExtensions(toExtensionProto(extension.copy(source = source)))
+                }
+            }
+            responseObserver.onNext(builder.build())
+            responseObserver.onCompleted()
+        } finally {
+            leases.asReversed().forEach { lease -> lease.close() }
+        }
     }
 
     override fun unloadExtension(
