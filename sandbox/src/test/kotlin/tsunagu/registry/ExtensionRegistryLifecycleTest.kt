@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ExtensionRegistryLifecycleTest {
@@ -189,6 +190,51 @@ class ExtensionRegistryLifecycleTest {
         } finally {
             lease.close()
             executor.shutdownNow()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun identicalArtifactKeepsLoadedExtensionWithoutEviction() {
+        val directory = Files.createTempDirectory("identical-extension-install").toFile()
+        val sourceDirectory = Files.createTempDirectory("identical-extension-source").toFile()
+        val registry = ExtensionRegistry(directory)
+        val extensionId = "fixture.extension"
+        val payload = "identical extension artifact".toByteArray()
+        File(directory, "$extensionId.jar").writeBytes(payload)
+        val incomingFile = File(sourceDirectory, "$extensionId.jar").apply { writeBytes(payload) }
+        val source = TrackingSource()
+        val classLoader = TrackingClassLoader()
+        val extensionsField = ExtensionRegistry::class.java.getDeclaredField("extensions").apply { isAccessible = true }
+        val gatesField = ExtensionRegistry::class.java.getDeclaredField("accessGates").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val extensions = extensionsField.get(registry) as ConcurrentHashMap<String, LoadedExtension>
+        @Suppress("UNCHECKED_CAST")
+        val accessGates = gatesField.get(registry) as ConcurrentHashMap<String, ExtensionAccessGate>
+        val loaded = LoadedExtension(
+            packageName = extensionId,
+            source = source,
+            classLoader = classLoader,
+            contentType = ContentType.NOVEL,
+            sources = listOf(source),
+        )
+        extensions[extensionId] = loaded
+
+        try {
+            val result = registry.installAndUse(
+                incomingFile,
+                extensionId,
+                beforeReplace = { error("identical artifact must not invalidate the loaded extension") },
+            ) { it }
+
+            assertSame(loaded, result)
+            assertEquals(0, source.closeCount)
+            assertEquals(0, classLoader.closeCount)
+            assertTrue(File(directory, "$extensionId.jar").readBytes().contentEquals(payload))
+            assertFalse(accessGates.containsKey(extensionId), "temporary exclusive gate should be evicted")
+        } finally {
+            registry.uninstall(extensionId)
+            sourceDirectory.deleteRecursively()
             directory.deleteRecursively()
         }
     }
