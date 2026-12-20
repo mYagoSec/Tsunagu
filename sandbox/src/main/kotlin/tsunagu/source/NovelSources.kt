@@ -3,24 +3,32 @@ package tsunagu.source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import java.lang.reflect.InvocationTargetException
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.util.WeakHashMap
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
 // ProGuard strips NovelSource from extension jars, so match fetchPageText instead.
 object NovelSources {
     private val none = Any()
-    // Store reflection metadata with the Class lifecycle so novel extension
-    // classes are not pinned by a process-wide strong-key map after unload.
-    private val methods = object : ClassValue<Any>() {
-        override fun computeValue(type: Class<*>): Any =
-            runCatching {
-                type.getMethod("fetchPageText", Page::class.java, Continuation::class.java)
-                    .takeIf { it.returnType == Any::class.java }
-            }.getOrNull() ?: none
-    }
+    // Weak keys avoid pinning plugin classes. Method also references its declaring
+    // Class, so values are weak too; the negative sentinel remains strongly reachable.
+    private val methods = WeakHashMap<Class<*>, WeakReference<Any>>()
 
-    private fun fetchPageText(cls: Class<*>): Method? = methods.get(cls) as? Method
+    private fun fetchPageText(cls: Class<*>): Method? {
+        val cached = synchronized(methods) {
+            methods[cls]?.get() ?: run {
+                val value = runCatching {
+                    cls.getMethod("fetchPageText", Page::class.java, Continuation::class.java)
+                        .takeIf { it.returnType == Any::class.java }
+                }.getOrNull() ?: none
+                methods[cls] = WeakReference(value)
+                value
+            }
+        }
+        return cached as? Method
+    }
 
     fun isNovel(cls: Class<*>): Boolean = fetchPageText(cls) != null
 
