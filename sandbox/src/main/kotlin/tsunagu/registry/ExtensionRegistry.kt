@@ -167,13 +167,13 @@ class ExtensionRegistry(
         }
     }
 
-    fun load(file: File): LoadedExtension {
+    private fun load(file: File): LoadedExtension {
         val extension = ExtensionLoader.load(file)
         extensions[extension.packageName] = extension
         return extension
     }
 
-    fun get(extensionId: String): LoadedExtension? {
+    private fun get(extensionId: String): LoadedExtension? {
         // RPC callers may pass packageName@sourceId to address a specific language
         // variant. Resolve the package first; never use the composite key as a file name.
         val separator = extensionId.lastIndexOf('@')
@@ -203,8 +203,6 @@ class ExtensionRegistry(
 
         return if (requestedSourceId == null) loaded else loaded.forSourceId(requestedSourceId)
     }
-
-    fun list(): List<LoadedExtension> = extensions.values.toList()
 
     fun install(sourceFile: File, extensionId: String): LoadedExtension =
         installAndUse(sourceFile, extensionId) { it }
