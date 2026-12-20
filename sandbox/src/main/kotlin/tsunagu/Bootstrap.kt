@@ -28,6 +28,7 @@ internal fun bootstrap(extensionsDir: File, storageDir: File, novelEnabled: Bool
     GetSource.bind(registry) { extensionId ->
         EntryModelCache.clearExtension(extensionId)
         PageRequests.clearExtension(extensionId)
+        MemoStore.clearExtension(extensionId)
         PluginStorage.clearNamespace(extensionId)
     }
     registry.loadAll()
