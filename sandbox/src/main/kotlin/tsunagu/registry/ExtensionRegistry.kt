@@ -1,7 +1,5 @@
 package tsunagu.registry
 
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import tsunagu.loader.ExtensionLoader
 import tsunagu.loader.LoadedExtension
 import java.io.Closeable
@@ -11,7 +9,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
-class ExtensionDownloadException(message: String) : Exception(message)
 class InvalidExtensionIdException(message: String) : Exception(message)
 
 internal fun hasSameExtensionContents(file: File, otherFile: File): Boolean {
@@ -59,7 +56,6 @@ class ExtensionRegistry(
     private val pendingFiles = ConcurrentHashMap<String, File>()
     private val loadLocks = ConcurrentHashMap<String, Any>()
     private val accessGates = ConcurrentHashMap<String, ExtensionAccessGate>()
-    private val client = OkHttpClient.Builder().addInterceptor(tsunagu.net.NativeHttp.interceptor).build()
 
     init {
         extensionsDir.mkdirs()
