@@ -204,9 +204,6 @@ class ExtensionRegistry(
         return if (requestedSourceId == null) loaded else loaded.forSourceId(requestedSourceId)
     }
 
-    fun install(sourceFile: File, extensionId: String): LoadedExtension =
-        installAndUse(sourceFile, extensionId) { it }
-
     /**
      * Runs a short operation against the installed extension before releasing its
      * exclusive lifecycle lock. Use this when the caller needs source objects only
@@ -253,37 +250,6 @@ class ExtensionRegistry(
             }
         }
         throw lastErr ?: IllegalStateException("could not write $target")
-    }
-
-    fun installFromUrl(apkUrl: String?, jarUrl: String?, jsUrl: String?, extensionId: String): LoadedExtension {
-        if (jsUrl != null && !novelEnabled) {
-            throw InvalidExtensionIdException("novel extensions are disabled: $extensionId")
-        }
-        val (url, ext) = when {
-            jsUrl != null -> jsUrl to "js"
-            jarUrl != null -> jarUrl to "jar"
-            apkUrl != null -> apkUrl to "apk"
-            else -> throw ExtensionDownloadException("no download url provided for $extensionId")
-        }
-
-        val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            throw ExtensionDownloadException("failed to download $url: HTTP ${response.code}")
-        }
-        val bytes = response.body.bytes()
-
-        return withExclusiveAccess(extensionId) {
-            val target = targetFile(extensionId, ext)
-            val upToDate = hasSameExtensionContents(target, bytes)
-            if (upToDate) get(extensionId)?.let { return@withExclusiveAccess it }
-            evict(extensionId)
-            if (!upToDate) {
-                retryWhileLocked(target) { Files.write(target.toPath(), bytes) }
-            }
-            load(target)
-        }
     }
 
     fun uninstall(extensionId: String) {
