@@ -7,12 +7,20 @@ object GetSource {
     @Volatile
     private var registry: ExtensionRegistry? = null
 
-    fun bind(extensionRegistry: ExtensionRegistry) {
+    @Volatile
+    private var beforeInvalidate: ((String) -> Unit)? = null
+
+    fun bind(
+        extensionRegistry: ExtensionRegistry,
+        cleanupExtensionState: (String) -> Unit = {},
+    ) {
         registry = extensionRegistry
+        beforeInvalidate = cleanupExtensionState
     }
 
     fun unregisterAllSources() {
-        registry?.invalidateAll()
+        val cleanup = beforeInvalidate ?: return
+        registry?.invalidateAll(cleanup)
     }
 }
 
