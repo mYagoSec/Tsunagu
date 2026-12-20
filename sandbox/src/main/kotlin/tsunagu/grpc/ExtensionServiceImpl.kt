@@ -47,6 +47,11 @@ class ExtensionServiceImpl(
 
     private val logger = KotlinLogging.logger {}
 
+    private fun clearExtensionCaches(extensionId: String) {
+        EntryModelCache.clearExtension(extensionId)
+        PageRequests.clearExtension(extensionId)
+    }
+
     private inline fun <T> withExtension(
         extensionId: String,
         responseObserver: StreamObserver<T>,
@@ -116,7 +121,11 @@ class ExtensionServiceImpl(
                 request.extensionsList.map { toLoad ->
                     async(dispatcher) {
                         toLoad to runCatching {
-                            registry.installAndUse(File(toLoad.jarPath), toLoad.extensionId) { loaded ->
+                            registry.installAndUse(
+                                File(toLoad.jarPath),
+                                toLoad.extensionId,
+                                beforeReplace = { clearExtensionCaches(toLoad.extensionId) },
+                            ) { loaded ->
                                 loaded.sources.map { source -> toExtensionProto(loaded.copy(source = source)) }
                             }
                         }
@@ -161,7 +170,7 @@ class ExtensionServiceImpl(
         responseObserver: StreamObserver<Sandbox.Empty>,
     ) {
         try {
-            registry.uninstall(request.extensionId)
+            registry.uninstall(request.extensionId) { clearExtensionCaches(request.extensionId) }
         } catch (e: Exception) {
             responseObserver.onError(internal(e))
             return
@@ -962,7 +971,11 @@ class ExtensionServiceImpl(
             // Store sideloaded .js under its plugin id.
             val packageName = ExtensionLoader.peekPackageName(sourceFile)
 
-            val metadata = registry.installAndUse(sourceFile, packageName) { loaded ->
+            val metadata = registry.installAndUse(
+                sourceFile,
+                packageName,
+                beforeReplace = { clearExtensionCaches(packageName) },
+            ) { loaded ->
                 val lang = extensionLang(loaded.source)
                 val name = extensionName(loaded.source) ?: loaded.packageName
 
