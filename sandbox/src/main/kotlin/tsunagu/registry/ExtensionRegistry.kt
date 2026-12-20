@@ -58,10 +58,43 @@ class ExtensionRegistry(
     private val extensions = ConcurrentHashMap<String, LoadedExtension>()
     private val pendingFiles = ConcurrentHashMap<String, File>()
     private val loadLocks = ConcurrentHashMap<String, Any>()
+    private val accessGates = ConcurrentHashMap<String, ExtensionAccessGate>()
     private val client = OkHttpClient.Builder().addInterceptor(tsunagu.net.NativeHttp.interceptor).build()
 
     init {
         extensionsDir.mkdirs()
+    }
+
+    private fun accessGate(extensionId: String): ExtensionAccessGate =
+        accessGates.computeIfAbsent(extensionId) { ExtensionAccessGate() }
+
+    private fun <T> withExclusiveAccess(extensionId: String, block: () -> T): T =
+        accessGate(extensionId).withExclusive(block)
+
+    /**
+     * Keeps an extension alive for the full duration of an RPC call.
+     * An install or uninstall takes the matching write lock and therefore
+     * cannot close a source/classloader while a request is using it.
+     */
+    fun acquire(extensionId: String): ExtensionLease? {
+        val separator = extensionId.lastIndexOf('@')
+        val requestedSourceId = if (separator > 0) extensionId.substring(separator + 1).toLongOrNull() else null
+        val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
+        if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(packageName)) return null
+
+        val access = accessGate(packageName).acquire()
+        return try {
+            val loaded = get(extensionId)
+            if (loaded == null) {
+                access.close()
+                null
+            } else {
+                ExtensionLease(loaded, access)
+            }
+        } catch (e: Throwable) {
+            access.close()
+            throw e
+        }
     }
 
     private fun requireSafeExtensionId(extensionId: String) {
@@ -156,14 +189,16 @@ class ExtensionRegistry(
             throw InvalidExtensionIdException("novel extensions are disabled: $extensionId")
         }
         val target = targetFile(extensionId, ext)
-        val upToDate = hasSameExtensionContents(target, sourceFile)
-        // Closing a loader mid-request breaks the call, so keep an up-to-date one.
-        if (upToDate) get(extensionId)?.let { return it }
-        evict(extensionId)
-        if (!upToDate) {
-            retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        return withExclusiveAccess(extensionId) {
+            val upToDate = hasSameExtensionContents(target, sourceFile)
+            // Active RPC calls hold read access until their source operation finishes.
+            if (upToDate) get(extensionId)?.let { return@withExclusiveAccess it }
+            evict(extensionId)
+            if (!upToDate) {
+                retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            }
+            load(target)
         }
-        return load(target)
     }
 
     private fun evict(extensionId: String) {
@@ -206,27 +241,33 @@ class ExtensionRegistry(
         }
         val bytes = response.body.bytes()
 
-        val target = targetFile(extensionId, ext)
-        val upToDate = hasSameExtensionContents(target, bytes)
-        if (upToDate) get(extensionId)?.let { return it }
-        evict(extensionId)
-        if (!upToDate) {
-            retryWhileLocked(target) { Files.write(target.toPath(), bytes) }
+        return withExclusiveAccess(extensionId) {
+            val target = targetFile(extensionId, ext)
+            val upToDate = hasSameExtensionContents(target, bytes)
+            if (upToDate) get(extensionId)?.let { return@withExclusiveAccess it }
+            evict(extensionId)
+            if (!upToDate) {
+                retryWhileLocked(target) { Files.write(target.toPath(), bytes) }
+            }
+            load(target)
         }
-        return load(target)
     }
 
     fun uninstall(extensionId: String) {
         requireSafeExtensionId(extensionId)
-        evict(extensionId)
-        for (ext in listOf("apk", "jar", "js")) {
-            val file = File(extensionsDir, "$extensionId.$ext")
-            if (file.exists()) retryWhileLocked(file) { Files.delete(file.toPath()) }
+        withExclusiveAccess(extensionId) {
+            evict(extensionId)
+            for (ext in listOf("apk", "jar", "js")) {
+                val file = File(extensionsDir, "$extensionId.$ext")
+                if (file.exists()) retryWhileLocked(file) { Files.delete(file.toPath()) }
+            }
         }
     }
 
     fun invalidateAll() {
-        extensions.keys.toList().forEach(::evict)
+        extensions.keys.toList().forEach { extensionId ->
+            withExclusiveAccess(extensionId) { evict(extensionId) }
+        }
         loadAll()
     }
 }
