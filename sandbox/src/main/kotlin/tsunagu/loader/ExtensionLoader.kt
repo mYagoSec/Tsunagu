@@ -74,8 +74,7 @@ object ExtensionLoader {
                 return doc.documentElement.getAttribute("package")
             }
         }
-        val apk = ApkFile(file)
-        return apk.apkMeta.packageName
+        return ApkFile(file).use { apk -> apk.apkMeta.packageName }
     }
 
     fun load(file: File): LoadedExtension {
@@ -101,15 +100,15 @@ object ExtensionLoader {
             }
             jarFile = file
         } else {
-            val apk = ApkFile(file)
-            packageName = apk.apkMeta.packageName
-
-            val dbFactory = DocumentBuilderFactory.newInstance()
-            val dBuilder = dbFactory.newDocumentBuilder()
-            val doc = apk.manifestXml.byteInputStream().use { dBuilder.parse(it) }
-
-            className = sourceClassName(doc, packageName)
-
+            val (apkPackageName, apkClassName) = ApkFile(file).use { apk ->
+                val packageName = apk.apkMeta.packageName
+                val dbFactory = DocumentBuilderFactory.newInstance()
+                val dBuilder = dbFactory.newDocumentBuilder()
+                val doc = apk.manifestXml.byteInputStream().use { dBuilder.parse(it) }
+                packageName to sourceClassName(doc, packageName)
+            }
+            packageName = apkPackageName
+            className = apkClassName
             jarFile = Dex2JarConverter.convert(file)
         }
 
@@ -118,7 +117,7 @@ object ExtensionLoader {
         return withClassLoaderCleanup(classLoader) {
             val clazz = classLoader.loadClass(className)
             val instance = clazz.getDeclaredConstructor().newInstance()
-    
+
             val sources: List<Any> = when (instance) {
                 is Source -> listOf(instance)
                 is SourceFactory -> {
@@ -139,18 +138,18 @@ object ExtensionLoader {
                         "of eu.kanade.tachiyomi.source.Source on the classpath)",
                 )
             }
-    
+
             val preferred = when (instance) {
                 is SourceFactory -> (sources.filterIsInstance<Source>().preferredLang())
                 is AnimeSourceFactory -> (sources.filterIsInstance<AnimeSource>().preferredLang())
                 else -> sources.firstOrNull()
             } ?: throw ExtensionLoadException("$className did not register a supported source")
-    
+
             // Keep the compatibility default deterministic while retaining every language variant.
             val orderedSources = listOf(preferred) + sources.filterNot { it === preferred }
             val contentType = ContentTypeClassifier.classify(preferred.javaClass)
                 ?: throw ExtensionLoadException("could not classify content type for $className")
-    
+
             LoadedExtension(packageName, preferred, classLoader, contentType, orderedSources)
         }
     }
