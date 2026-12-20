@@ -50,6 +50,10 @@ class ExtensionServiceImpl(
     private fun clearExtensionCaches(extensionId: String) {
         EntryModelCache.clearExtension(extensionId)
         PageRequests.clearExtension(extensionId)
+        entryLocks.keys.removeIf { cacheKey ->
+            val cachedId = cacheKey.substringBefore('\u0000')
+            cachedId == extensionId || cachedId.startsWith("$extensionId@")
+        }
     }
 
     private inline fun <T> withExtension(
