@@ -232,6 +232,9 @@ class ExtensionRegistry(
     private fun evict(extensionId: String) {
         extensions.remove(extensionId)?.let(::closeLoadedExtension)
         pendingFiles.remove(extensionId)
+        // evict runs under the extension's exclusive lifecycle gate, so no
+        // lazy get() can still be synchronizing on this per-ID load lock.
+        loadLocks.remove(extensionId)
     }
 
     // Windows keeps jars locked briefly after their classloader closes.
