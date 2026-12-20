@@ -76,7 +76,7 @@ class ExtensionRegistry(
      * An install or uninstall takes the matching write lock and therefore
      * cannot close a source/classloader while a request is using it.
      */
-    fun acquire(extensionId: String): ExtensionLease? {
+    internal fun acquire(extensionId: String): ExtensionLease? {
         val separator = extensionId.lastIndexOf('@')
         val requestedSourceId = if (separator > 0) extensionId.substring(separator + 1).toLongOrNull() else null
         val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
