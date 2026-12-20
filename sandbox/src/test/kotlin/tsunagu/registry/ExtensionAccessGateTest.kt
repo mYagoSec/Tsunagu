@@ -54,4 +54,14 @@ class ExtensionAccessGateTest {
         assertFalse(updateThread.isAlive)
         assertFalse(newCallThread.isAlive)
     }
+    @Test
+    fun retainedGateBecomesEvictableOnlyAfterLastReference() {
+        val gate = ExtensionAccessGate()
+        gate.retain()
+        gate.retain()
+
+        assertFalse(gate.release())
+        assertTrue(gate.release())
+    }
+
 }
