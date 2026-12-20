@@ -132,7 +132,7 @@ class ExtensionRegistry(
         return target
     }
 
-    fun loadAll() {
+    internal fun loadAll() {
         val packaged = extensionsDir.listFiles { file ->
             file.extension == "apk" || file.extension == "jar"
         }.orEmpty()
@@ -250,7 +250,7 @@ class ExtensionRegistry(
         throw lastErr ?: IllegalStateException("could not write $target")
     }
 
-    fun uninstall(extensionId: String, beforeUninstall: () -> Unit = {}) {
+    internal fun uninstall(extensionId: String, beforeUninstall: () -> Unit = {}) {
         requireSafeExtensionId(extensionId)
         withExclusiveAccess(extensionId) {
             beforeUninstall()
@@ -262,7 +262,7 @@ class ExtensionRegistry(
         }
     }
 
-    fun invalidateAll(beforeInvalidate: (String) -> Unit = {}) {
+    internal fun invalidateAll(beforeInvalidate: (String) -> Unit = {}) {
         extensions.keys.toList().forEach { extensionId ->
             withExclusiveAccess(extensionId) {
                 beforeInvalidate(extensionId)
