@@ -115,15 +115,17 @@ class ExtensionServiceImpl(
             val results = runBlocking {
                 request.extensionsList.map { toLoad ->
                     async(dispatcher) {
-                        toLoad to runCatching { registry.install(File(toLoad.jarPath), toLoad.extensionId) }
+                        toLoad to runCatching {
+                            registry.installAndUse(File(toLoad.jarPath), toLoad.extensionId) { loaded ->
+                                loaded.sources.map { source -> toExtensionProto(loaded.copy(source = source)) }
+                            }
+                        }
                     }
                 }.map { it.await() }
             }
             val builder = Sandbox.ExtensionList.newBuilder()
             results.forEach { (toLoad, result) ->
-                result.onSuccess { loaded -> loaded.sources.forEach { source ->
-                    builder.addExtensions(toExtensionProto(loaded.copy(source = source)))
-                } }
+                result.onSuccess { messages -> messages.forEach { builder.addExtensions(it) } }
                     .onFailure { e -> logger.error(e) { "failed to load extension ${toLoad.extensionId}" } }
             }
             responseObserver.onNext(builder.build())
@@ -961,18 +963,17 @@ class ExtensionServiceImpl(
             // Store sideloaded .js under its plugin id.
             val packageName = ExtensionLoader.peekPackageName(sourceFile)
 
-            val targetFile = registry.install(sourceFile, packageName)
-            val loaded = targetFile
+            val metadata = registry.installAndUse(sourceFile, packageName) { loaded ->
+                val lang = extensionLang(loaded.source)
+                val name = extensionName(loaded.source) ?: loaded.packageName
 
-            val lang = extensionLang(loaded.source)
-            val name = extensionName(loaded.source) ?: loaded.packageName
-
-            val metadata = Sandbox.ExtensionMetadata.newBuilder()
-                .setPackageName(loaded.packageName)
-                .setName(name)
-                .setContentType(toContentTypeProto(loaded.contentType))
-                .setLang(lang)
-                .build()
+                Sandbox.ExtensionMetadata.newBuilder()
+                    .setPackageName(loaded.packageName)
+                    .setName(name)
+                    .setContentType(toContentTypeProto(loaded.contentType))
+                    .setLang(lang)
+                    .build()
+            }
 
             responseObserver.onNext(metadata)
             responseObserver.onCompleted()
