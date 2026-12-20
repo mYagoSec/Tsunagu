@@ -30,7 +30,10 @@ object MemoStore {
      */
     fun clearExtension(extensionId: String) {
         val dir = baseDir ?: return
-        stores.remove(File(dir, "$extensionId.jsonl").path)
+        stores.keys.removeIf { path ->
+            val namespace = File(path).name.removeSuffix(".jsonl")
+            namespace == extensionId || namespace.startsWith("$extensionId@")
+        }
     }
 
     private fun store(extensionId: String): Store? {
