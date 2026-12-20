@@ -82,7 +82,13 @@ class ExtensionRegistry(
         val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
         if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(packageName)) return null
 
-        val access = accessGate(packageName).acquire()
+        // Don't allocate a permanent gate for arbitrary unknown IDs. Reuse an
+        // existing gate during an install/uninstall, even while its map entry is absent.
+        val gate = accessGates[packageName] ?: run {
+            if (!extensions.containsKey(packageName) && !pendingFiles.containsKey(packageName)) return null
+            accessGate(packageName)
+        }
+        val access = gate.acquire()
         return try {
             val loaded = get(extensionId)
             if (loaded == null) {
