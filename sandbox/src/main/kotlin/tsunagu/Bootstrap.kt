@@ -13,7 +13,6 @@ import tsunagu.grpc.EntryModelCache
 import tsunagu.grpc.PageRequests
 import tsunagu.novel.PluginStorage
 import tsunagu.loader.Dex2JarConverter
-import tsunagu.novel.PluginStorage
 import tsunagu.registry.ExtensionRegistry
 import tsunagu.source.GetSource
 
