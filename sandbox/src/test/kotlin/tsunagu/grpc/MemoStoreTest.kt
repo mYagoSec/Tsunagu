@@ -46,6 +46,7 @@ class MemoStoreTest {
         assertEquals(memo(299), MemoStore.get("ext", "chapter", "/c/1"))
         assertEquals(1, file.readLines().size)
     }
+
     @Test
     fun clearExtensionDropsOnlyMemoryCacheAndReloadsPersistentFile() {
         val dir = freshDir()
@@ -57,7 +58,7 @@ class MemoStoreTest {
         MemoStore.clearExtension("ext")
 
         assertTrue(file.isFile)
-        file.writeText("""{"k":"chapter","u":"/c/1","m":{"id":2}}\\n""")
+        file.writeText("""{"k":"chapter","u":"/c/1","m":{"id":2}}""" + "\n")
         assertEquals(memo(2), MemoStore.get("ext", "chapter", "/c/1"))
         assertTrue(file.isFile)
     }
