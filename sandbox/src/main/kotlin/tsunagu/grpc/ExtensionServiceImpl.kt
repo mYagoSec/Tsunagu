@@ -50,6 +50,7 @@ class ExtensionServiceImpl(
     private fun clearExtensionCaches(extensionId: String) {
         EntryModelCache.clearExtension(extensionId)
         PageRequests.clearExtension(extensionId)
+        MemoStore.clearExtension(extensionId)
         tsunagu.novel.PluginStorage.clearNamespace(extensionId)
         entryLocks.keys.removeIf { cacheKey ->
             val cachedId = cacheKey.substringBefore('\u0000')
