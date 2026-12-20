@@ -39,7 +39,7 @@ object NovelPluginLoader {
         FormData.prototype.append = function(k, v) { this._entries.push([k, v]); };
     """
 
-    fun load(file: File): LoadedExtension {
+    internal fun load(file: File): LoadedExtension {
         val rawCode = file.readText()
         val storageNamespace = file.nameWithoutExtension
 
