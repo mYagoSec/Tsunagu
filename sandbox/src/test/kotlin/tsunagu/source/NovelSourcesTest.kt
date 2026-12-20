@@ -9,6 +9,8 @@ import tsunagu.loader.ContentTypeClassifier
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 private open class MangaStub : HttpSource() {
     override val name = "stub"
@@ -32,6 +34,8 @@ class NovelSourcesTest {
     fun classifiesBySignature() {
         assertEquals(ContentType.NOVEL, ContentTypeClassifier.classify(NovelStub::class.java))
         assertEquals(ContentType.MANGA, ContentTypeClassifier.classify(MangaStub::class.java))
+        assertTrue(NovelSources.isNovel(NovelStub::class.java))
+        assertFalse(NovelSources.isNovel(MangaStub::class.java))
     }
 
     @Test
