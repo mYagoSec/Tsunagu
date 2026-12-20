@@ -77,6 +77,7 @@ object NovelPluginLoader {
             .allowHostClassLookup { false }
             .build()
 
+        try {
         val (promiseWrap, require, formData, web) = glue
         context.eval(promiseWrap)
         val wrapPromise: Value = context.getBindings("js").getMember("__wrapPromise")
@@ -101,17 +102,14 @@ object NovelPluginLoader {
         val pluginValue = try {
             context.eval("js", wrapped)
         } catch (e: PolyglotException) {
-            context.close(true)
             throw ExtensionLoadException("failed to evaluate novel plugin ${file.name}: ${e.message}")
         }
 
         if (pluginValue == null || pluginValue.isNull) {
-            context.close(true)
             throw ExtensionLoadException("novel plugin ${file.name} did not export a default plugin object")
         }
 
         val id = pluginValue.str("id") ?: run {
-            context.close(true)
             throw ExtensionLoadException("novel plugin ${file.name} missing required field: id")
         }
         val name = pluginValue.str("name") ?: id
@@ -120,5 +118,9 @@ object NovelPluginLoader {
         val version = pluginValue.str("version") ?: "0.0.0"
 
         return NovelPlugin(id, name, site, lang, version, context, pluginValue, exec, Thread.currentThread())
+        } catch (failure: Throwable) {
+            runCatching { context.close(true) }
+            throw failure
+        }
     }
 }
