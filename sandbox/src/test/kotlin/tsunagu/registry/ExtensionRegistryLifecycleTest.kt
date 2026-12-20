@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import tsunagu.loader.ContentType
 import tsunagu.loader.LoadedExtension
 import kotlin.test.Test
@@ -17,7 +18,7 @@ import kotlin.test.assertTrue
 
 class ExtensionRegistryLifecycleTest {
     private class TrackingSource : AutoCloseable {
-        var closeCount = 0
+        @Volatile var closeCount = 0
 
         override fun close() {
             closeCount++
@@ -120,4 +121,76 @@ class ExtensionRegistryLifecycleTest {
             directory.deleteRecursively()
         }
     }
+    @Test
+    fun uninstallWaitsForActiveLeaseBeforeClosingExtensionResources() {
+        val directory = Files.createTempDirectory("leased-extension-uninstall").toFile()
+        val registry = ExtensionRegistry(directory)
+        val extensionId = "fixture.extension"
+        val installedFile = File(directory, "$extensionId.jar").apply {
+            writeText("installed extension fixture")
+        }
+        val source = TrackingSource()
+        val classLoader = TrackingClassLoader()
+        val extensionsField = ExtensionRegistry::class.java.getDeclaredField("extensions").apply { isAccessible = true }
+        val gatesField = ExtensionRegistry::class.java.getDeclaredField("accessGates").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val extensions = extensionsField.get(registry) as ConcurrentHashMap<String, LoadedExtension>
+        @Suppress("UNCHECKED_CAST")
+        val accessGates = gatesField.get(registry) as ConcurrentHashMap<String, ExtensionAccessGate>
+        extensions[extensionId] = LoadedExtension(
+            packageName = extensionId,
+            source = source,
+            classLoader = classLoader,
+            contentType = ContentType.NOVEL,
+            sources = listOf(source),
+        )
+
+        val lease = registry.acquire(extensionId) ?: error("installed extension should be acquirable")
+        val executor = Executors.newSingleThreadExecutor()
+        val uninstallThread = AtomicReference<Thread?>()
+        val uninstallStarted = CountDownLatch(1)
+        val beforeUninstall = CountDownLatch(1)
+
+        try {
+            val uninstall = executor.submit {
+                uninstallThread.set(Thread.currentThread())
+                uninstallStarted.countDown()
+                registry.uninstall(extensionId) {
+                    beforeUninstall.countDown()
+                }
+            }
+
+            assertTrue(uninstallStarted.await(5, TimeUnit.SECONDS))
+            val worker = uninstallThread.get() ?: error("uninstall worker was not captured")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (worker.state != Thread.State.WAITING && System.nanoTime() < deadline) {
+                Thread.yield()
+            }
+            assertEquals(
+                Thread.State.WAITING,
+                worker.state,
+                "uninstall should be waiting for the active read lease",
+            )
+            assertFalse(
+                beforeUninstall.await(100, TimeUnit.MILLISECONDS),
+                "uninstall callback must not run while the extension is leased",
+            )
+            assertEquals(0, source.closeCount)
+            assertEquals(0, classLoader.closeCount)
+            assertTrue(installedFile.exists(), "installed file must remain until the lease is released")
+
+            lease.close()
+            uninstall.get(5, TimeUnit.SECONDS)
+
+            assertEquals(1, source.closeCount)
+            assertEquals(1, classLoader.closeCount)
+            assertFalse(installedFile.exists(), "uninstall should delete the installed artifact")
+            assertFalse(accessGates.containsKey(extensionId), "idle access gate should be evicted")
+        } finally {
+            lease.close()
+            executor.shutdownNow()
+            directory.deleteRecursively()
+        }
+    }
+
 }
