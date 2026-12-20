@@ -7,6 +7,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MemoStoreTest {
     private fun memo(id: Int) = JsonObject(mapOf("id" to JsonPrimitive(id)))
@@ -45,4 +46,20 @@ class MemoStoreTest {
         assertEquals(memo(299), MemoStore.get("ext", "chapter", "/c/1"))
         assertEquals(1, file.readLines().size)
     }
+    @Test
+    fun clearExtensionDropsOnlyMemoryCacheAndReloadsPersistentFile() {
+        val dir = freshDir()
+        MemoStore.baseDir = dir
+        MemoStore.put("ext", "chapter", "/c/1", memo(1))
+        val file = File(dir, "ext.jsonl")
+        assertEquals(memo(1), MemoStore.get("ext", "chapter", "/c/1"))
+
+        MemoStore.clearExtension("ext")
+
+        assertTrue(file.isFile)
+        file.writeText("""{"k":"chapter","u":"/c/1","m":{"id":2}}\\n""")
+        assertEquals(memo(2), MemoStore.get("ext", "chapter", "/c/1"))
+        assertTrue(file.isFile)
+    }
+
 }
