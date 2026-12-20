@@ -61,11 +61,47 @@ class ExtensionRegistry(
         extensionsDir.mkdirs()
     }
 
-    private fun accessGate(extensionId: String): ExtensionAccessGate =
-        accessGates.computeIfAbsent(extensionId) { ExtensionAccessGate() }
+    /**
+     * Retains a gate atomically with its map lookup. The optional creation check
+     * avoids allocating gates for unknown IDs while still reusing a writer's gate
+     * if an install/uninstall is already queued.
+     */
+    private fun retainAccessGate(extensionId: String, createIfMissing: Boolean): ExtensionAccessGate? {
+        var retained: ExtensionAccessGate? = null
+        accessGates.compute(extensionId) { _, current ->
+            if (current == null && !createIfMissing) {
+                null
+            } else {
+                (current ?: ExtensionAccessGate()).also {
+                    it.retain()
+                    retained = it
+                }
+            }
+        }
+        return retained
+    }
 
-    private fun <T> withExclusiveAccess(extensionId: String, block: () -> T): T =
-        accessGate(extensionId).withExclusive(block)
+    private fun releaseAccessGate(extensionId: String, gate: ExtensionAccessGate) {
+        accessGates.computeIfPresent(extensionId) { _, current ->
+            if (current !== gate) {
+                current
+            } else if (gate.release()) {
+                null
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun <T> withExclusiveAccess(extensionId: String, block: () -> T): T {
+        val gate = retainAccessGate(extensionId, createIfMissing = true)
+            ?: error("could not retain extension access gate for $extensionId")
+        return try {
+            gate.withExclusive(block)
+        } finally {
+            releaseAccessGate(extensionId, gate)
+        }
+    }
 
     /**
      * Keeps an extension alive for the full duration of an RPC call.
@@ -78,24 +114,36 @@ class ExtensionRegistry(
         val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
         if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(packageName)) return null
 
-        // Don't allocate a permanent gate for arbitrary unknown IDs. Reuse an
-        // existing gate during an install/uninstall, even while its map entry is absent.
-        val gate = accessGates[packageName] ?: run {
-            if (!extensions.containsKey(packageName) && !pendingFiles.containsKey(packageName)) return null
-            accessGate(packageName)
+        // Retain an existing writer's gate even while it has evicted the old
+        // entry; otherwise an acquire could split onto a second independent lock.
+        val gate = retainAccessGate(
+            packageName,
+            createIfMissing = extensions.containsKey(packageName) || pendingFiles.containsKey(packageName),
+        ) ?: return null
+        val access = try {
+            gate.acquire()
+        } catch (failure: Throwable) {
+            releaseAccessGate(packageName, gate)
+            throw failure
         }
-        val access = gate.acquire()
+        val leaseAccess = AutoCloseable {
+            try {
+                access.close()
+            } finally {
+                releaseAccessGate(packageName, gate)
+            }
+        }
         return try {
             val loaded = get(extensionId)
             if (loaded == null) {
-                access.close()
+                leaseAccess.close()
                 null
             } else {
-                ExtensionLease(loaded, access)
+                ExtensionLease(loaded, leaseAccess)
             }
-        } catch (e: Throwable) {
-            access.close()
-            throw e
+        } catch (failure: Throwable) {
+            leaseAccess.close()
+            throw failure
         }
     }
 
