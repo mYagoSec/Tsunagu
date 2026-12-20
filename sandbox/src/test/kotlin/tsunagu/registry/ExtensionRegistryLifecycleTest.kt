@@ -4,12 +4,16 @@ import java.io.Closeable
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import tsunagu.loader.ContentType
 import tsunagu.loader.LoadedExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ExtensionRegistryLifecycleTest {
     private class TrackingSource : AutoCloseable {
@@ -47,8 +51,9 @@ class ExtensionRegistryLifecycleTest {
         assertEquals(1, otherLanguage.closeCount)
         assertEquals(1, classLoader.closeCount)
     }
+
     @Test
-    fun failedLazyLoadReleasesItsLoadLockAndAccessGate() {
+    fun failedLazyLoadReleasesItsLockForAlreadyQueuedCallers() {
         val directory = Files.createTempDirectory("failed-extension-load").toFile()
         val registry = ExtensionRegistry(directory)
         val pendingField = ExtensionRegistry::class.java.getDeclaredField("pendingFiles").apply { isAccessible = true }
@@ -61,14 +66,58 @@ class ExtensionRegistryLifecycleTest {
         @Suppress("UNCHECKED_CAST")
         val accessGates = gatesField.get(registry) as ConcurrentHashMap<String, ExtensionAccessGate>
 
-        pending["failed.extension"] = File(directory, "missing.jar")
+        val extensionId = "failed.extension"
+        pending[extensionId] = File(directory, "missing.jar")
 
-        assertNull(registry.acquire("failed.extension"))
-        assertFalse(pending.containsKey("failed.extension"))
-        assertFalse(loadLocks.containsKey("failed.extension"))
-        assertFalse(accessGates.containsKey("failed.extension"))
+        val workerCount = 8
+        val executor = Executors.newFixedThreadPool(workerCount)
+        val ready = CountDownLatch(workerCount)
+        val start = CountDownLatch(1)
+        val workerThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val sharedLock = Any()
+        loadLocks[extensionId] = sharedLock
 
-        directory.deleteRecursively()
+        try {
+            val calls = (0 until workerCount * 2).map {
+                executor.submit<String?> {
+                    val thread = Thread.currentThread()
+                    if (workerThreads.add(thread)) ready.countDown()
+                    check(start.await(10, TimeUnit.SECONDS)) { "test start barrier timed out" }
+                    registry.acquire(extensionId)?.use { lease -> lease.extension.packageName }
+                }
+            }
+
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "workers did not reach the start barrier")
+
+            // Hold the exact per-ID monitor until every worker has acquired its read
+            // lease and is queued on the same lazy-load lock.
+            synchronized(sharedLock) {
+                start.countDown()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (
+                    workerThreads.count { it.state == Thread.State.BLOCKED } < workerCount &&
+                    System.nanoTime() < deadline
+                ) {
+                    Thread.yield()
+                }
+                assertEquals(
+                    workerCount,
+                    workerThreads.count { it.state == Thread.State.BLOCKED },
+                    "all workers should be waiting on the same lazy-load monitor",
+                )
+            }
+
+            calls.forEach { call ->
+                assertNull(call.get(10, TimeUnit.SECONDS))
+            }
+
+            assertFalse(pending.containsKey(extensionId))
+            assertFalse(loadLocks.containsKey(extensionId))
+            assertFalse(accessGates.containsKey(extensionId))
+        } finally {
+            start.countDown()
+            executor.shutdownNow()
+            directory.deleteRecursively()
+        }
     }
-
 }
