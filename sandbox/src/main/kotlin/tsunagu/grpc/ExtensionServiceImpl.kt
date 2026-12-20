@@ -47,6 +47,24 @@ class ExtensionServiceImpl(
 
     private val logger = KotlinLogging.logger {}
 
+    private inline fun <T> withExtension(
+        extensionId: String,
+        responseObserver: StreamObserver<T>,
+        block: (LoadedExtension) -> Unit,
+    ) {
+        val lease = registry.acquire(extensionId)
+        if (lease == null) {
+            responseObserver.onError(notFound(extensionId))
+            return
+        }
+        try {
+            block(lease.extension)
+        } finally {
+            lease.close()
+        }
+    }
+
+
     private val verboseErrors = System.getenv("SANDBOX_VERBOSE_ERRORS")?.toBoolean() == true
 
     // Fair, so a page waits its turn in arrival order rather than behind whichever fetch grabs a slot first.
@@ -146,60 +164,57 @@ class ExtensionServiceImpl(
         request: Sandbox.SearchRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val builder = Sandbox.SearchResponse.newBuilder()
-            when (val source = extension.source) {
-                is HttpSource -> {
-                    val filters = source.getFilterList()
-                    request.filtersList.applyTo(filters)
-                    val page = runBlocking { source.getSearchManga(request.page, request.query, filters) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.mangas.forEach { manga ->
-                        EntryModelCache.putManga(request.extensionId, manga)
-                        builder.addResults(toEntrySummary(manga))
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val builder = Sandbox.SearchResponse.newBuilder()
+                when (val source = extension.source) {
+                    is HttpSource -> {
+                        val filters = source.getFilterList()
+                        request.filtersList.applyTo(filters)
+                        val page = runBlocking { source.getSearchManga(request.page, request.query, filters) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.mangas.forEach { manga ->
+                            EntryModelCache.putManga(request.extensionId, manga)
+                            builder.addResults(toEntrySummary(manga))
+                        }
                     }
-                }
-                is AnimeHttpSource -> {
-                    val filters = source.getFilterList()
-                    with(AnimeFilterSerde) { request.filtersList.applyTo(filters) }
-                    val page = runBlocking { source.getSearchAnime(request.page, request.query, filters) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.animes.forEach { anime ->
-                        EntryModelCache.putAnime(request.extensionId, anime)
-                        builder.addResults(toEntrySummaryAnime(anime))
+                    is AnimeHttpSource -> {
+                        val filters = source.getFilterList()
+                        with(AnimeFilterSerde) { request.filtersList.applyTo(filters) }
+                        val page = runBlocking { source.getSearchAnime(request.page, request.query, filters) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.animes.forEach { anime ->
+                            EntryModelCache.putAnime(request.extensionId, anime)
+                            builder.addResults(toEntrySummaryAnime(anime))
+                        }
                     }
-                }
-                is NovelPlugin -> {
-                    val results = source.searchNovels(request.query, request.page)
-                    builder.setHasNextPage(results.isNotEmpty())
-                    results.forEach { novel ->
-                        builder.addResults(
-                            Sandbox.EntrySummary.newBuilder()
-                                .setSourceEntryId(novel.path)
-                                .setTitle(novel.name)
-                                .setCoverUrl(novel.cover ?: "")
-                                .build(),
-                        )
+                    is NovelPlugin -> {
+                        val results = source.searchNovels(request.query, request.page)
+                        builder.setHasNextPage(results.isNotEmpty())
+                        results.forEach { novel ->
+                            builder.addResults(
+                                Sandbox.EntrySummary.newBuilder()
+                                    .setSourceEntryId(novel.path)
+                                    .setTitle(novel.name)
+                                    .setCoverUrl(novel.cover ?: "")
+                                    .build(),
+                            )
+                        }
                     }
+                    else -> throw IllegalStateException("extension ${request.extensionId} is not searchable")
                 }
-                else -> throw IllegalStateException("extension ${request.extensionId} is not searchable")
+                responseObserver.onNext(builder.build())
+                responseObserver.onCompleted()
+            } catch (e: UnsupportedOperationException) {
+                logger.info { "extension ${request.extensionId} has no search, returning empty page" }
+                responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                // Classified like every other call so callers can tell "no results"
+                // from "source blocked by Cloudflare / offline".
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
             }
-            responseObserver.onNext(builder.build())
-            responseObserver.onCompleted()
-        } catch (e: UnsupportedOperationException) {
-            logger.info { "extension ${request.extensionId} has no search, returning empty page" }
-            responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            // Classified like every other call so callers can tell "no results"
-            // from "source blocked by Cloudflare / offline".
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        
         }
     }
 
@@ -207,20 +222,17 @@ class ExtensionServiceImpl(
         request: Sandbox.GetSourcePreferencesRequest,
         responseObserver: StreamObserver<Sandbox.GetSourcePreferencesResponse>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val prefs = SourcePrefSerde.harvest(extension.source)
-            responseObserver.onNext(
-                Sandbox.GetSourcePreferencesResponse.newBuilder().addAllPreferences(prefs).build(),
-            )
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val prefs = SourcePrefSerde.harvest(extension.source)
+                responseObserver.onNext(
+                    Sandbox.GetSourcePreferencesResponse.newBuilder().addAllPreferences(prefs).build(),
+                )
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            }
+        
         }
     }
 
@@ -228,18 +240,15 @@ class ExtensionServiceImpl(
         request: Sandbox.SetSourcePreferenceRequest,
         responseObserver: StreamObserver<Sandbox.Empty>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            SourcePrefSerde.apply(extension.source, request.key, request.value)
-            responseObserver.onNext(Sandbox.Empty.getDefaultInstance())
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                SourcePrefSerde.apply(extension.source, request.key, request.value)
+                responseObserver.onNext(Sandbox.Empty.getDefaultInstance())
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            }
+        
         }
     }
 
@@ -265,23 +274,20 @@ class ExtensionServiceImpl(
         request: Sandbox.GetFilterListRequest,
         responseObserver: StreamObserver<Sandbox.GetFilterListResponse>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val nodes = when (val source = extension.source) {
-                is HttpSource -> source.getFilterList().toProto()
-                is AnimeHttpSource -> with(AnimeFilterSerde) { source.getFilterList().toProto() }
-                else -> emptyList()
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val nodes = when (val source = extension.source) {
+                    is HttpSource -> source.getFilterList().toProto()
+                    is AnimeHttpSource -> with(AnimeFilterSerde) { source.getFilterList().toProto() }
+                    else -> emptyList()
+                }
+                val response = Sandbox.GetFilterListResponse.newBuilder().addAllFilters(nodes).build()
+                responseObserver.onNext(response)
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
             }
-            val response = Sandbox.GetFilterListResponse.newBuilder().addAllFilters(nodes).build()
-            responseObserver.onNext(response)
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        
         }
     }
 
@@ -290,60 +296,57 @@ class ExtensionServiceImpl(
         request: Sandbox.BrowseRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val builder = Sandbox.SearchResponse.newBuilder()
-            when (val source = extension.source) {
-                is HttpSource -> {
-                    val page = runBlocking { source.getPopularManga(request.page) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.mangas.forEach { manga ->
-                        EntryModelCache.putManga(request.extensionId, manga)
-                        builder.addResults(toEntrySummary(manga))
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val builder = Sandbox.SearchResponse.newBuilder()
+                when (val source = extension.source) {
+                    is HttpSource -> {
+                        val page = runBlocking { source.getPopularManga(request.page) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.mangas.forEach { manga ->
+                            EntryModelCache.putManga(request.extensionId, manga)
+                            builder.addResults(toEntrySummary(manga))
+                        }
                     }
-                }
-                is AnimeHttpSource -> {
-                    val page = runBlocking { source.getPopularAnime(request.page) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.animes.forEach { anime ->
-                        EntryModelCache.putAnime(request.extensionId, anime)
-                        builder.addResults(toEntrySummaryAnime(anime))
+                    is AnimeHttpSource -> {
+                        val page = runBlocking { source.getPopularAnime(request.page) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.animes.forEach { anime ->
+                            EntryModelCache.putAnime(request.extensionId, anime)
+                            builder.addResults(toEntrySummaryAnime(anime))
+                        }
                     }
-                }
-                is NovelPlugin -> {
-                    val results = source.popularNovels(request.page)
-                    builder.setHasNextPage(results.isNotEmpty())
-                    results.forEach { novel ->
-                        builder.addResults(
-                            Sandbox.EntrySummary.newBuilder()
-                                .setSourceEntryId(novel.path)
-                                .setTitle(novel.name)
-                                .setCoverUrl(novel.cover ?: "")
-                                .build(),
-                        )
+                    is NovelPlugin -> {
+                        val results = source.popularNovels(request.page)
+                        builder.setHasNextPage(results.isNotEmpty())
+                        results.forEach { novel ->
+                            builder.addResults(
+                                Sandbox.EntrySummary.newBuilder()
+                                    .setSourceEntryId(novel.path)
+                                    .setTitle(novel.name)
+                                    .setCoverUrl(novel.cover ?: "")
+                                    .build(),
+                            )
+                        }
                     }
+                    else -> throw IllegalStateException("extension ${request.extensionId} does not support popular listing")
                 }
-                else -> throw IllegalStateException("extension ${request.extensionId} does not support popular listing")
-            }
-            responseObserver.onNext(builder.build())
-            responseObserver.onCompleted()
-        } catch (e: UnsupportedOperationException) {
+                responseObserver.onNext(builder.build())
+                responseObserver.onCompleted()
+            } catch (e: UnsupportedOperationException) {
 
-            logger.debug { "extension ${request.extensionId} has no popular listing, returning empty page" }
-            responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            if (SourceErrors.isExpected(e)) {
+                logger.debug { "extension ${request.extensionId} has no popular listing, returning empty page" }
                 responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
                 responseObserver.onCompleted()
-            } else {
-                responseObserver.onError(internal(e))
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                if (SourceErrors.isExpected(e)) {
+                    responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
+                    responseObserver.onCompleted()
+                } else {
+                    responseObserver.onError(internal(e))
+                }
             }
+        
         }
     }
 
@@ -352,49 +355,46 @@ class ExtensionServiceImpl(
         request: Sandbox.BrowseRequest,
         responseObserver: StreamObserver<Sandbox.SearchResponse>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val builder = Sandbox.SearchResponse.newBuilder()
-            when (val source = extension.source) {
-                is HttpSource -> {
-                    val page = runBlocking { source.getLatestUpdates(request.page) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.mangas.forEach { manga ->
-                        EntryModelCache.putManga(request.extensionId, manga)
-                        builder.addResults(toEntrySummary(manga))
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val builder = Sandbox.SearchResponse.newBuilder()
+                when (val source = extension.source) {
+                    is HttpSource -> {
+                        val page = runBlocking { source.getLatestUpdates(request.page) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.mangas.forEach { manga ->
+                            EntryModelCache.putManga(request.extensionId, manga)
+                            builder.addResults(toEntrySummary(manga))
+                        }
                     }
-                }
-                is AnimeHttpSource -> {
-                    val page = runBlocking { source.getLatestUpdates(request.page) }
-                    builder.setHasNextPage(page.hasNextPage)
-                    page.animes.forEach { anime ->
-                        EntryModelCache.putAnime(request.extensionId, anime)
-                        builder.addResults(toEntrySummaryAnime(anime))
+                    is AnimeHttpSource -> {
+                        val page = runBlocking { source.getLatestUpdates(request.page) }
+                        builder.setHasNextPage(page.hasNextPage)
+                        page.animes.forEach { anime ->
+                            EntryModelCache.putAnime(request.extensionId, anime)
+                            builder.addResults(toEntrySummaryAnime(anime))
+                        }
                     }
+
+                    is NovelPlugin -> builder.setHasNextPage(false)
+                    else -> throw IllegalStateException("extension ${request.extensionId} does not support latest updates")
                 }
+                responseObserver.onNext(builder.build())
+                responseObserver.onCompleted()
+            } catch (e: UnsupportedOperationException) {
 
-                is NovelPlugin -> builder.setHasNextPage(false)
-                else -> throw IllegalStateException("extension ${request.extensionId} does not support latest updates")
-            }
-            responseObserver.onNext(builder.build())
-            responseObserver.onCompleted()
-        } catch (e: UnsupportedOperationException) {
-
-            logger.info { "extension ${request.extensionId} has no latest-updates listing, returning empty page" }
-            responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            if (SourceErrors.isExpected(e)) {
+                logger.info { "extension ${request.extensionId} has no latest-updates listing, returning empty page" }
                 responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
                 responseObserver.onCompleted()
-            } else {
-                responseObserver.onError(internal(e))
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                if (SourceErrors.isExpected(e)) {
+                    responseObserver.onNext(Sandbox.SearchResponse.newBuilder().setHasNextPage(false).build())
+                    responseObserver.onCompleted()
+                } else {
+                    responseObserver.onError(internal(e))
+                }
             }
+        
         }
     }
 
@@ -434,40 +434,37 @@ class ExtensionServiceImpl(
         request: Sandbox.EntryRequest,
         responseObserver: StreamObserver<Sandbox.EntryDetails>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val details = when (val source = extension.source) {
-                is NovelPlugin -> toEntryDetailsNovel(source.parseNovel(request.sourceEntryId))
-                is AnimeHttpSource -> {
-                    val stub = animeStub(request.extensionId, request.sourceEntryId)
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val details = when (val source = extension.source) {
+                    is NovelPlugin -> toEntryDetailsNovel(source.parseNovel(request.sourceEntryId))
+                    is AnimeHttpSource -> {
+                        val stub = animeStub(request.extensionId, request.sourceEntryId)
 
-                    val details = runBlocking { source.getAnimeDetails(stub) }
-                    stub.mergeDetailsFrom(details)
-                    EntryModelCache.putAnime(request.extensionId, stub)
-                    toEntryDetailsAnime(stub)
-                }
-                is HttpSource -> {
-                    val stub = mangaStub(request.extensionId, request.sourceEntryId)
-                    val update = runBlocking {
-                        withEntryLock(request.extensionId, request.sourceEntryId) {
-                            source.getMangaUpdate(stub, emptyList(), fetchDetails = true, fetchChapters = false)
-                        }
+                        val details = runBlocking { source.getAnimeDetails(stub) }
+                        stub.mergeDetailsFrom(details)
+                        EntryModelCache.putAnime(request.extensionId, stub)
+                        toEntryDetailsAnime(stub)
                     }
-                    stub.mergeDetailsFrom(update.manga)
-                    EntryModelCache.putManga(request.extensionId, stub)
-                    toEntryDetails(stub)
+                    is HttpSource -> {
+                        val stub = mangaStub(request.extensionId, request.sourceEntryId)
+                        val update = runBlocking {
+                            withEntryLock(request.extensionId, request.sourceEntryId) {
+                                source.getMangaUpdate(stub, emptyList(), fetchDetails = true, fetchChapters = false)
+                            }
+                        }
+                        stub.mergeDetailsFrom(update.manga)
+                        EntryModelCache.putManga(request.extensionId, stub)
+                        toEntryDetails(stub)
+                    }
+                    else -> throw IllegalStateException("extension ${request.extensionId} has no details API")
                 }
-                else -> throw IllegalStateException("extension ${request.extensionId} has no details API")
+                responseObserver.onNext(details)
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
             }
-            responseObserver.onNext(details)
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        
         }
     }
 
@@ -481,40 +478,37 @@ class ExtensionServiceImpl(
         request: Sandbox.EntryRequest,
         responseObserver: StreamObserver<Sandbox.ChapterList>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        try {
-            val list = when (val source = extension.source) {
-                is NovelPlugin -> {
-                    val novel = source.parseNovel(request.sourceEntryId)
-                    val builder = Sandbox.ChapterList.newBuilder()
-                    novel.chapters.forEach { chapter -> builder.addChapters(toChapterSummaryNovel(chapter)) }
-                    builder.build()
-                }
-                is HttpSource -> {
-                    val stub = mangaStub(request.extensionId, request.sourceEntryId)
-                    val update = runBlocking {
-                        withEntryLock(request.extensionId, request.sourceEntryId) {
-                            source.getMangaUpdate(stub, emptyList(), fetchDetails = false, fetchChapters = true)
+        withExtension(request.extensionId, responseObserver) { extension ->    try {
+                val list = when (val source = extension.source) {
+                    is NovelPlugin -> {
+                        val novel = source.parseNovel(request.sourceEntryId)
+                        val builder = Sandbox.ChapterList.newBuilder()
+                        novel.chapters.forEach { chapter -> builder.addChapters(toChapterSummaryNovel(chapter)) }
+                        builder.build()
+                    }
+                    is HttpSource -> {
+                        val stub = mangaStub(request.extensionId, request.sourceEntryId)
+                        val update = runBlocking {
+                            withEntryLock(request.extensionId, request.sourceEntryId) {
+                                source.getMangaUpdate(stub, emptyList(), fetchDetails = false, fetchChapters = true)
+                            }
                         }
+                        val builder = Sandbox.ChapterList.newBuilder()
+                        update.chapters.forEach { chapter ->
+                            EntryModelCache.putChapter(request.extensionId, request.sourceEntryId, chapter)
+                            builder.addChapters(toChapterSummary(chapter))
+                        }
+                        builder.build()
                     }
-                    val builder = Sandbox.ChapterList.newBuilder()
-                    update.chapters.forEach { chapter ->
-                        EntryModelCache.putChapter(request.extensionId, request.sourceEntryId, chapter)
-                        builder.addChapters(toChapterSummary(chapter))
-                    }
-                    builder.build()
+                    else -> throw IllegalStateException("extension ${request.extensionId} has no chapter API")
                 }
-                else -> throw IllegalStateException("extension ${request.extensionId} has no chapter API")
+                responseObserver.onNext(list)
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
             }
-            responseObserver.onNext(list)
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        
         }
     }
 
@@ -542,31 +536,28 @@ class ExtensionServiceImpl(
         request: Sandbox.ChapterRequest,
         responseObserver: StreamObserver<Sandbox.TextContent>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        if (extension.contentType != ContentType.NOVEL) {
-            responseObserver.onError(unimplemented())
-            return
-        }
-        try {
-            val text = when (val source = extension.source) {
-                is NovelPlugin -> source.parseChapter(request.sourceChapterId)
-                is HttpSource -> runBlocking {
-                    val chapter = chapterStub(request.extensionId, request.sourceEntryId, request.sourceChapterId)
-                    NovelSources.chapterText(source, source.getPageList(chapter))
-                }
-                else -> throw IllegalStateException("extension ${request.extensionId} has no text API")
+        withExtension(request.extensionId, responseObserver) { extension ->    if (extension.contentType != ContentType.NOVEL) {
+                responseObserver.onError(unimplemented())
+                return
             }
-            responseObserver.onNext(
-                Sandbox.TextContent.newBuilder().setContent(text).setFormat("html").build(),
-            )
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+            try {
+                val text = when (val source = extension.source) {
+                    is NovelPlugin -> source.parseChapter(request.sourceChapterId)
+                    is HttpSource -> runBlocking {
+                        val chapter = chapterStub(request.extensionId, request.sourceEntryId, request.sourceChapterId)
+                        NovelSources.chapterText(source, source.getPageList(chapter))
+                    }
+                    else -> throw IllegalStateException("extension ${request.extensionId} has no text API")
+                }
+                responseObserver.onNext(
+                    Sandbox.TextContent.newBuilder().setContent(text).setFormat("html").build(),
+                )
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            }
+        
         }
     }
 
@@ -613,49 +604,46 @@ class ExtensionServiceImpl(
         request: Sandbox.ImageRequest,
         responseObserver: StreamObserver<Sandbox.ImageData>,
     ) {
-        val extension = registry.get(request.extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(request.extensionId))
-            return
-        }
-        val (client, headers) = when (val s = extension.source) {
-            is HttpSource -> s.client to s.headers
-            is AnimeHttpSource -> s.client to s.headers
-            // Browsers send the origin with a trailing slash; sites that check Referer expect that form.
-            is NovelPlugin -> NovelJsBridge.client to okhttp3.Headers.headersOf("Referer", s.site.trimEnd('/') + "/")
-            else -> {
-                responseObserver.onError(internal(IllegalStateException("extension ${request.extensionId} has no HTTP client")))
+        withExtension(request.extensionId, responseObserver) { extension ->    val (client, headers) = when (val s = extension.source) {
+                is HttpSource -> s.client to s.headers
+                is AnimeHttpSource -> s.client to s.headers
+                // Browsers send the origin with a trailing slash; sites that check Referer expect that form.
+                is NovelPlugin -> NovelJsBridge.client to okhttp3.Headers.headersOf("Referer", s.site.trimEnd('/') + "/")
+                else -> {
+                    responseObserver.onError(internal(IllegalStateException("extension ${request.extensionId} has no HTTP client")))
+                    return
+                }
+            }
+            try {
+                // Each image is held whole until sent, so cap how many are in flight.
+                imageFetches.acquire()
+            } catch (e: InterruptedException) {
+                responseObserver.onError(internal(e))
                 return
             }
-        }
-        try {
-            // Each image is held whole until sent, so cap how many are in flight.
-            imageFetches.acquire()
-        } catch (e: InterruptedException) {
-            responseObserver.onError(internal(e))
-            return
-        }
-        try {
-            val response = runBlocking {
-                val pageRequest = PageRequests.get(request.extensionId, request.imageUrl)
-                client.newCall(pageRequest ?: GET(request.imageUrl, headers)).awaitSuccess()
+            try {
+                val response = runBlocking {
+                    val pageRequest = PageRequests.get(request.extensionId, request.imageUrl)
+                    client.newCall(pageRequest ?: GET(request.imageUrl, headers)).awaitSuccess()
+                }
+                val data = response.use { resp ->
+                    val bytes = resp.body.bytes()
+                    val contentType = resp.header("Content-Type") ?: "image/jpeg"
+                    Sandbox.ImageData.newBuilder()
+                        // Wrapped, not copied: nothing else holds the array.
+                        .setData(UnsafeByteOperations.unsafeWrap(bytes))
+                        .setContentType(contentType)
+                        .build()
+                }
+                responseObserver.onNext(data)
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            } finally {
+                imageFetches.release()
             }
-            val data = response.use { resp ->
-                val bytes = resp.body.bytes()
-                val contentType = resp.header("Content-Type") ?: "image/jpeg"
-                Sandbox.ImageData.newBuilder()
-                    // Wrapped, not copied: nothing else holds the array.
-                    .setData(UnsafeByteOperations.unsafeWrap(bytes))
-                    .setContentType(contentType)
-                    .build()
-            }
-            responseObserver.onNext(data)
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
-        } finally {
-            imageFetches.release()
+        
         }
     }
 
@@ -664,19 +652,16 @@ class ExtensionServiceImpl(
         extensionId: String,
         block: (HttpSource) -> T,
     ) {
-        val extension = registry.get(extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(extensionId))
-            return
-        }
-        try {
-            val httpSource = extension.source as? HttpSource
-                ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an HttpSource")))
-            responseObserver.onNext(block(httpSource))
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        withExtension(extensionId, responseObserver) { extension ->    try {
+                val httpSource = extension.source as? HttpSource
+                    ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an HttpSource")))
+                responseObserver.onNext(block(httpSource))
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            }
+        
         }
     }
 
@@ -685,19 +670,16 @@ class ExtensionServiceImpl(
         extensionId: String,
         block: (AnimeHttpSource) -> T,
     ) {
-        val extension = registry.get(extensionId)
-        if (extension == null) {
-            responseObserver.onError(notFound(extensionId))
-            return
-        }
-        try {
-            val animeSource = extension.source as? AnimeHttpSource
-                ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an AnimeHttpSource")))
-            responseObserver.onNext(block(animeSource))
-            responseObserver.onCompleted()
-        } catch (e: Throwable) {
-            logExtensionFailure(e)
-            responseObserver.onError(internal(e))
+        withExtension(extensionId, responseObserver) { extension ->    try {
+                val animeSource = extension.source as? AnimeHttpSource
+                    ?: return responseObserver.onError(internal(IllegalStateException("extension $extensionId is not an AnimeHttpSource")))
+                responseObserver.onNext(block(animeSource))
+                responseObserver.onCompleted()
+            } catch (e: Throwable) {
+                logExtensionFailure(e)
+                responseObserver.onError(internal(e))
+            }
+        
         }
     }
 
