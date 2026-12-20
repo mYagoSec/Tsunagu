@@ -10,6 +10,7 @@ import org.koin.core.context.startKoin
 import org.koin.dsl.module
 import tsunagu.grpc.MemoStore
 import tsunagu.grpc.EntryModelCache
+import tsunagu.grpc.EntryOperationLocks
 import tsunagu.grpc.PageRequests
 import tsunagu.novel.PluginStorage
 import tsunagu.loader.Dex2JarConverter
@@ -30,6 +31,7 @@ internal fun bootstrap(extensionsDir: File, storageDir: File, novelEnabled: Bool
         PageRequests.clearExtension(extensionId)
         MemoStore.clearExtension(extensionId)
         PluginStorage.clearNamespace(extensionId)
+        EntryOperationLocks.clearExtension(extensionId)
     }
     registry.loadAll()
     return registry
