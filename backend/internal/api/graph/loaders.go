@@ -3,7 +3,11 @@ package graph
 import (
 	"context"
 	"database/sql"
+	"log"
 	"path/filepath"
+	"time"
+
+	"github.com/99designs/gqlgen/graphql"
 	"strings"
 
 	"github.com/vikstrous/dataloadgen"
@@ -81,6 +85,23 @@ func LoadersFromContext(ctx context.Context) *Loaders {
 	return l
 }
 
+func logLibraryLoaderQuery(ctx context.Context, loader string, keyCount int, started time.Time, err error) {
+	operation := graphql.GetOperationContext(ctx)
+	if operation == nil || (operation.OperationName != "Library" && operation.OperationName != "OrphanedDownloads") {
+		return
+	}
+	elapsed := time.Since(started)
+	if err == nil && elapsed < 100*time.Millisecond {
+		return
+	}
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("graphql_loader_perf operation=%s loader=%s keys=%d status=%s duration_ms=%d",
+		operation.OperationName, loader, keyCount, status, elapsed.Milliseconds())
+}
+
 func repeatErr(err error, n int) []error {
 	errs := make([]error, n)
 	for i := range errs {
@@ -104,7 +125,9 @@ func groupByKey[T any](keys []int64, rows []T, keyOf func(T) int64) [][]T {
 
 func chapterCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
 	return func(ctx context.Context, keys []int64) ([]int32, []error) {
+		started := time.Now()
 		rows, err := q.CountChaptersByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "ChapterCountByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]int32, len(keys)), repeatErr(err, len(keys))
 		}
@@ -122,7 +145,9 @@ func chapterCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([
 
 func unreadCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
 	return func(ctx context.Context, keys []int64) ([]int32, []error) {
+		started := time.Now()
 		rows, err := q.CountUnreadChaptersByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "UnreadCountByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]int32, len(keys)), repeatErr(err, len(keys))
 		}
@@ -140,7 +165,9 @@ func unreadCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]
 
 func downloadedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
 	return func(ctx context.Context, keys []int64) ([]int32, []error) {
+		started := time.Now()
 		rows, err := q.CountDownloadedChaptersByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "DownloadedCountByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]int32, len(keys)), repeatErr(err, len(keys))
 		}
@@ -158,7 +185,9 @@ func downloadedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64)
 
 func bookmarkedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
 	return func(ctx context.Context, keys []int64) ([]int32, []error) {
+		started := time.Now()
 		rows, err := q.CountBookmarkedChaptersByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "BookmarkedCountByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]int32, len(keys)), repeatErr(err, len(keys))
 		}
@@ -176,7 +205,9 @@ func bookmarkedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64)
 
 func tagsByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]string, []error) {
 	return func(ctx context.Context, keys []int64) ([][]string, []error) {
+		started := time.Now()
 		rows, err := q.ListTagsByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "TagsByMedia", len(keys), started, err)
 		if err != nil {
 			return make([][]string, len(keys)), repeatErr(err, len(keys))
 		}
@@ -194,7 +225,9 @@ func tagsByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]strin
 
 func genresByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]string, []error) {
 	return func(ctx context.Context, keys []int64) ([][]string, []error) {
+		started := time.Now()
 		rows, err := q.ListGenresByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "GenresByMedia", len(keys), started, err)
 		if err != nil {
 			return make([][]string, len(keys)), repeatErr(err, len(keys))
 		}
@@ -222,7 +255,9 @@ func progressByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]s
 
 func foldersByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]sqlcgen.Folder, []error) {
 	return func(ctx context.Context, keys []int64) ([][]sqlcgen.Folder, []error) {
+		started := time.Now()
 		rows, err := q.ListFoldersByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "FoldersByMedia", len(keys), started, err)
 		if err != nil {
 			return make([][]sqlcgen.Folder, len(keys)), repeatErr(err, len(keys))
 		}
@@ -251,7 +286,9 @@ func foldersByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]sq
 
 func nextUnreadByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.Chapter, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.Chapter, []error) {
+		started := time.Now()
 		rows, err := q.NextUnreadChapterByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "NextUnreadByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]*sqlcgen.Chapter, len(keys)), repeatErr(err, len(keys))
 		}
@@ -272,7 +309,9 @@ func nextUnreadByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*
 
 func latestChapterByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.Chapter, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.Chapter, []error) {
+		started := time.Now()
 		rows, err := q.LatestChapterByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "LatestChapterByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]*sqlcgen.Chapter, len(keys)), repeatErr(err, len(keys))
 		}
@@ -293,7 +332,9 @@ func latestChapterByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) (
 
 func extensionByIDBatchFn(q *sqlcgen.Queries) func(ctx context.Context, keys []int64) ([]*sqlcgen.Extension, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.Extension, []error) {
+		started := time.Now()
 		rows, err := q.GetExtensionsByIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "ExtensionByID", len(keys), started, err)
 		if err != nil {
 			return make([]*sqlcgen.Extension, len(keys)), repeatErr(err, len(keys))
 		}
@@ -433,7 +474,9 @@ func downloadedByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([
 
 func trackLinksByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]sqlcgen.TrackerLink, []error) {
 	return func(ctx context.Context, keys []int64) ([][]sqlcgen.TrackerLink, []error) {
+		started := time.Now()
 		rows, err := q.ListTrackerLinksByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "TrackLinksByMedia", len(keys), started, err)
 		if err != nil {
 			return make([][]sqlcgen.TrackerLink, len(keys)), repeatErr(err, len(keys))
 		}
@@ -453,7 +496,9 @@ func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int
 	return func(ctx context.Context, keys []int64) ([]*string, []error) {
 		out := make([]*string, len(keys))
 
+		mangaStarted := time.Now()
 		mangaRows, err := q.ListAnyDownloadedMangaPathsForMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "DownloadFolderPath.Manga", len(keys), mangaStarted, err)
 		if err != nil {
 			return out, repeatErr(err, len(keys))
 		}
@@ -464,7 +509,9 @@ func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int
 			}
 		}
 
+		novelStarted := time.Now()
 		novelRows, err := q.ListAnyDownloadedNovelPathsForMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "DownloadFolderPath.Novel", len(keys), novelStarted, err)
 		if err != nil {
 			return out, repeatErr(err, len(keys))
 		}
@@ -475,7 +522,9 @@ func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int
 			}
 		}
 
+		animeStarted := time.Now()
 		animeRows, err := q.ListAnyDownloadedAnimePathsForMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "DownloadFolderPath.Anime", len(keys), animeStarted, err)
 		if err != nil {
 			return out, repeatErr(err, len(keys))
 		}
@@ -510,7 +559,9 @@ func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int
 
 func metadataLinkByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.MetadataLink, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.MetadataLink, []error) {
+		started := time.Now()
 		rows, err := q.ListMetadataLinksByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "MetadataLinkByMedia", len(keys), started, err)
 		if err != nil {
 			return make([]*sqlcgen.MetadataLink, len(keys)), repeatErr(err, len(keys))
 		}
