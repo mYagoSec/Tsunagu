@@ -518,69 +518,49 @@ func trackLinksByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][
 
 func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*string, []error) {
 	return func(ctx context.Context, keys []int64) ([]*string, []error) {
+		started := time.Now()
+		rows, err := q.AnyDownloadedPathByMediaIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "DownloadFolderPath", len(keys), started, err)
 		out := make([]*string, len(keys))
-
-		mangaStarted := time.Now()
-		mangaRows, err := q.ListAnyDownloadedMangaPathsForMediaIDs(ctx, keys)
-		logProfiledLoaderQuery(ctx, "DownloadFolderPath.Manga", len(keys), mangaStarted, err)
 		if err != nil {
 			return out, repeatErr(err, len(keys))
 		}
-		manga := make(map[int64]string, len(mangaRows))
-		for _, r := range mangaRows {
-			if r.LocalPath.Valid {
-				manga[r.MediaID] = r.LocalPath.String
+
+		paths := make(map[int64]struct {
+			path        string
+			contentType string
+		}, len(rows))
+		for _, row := range rows {
+			if row.LocalPath.Valid && row.LocalPath.String != "" {
+				paths[row.MediaID] = struct {
+					path        string
+					contentType string
+				}{path: row.LocalPath.String, contentType: row.ContentType}
 			}
 		}
-
-		novelStarted := time.Now()
-		novelRows, err := q.ListAnyDownloadedNovelPathsForMediaIDs(ctx, keys)
-		logProfiledLoaderQuery(ctx, "DownloadFolderPath.Novel", len(keys), novelStarted, err)
-		if err != nil {
-			return out, repeatErr(err, len(keys))
-		}
-		novel := make(map[int64]string, len(novelRows))
-		for _, r := range novelRows {
-			if r.LocalPath.Valid {
-				novel[r.MediaID] = r.LocalPath.String
+		for i, key := range keys {
+			entry, ok := paths[key]
+			if !ok {
+				continue
 			}
-		}
-
-		animeStarted := time.Now()
-		animeRows, err := q.ListAnyDownloadedAnimePathsForMediaIDs(ctx, keys)
-		logProfiledLoaderQuery(ctx, "DownloadFolderPath.Anime", len(keys), animeStarted, err)
-		if err != nil {
-			return out, repeatErr(err, len(keys))
-		}
-		anime := make(map[int64]string, len(animeRows))
-		for _, r := range animeRows {
-			if r.LocalPath.Valid {
-				anime[r.MediaID] = r.LocalPath.String
-			}
-		}
-
-		for i, k := range keys {
-			switch {
-			case manga[k] != "":
-				var folder string
-				if archivePath, _, ok := localsource.ParseZipPagePath(manga[k]); ok {
+			var folder string
+			switch entry.contentType {
+			case "manga":
+				if archivePath, _, ok := localsource.ParseZipPagePath(entry.path); ok {
 					folder = filepath.Dir(archivePath)
 				} else {
-					folder = filepath.Dir(filepath.Dir(manga[k]))
+					folder = filepath.Dir(filepath.Dir(entry.path))
 				}
-				out[i] = &folder
-			case novel[k] != "":
-				folder := filepath.Dir(novel[k])
-				out[i] = &folder
-			case anime[k] != "":
-				folder := filepath.Dir(anime[k])
+			case "novel", "anime":
+				folder = filepath.Dir(entry.path)
+			}
+			if folder != "" {
 				out[i] = &folder
 			}
 		}
 		return out, nil
 	}
 }
-
 func metadataLinkByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.MetadataLink, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.MetadataLink, []error) {
 		started := time.Now()

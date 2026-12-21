@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	AnyDownloadedPathByMediaIDs(ctx context.Context, mediaIds []int64) ([]AnyDownloadedPathByMediaIDsRow, error)
 	AddGenreToMedia(ctx context.Context, arg AddGenreToMediaParams) error
 	AddMediaSyncAlias(ctx context.Context, arg AddMediaSyncAliasParams) error
 	AddMediaToFolder(ctx context.Context, arg AddMediaToFolderParams) error

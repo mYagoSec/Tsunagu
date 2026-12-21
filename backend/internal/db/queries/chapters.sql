@@ -182,6 +182,47 @@ SELECT media_id, local_path FROM (
   WHERE c.media_id IN (sqlc.slice('media_ids')) AND a.local_path IS NOT NULL AND a.local_path != ''
 ) WHERE rn = 1;
 
+-- name: AnyDownloadedPathByMediaIDs :many
+-- One read for every content type; preserve manga > novel > anime path priority.
+WITH target_media AS (
+  SELECT id FROM media WHERE id IN (sqlc.slice('media_ids'))
+),
+candidates AS (
+  SELECT c.media_id AS media_id, mp.local_path AS local_path, 'manga' AS content_type,
+         0 AS content_priority, mp.chapter_id AS chapter_order, mp.page_number AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN manga_pages mp ON mp.chapter_id = c.id
+  WHERE mp.local_path IS NOT NULL AND mp.local_path != ''
+
+  UNION ALL
+
+  SELECT c.media_id AS media_id, nc.local_path AS local_path, 'novel' AS content_type,
+         1 AS content_priority, nc.chapter_id AS chapter_order, 0 AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN novel_chapter_content nc ON nc.chapter_id = c.id
+  WHERE nc.local_path IS NOT NULL AND nc.local_path != ''
+
+  UNION ALL
+
+  SELECT c.media_id AS media_id, a.local_path AS local_path, 'anime' AS content_type,
+         2 AS content_priority, a.chapter_id AS chapter_order, 0 AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN anime_episode_streams a ON a.chapter_id = c.id
+  WHERE a.local_path IS NOT NULL AND a.local_path != ''
+),
+ranked AS (
+  SELECT media_id, local_path, content_type,
+         ROW_NUMBER() OVER (
+           PARTITION BY media_id
+           ORDER BY content_priority, chapter_order, item_order
+         ) AS rn
+  FROM candidates
+)
+SELECT media_id, local_path, content_type FROM ranked WHERE rn = 1;
+
 -- name: DeleteMangaPage :exec
 DELETE FROM manga_pages WHERE chapter_id = ? AND page_number = ?;
 
