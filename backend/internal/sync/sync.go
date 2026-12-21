@@ -1789,12 +1789,23 @@ func (s *Syncer) fetchChapterSummaries(ctx context.Context, c *sandbox.Client, p
 		}
 	}
 
+	return normalizeChapterSummaries(summaries), nil
+}
+
+// Resolve chapter numbers from their titles before inferring the source order.
+// Some extensions omit the numeric field even though their chapter titles contain
+// a reliable number; ordering the raw summaries first can reverse those lists
+// using only the fallback convention.
+func normalizeChapterSummaries(summaries []chapterSummary) []chapterSummary {
+	for i := range summaries {
+		summaries[i].Number = chapternum.Resolve(summaries[i].Number, summaries[i].Name)
+	}
 	if chaptersAreNewestFirst(summaries) {
 		for i, j := 0, len(summaries)-1; i < j; i, j = i+1, j-1 {
 			summaries[i], summaries[j] = summaries[j], summaries[i]
 		}
 	}
-	return summaries, nil
+	return summaries
 }
 
 func chaptersAreNewestFirst(s []chapterSummary) bool {
@@ -1891,10 +1902,6 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 	if err != nil {
 		return err
 	}
-	for i := range summaries {
-		summaries[i].Number = chapternum.Resolve(summaries[i].Number, summaries[i].Name)
-	}
-
 	txStarted := time.Now()
 	var beginDuration, bodyDuration, commitDuration time.Duration
 	var bodyStarted time.Time
