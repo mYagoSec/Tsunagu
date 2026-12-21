@@ -61,6 +61,12 @@ func logCoverCandidatePerf(mediaID int64, candidate coverCandidate, elapsed time
 		mediaID, candidate.kind, scheme, host, elapsed.Milliseconds(), status)
 }
 
+
+func logCoverSourcePerf(mediaID int64, source, status string, started time.Time) {
+	log.Printf("cover_source_perf media_id=%d source=%s status=%s duration_ms=%d",
+		mediaID, source, status, time.Since(started).Milliseconds())
+}
+
 type CoverProxyHandler struct {
 	Q             *sqlcgen.Queries
 	CoverCacheDir string
@@ -95,6 +101,7 @@ func (h *CoverProxyHandler) markFailed(key string) {
 }
 
 func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	idStr := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/proxy/cover/"), "/")
 	if idStr == "" {
 		http.Error(w, "expected /proxy/cover/{libraryEntryId}", http.StatusBadRequest)
@@ -120,6 +127,7 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !original && entry.CoverLocalPath.Valid && entry.CoverLocalPath.String != "" {
 		if serveCover(w, entry.CoverLocalPath.String) {
+			logCoverSourcePerf(entryID, "cover_local_path", "cache_hit", started)
 			return
 		}
 	}
@@ -135,11 +143,13 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		candidates = append(candidates, coverCandidate{kind: "metadata.cover_url", url: mc})
 	}
 	if len(candidates) == 0 {
+		logCoverSourcePerf(entryID, "none", "no_candidate", started)
 		http.Error(w, "no cover available for this entry", http.StatusNotFound)
 		return
 	}
 	candidates = publicCoverCandidates(candidates)
 	if len(candidates) == 0 {
+		logCoverSourcePerf(entryID, "none", "no_public_candidate", started)
 		http.Error(w, "no public cover available for this entry", http.StatusNotFound)
 		return
 	}
@@ -150,6 +160,7 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if original {
 		if p := freshCachedCover(h.CoverCacheDir, destName); p != "" && serveCover(w, p) {
+			logCoverSourcePerf(entryID, "original_cache", "cache_hit", started)
 			return
 		}
 	}
@@ -159,17 +170,21 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	failKey := destName + "\x00" + strings.Join(candidateURLs, "\x00")
 	if h.recentlyFailed(failKey) {
+		logCoverSourcePerf(entryID, "none", "recent_failure", started)
 		http.Error(w, "fetching cover failed", http.StatusBadGateway)
 		return
 	}
 	var localPath string
 	var fetchErr error
+	selectedSource := ""
+	fetchMethod := "direct"
 	sandboxCandidates := make([]coverCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		started := time.Now()
 		localPath, fetchErr = image.DownloadToFileWith(publicImageClient, candidate.url, h.CoverCacheDir, destName)
 		logCoverCandidatePerf(entryID, candidate, time.Since(started), fetchErr)
 		if fetchErr == nil {
+			selectedSource = candidate.kind
 			break
 		}
 		// If netguard blocked the resolved destination (including DNS resolving
@@ -188,6 +203,8 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				logCoverCandidatePerf(entryID, candidate, time.Since(started), sbErr)
 				if sbErr == nil {
 					localPath = p
+					selectedSource = candidate.kind
+					fetchMethod = "sandbox"
 					break
 				}
 				fetchErr = fmt.Errorf("%v; via extension: %w", fetchErr, sbErr)
@@ -195,6 +212,7 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if localPath == "" {
+		logCoverSourcePerf(entryID, "none", "fetch_error", started)
 		log.Printf("cover %d: %v", entryID, fetchErr)
 		h.markFailed(failKey)
 		http.Error(w, "fetching cover failed", http.StatusBadGateway)
@@ -209,8 +227,11 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !serveCover(w, localPath) {
+		logCoverSourcePerf(entryID, selectedSource, "read_error", started)
 		http.Error(w, "reading fetched cover failed", http.StatusInternalServerError)
+		return
 	}
+	logCoverSourcePerf(entryID, selectedSource, "downloaded_"+fetchMethod, started)
 }
 
 func serveCover(w http.ResponseWriter, path string) bool {

@@ -91,3 +91,27 @@ func TestPublicCoverCandidatesNormalizesSchemeRelativeAndSchemeLessURLs(t *testi
 		}
 	}
 }
+
+
+func TestLogCoverSourcePerfIdentifiesOriginWithoutLeakingURL(t *testing.T) {
+	output := captureCoverCandidateLog(t)
+	started := time.Now().Add(-125 * time.Millisecond)
+	logCoverSourcePerf(42, "cover_override", "downloaded_direct", started)
+	message := output.String()
+	for _, expected := range []string{
+		"cover_source_perf",
+		"media_id=42",
+		"source=cover_override",
+		"status=downloaded_direct",
+		"duration_ms=",
+	} {
+		if !strings.Contains(message, expected) {
+			t.Fatalf("expected log to contain %q, got %q", expected, message)
+		}
+	}
+	for _, private := range []string{"https://", "cover title", "token="} {
+		if strings.Contains(message, private) {
+			t.Fatalf("cover source log leaked %q: %q", private, message)
+		}
+	}
+}
