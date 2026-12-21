@@ -256,11 +256,13 @@ func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration
 	}
 }
 
-func (p *graphFieldProfile) logSlow() {
+func (p *graphFieldProfile) logSlowOrFailed() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for name, timing := range p.fields {
-		if timing.max < 250*time.Millisecond && timing.total < time.Second {
+		// A fast resolver failure is still actionable, especially when the
+		// surrounding GraphQL operation records errors but the field is not slow.
+		if timing.failures == 0 && timing.max < 250*time.Millisecond && timing.total < time.Second {
 			continue
 		}
 		log.Printf("graphql_field_perf operation=%s field=%s calls=%d total_ms=%d max_ms=%d failures=%d",
@@ -397,7 +399,7 @@ func withLoaders(q *sqlcgen.Queries, next http.Handler) http.Handler {
 		profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
 		ctx := context.WithValue(r.Context(), graphFieldProfileKey{}, profile)
 		ctx = graph.WithLoaders(ctx, q)
-		defer profile.logSlow()
+		defer profile.logSlowOrFailed()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

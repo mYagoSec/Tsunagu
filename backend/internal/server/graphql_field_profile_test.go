@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"log"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func TestGraphFieldProfileLogsActualOperationName(t *testing.T) {
 	} {
 		profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
 		profile.record(tc.operation, tc.field, 300*time.Millisecond, nil)
-		profile.logSlow()
+		profile.logSlowOrFailed()
 	}
 
 	message := output.String()
@@ -113,5 +114,25 @@ func TestGraphQLOperationPerfSkipsFastSuccessfulOperation(t *testing.T) {
 
 	if output.Len() != 0 {
 		t.Fatalf("fast successful operations should not create log noise, got %q", output.String())
+	}
+}
+
+func TestGraphFieldProfileLogsFastFailures(t *testing.T) {
+	previous := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
+	profile.record("About", "Query.about", 15*time.Millisecond, errors.New("setting read failed"))
+	profile.logSlowOrFailed()
+
+	message := output.String()
+	if !strings.Contains(message, "operation=About field=Query.about") ||
+		!strings.Contains(message, "failures=1") {
+		t.Fatalf("expected a fast failed About field in the profile log, got %q", message)
+	}
+	if strings.Contains(message, "setting read failed") {
+		t.Fatalf("profile logs must not expose resolver error details, got %q", message)
 	}
 }
