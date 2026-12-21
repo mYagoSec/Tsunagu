@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -194,7 +195,28 @@ func shouldProfileGraphQLOperation(operationName string) bool {
 	}
 }
 
-func logGraphQLOperationPerf(operation string, started time.Time, response *graphql.Response) {
+// databasePoolWaitDelta is process-wide: concurrent requests can contribute to
+// the window. It is a contention signal, not an attribution to this operation.
+func databasePoolWaitDelta(before, after sql.DBStats) (int64, time.Duration) {
+	waitCount := after.WaitCount - before.WaitCount
+	if waitCount < 0 {
+		waitCount = 0
+	}
+	waitDuration := after.WaitDuration - before.WaitDuration
+	if waitDuration < 0 {
+		waitDuration = 0
+	}
+	return waitCount, waitDuration
+}
+
+func databasePoolSnapshot(db *sql.DB) sql.DBStats {
+	if db == nil {
+		return sql.DBStats{}
+	}
+	return db.Stats()
+}
+
+func logGraphQLOperationPerf(operation string, started time.Time, response *graphql.Response, poolBefore, poolAfter sql.DBStats) {
 	if response == nil {
 		return
 	}
@@ -207,8 +229,10 @@ func logGraphQLOperationPerf(operation string, started time.Time, response *grap
 	if status == "success" && elapsed < 250*time.Millisecond {
 		return
 	}
-	log.Printf("graphql_operation_perf operation=%s duration_ms=%d status=%s errors=%d",
-		operation, elapsed.Milliseconds(), status, errorCount)
+	waitCount, waitDuration := databasePoolWaitDelta(poolBefore, poolAfter)
+	log.Printf("graphql_operation_perf operation=%s duration_ms=%d status=%s errors=%d db_open=%d db_in_use=%d db_idle=%d db_wait_count_window=%d db_wait_ms_window=%d",
+		operation, elapsed.Milliseconds(), status, errorCount, poolAfter.OpenConnections,
+		poolAfter.InUse, poolAfter.Idle, waitCount, waitDuration.Milliseconds())
 }
 
 func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration, err error) {
@@ -260,10 +284,12 @@ func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 			return next(ctx)
 		}
 		started := time.Now()
+		poolBefore := databasePoolSnapshot(resolver.DB)
 		responseHandler := next(ctx)
 		return func(ctx context.Context) *graphql.Response {
 			response := responseHandler(ctx)
-			logGraphQLOperationPerf(operation, started, response)
+			poolAfter := databasePoolSnapshot(resolver.DB)
+			logGraphQLOperationPerf(operation, started, response, poolBefore, poolAfter)
 			return response
 		}
 	})
