@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -26,6 +27,21 @@ import (
 type coverCandidate struct {
 	kind string
 	url  string
+}
+
+// publicCoverCandidates rejects local/private targets before either the direct
+// HTTP client or an extension sandbox can try to fetch them.
+func publicCoverCandidates(candidates []coverCandidate) []coverCandidate {
+	filtered := make([]coverCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		parsed, ok := publicHTTPURL(candidate.url)
+		if !ok {
+			continue
+		}
+		candidate.url = parsed.String()
+		filtered = append(filtered, candidate)
+	}
+	return filtered
 }
 
 func logCoverCandidatePerf(mediaID int64, candidate coverCandidate, elapsed time.Duration, err error) {
@@ -122,6 +138,11 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no cover available for this entry", http.StatusNotFound)
 		return
 	}
+	candidates = publicCoverCandidates(candidates)
+	if len(candidates) == 0 {
+		http.Error(w, "no public cover available for this entry", http.StatusNotFound)
+		return
+	}
 
 	destName := strconv.FormatInt(entryID, 10)
 	if original {
@@ -143,18 +164,25 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var localPath string
 	var fetchErr error
+	sandboxCandidates := make([]coverCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		started := time.Now()
-		localPath, fetchErr = image.DownloadToFile(candidate.url, h.CoverCacheDir, destName)
+		localPath, fetchErr = image.DownloadToFileWith(publicImageClient, candidate.url, h.CoverCacheDir, destName)
 		logCoverCandidatePerf(entryID, candidate, time.Since(started), fetchErr)
 		if fetchErr == nil {
 			break
 		}
+		// If netguard blocked the resolved destination (including DNS resolving
+		// to a private IP), never retry the same target through the sandbox.
+		if !errors.Is(fetchErr, netguard.ErrBlocked) {
+			sandboxCandidates = append(sandboxCandidates, candidate)
+		}
 	}
-	// direct fetch skips the extension, so Cloudflare-gated covers always fail it
-	if localPath == "" && h.Sc != nil && entry.ExtensionID.Valid {
+	// Direct fetch skips the extension, so Cloudflare-gated public covers can
+	// still fall back to the source's sandbox client.
+	if localPath == "" && h.Sc != nil && entry.ExtensionID.Valid && len(sandboxCandidates) > 0 {
 		if ext, extErr := h.Q.GetExtension(ctx, entry.ExtensionID.Int64); extErr == nil {
-			for _, candidate := range candidates {
+			for _, candidate := range sandboxCandidates {
 				started := time.Now()
 				p, sbErr := h.fetchViaSandbox(ctx, ext.PackageName, candidate.url, destName)
 				logCoverCandidatePerf(entryID, candidate, time.Since(started), sbErr)
