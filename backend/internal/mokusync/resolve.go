@@ -38,7 +38,7 @@ func (e *Engine) ProjectPending(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	applied := 0
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, "project_pending", func(tx *sql.Tx) error {
 		if _, err := e.capture(ctx, tx); err != nil {
 			return err
 		}

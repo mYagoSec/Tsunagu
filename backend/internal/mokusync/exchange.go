@@ -78,7 +78,7 @@ func (e *Engine) Serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 
 func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	resp := ExchangeResponse{Node: e.node, Name: e.Name()}
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, "serve_exchange", func(tx *sql.Tx) error {
 		mine, err := versionVector(ctx, tx)
 		if err != nil {
 			return err
@@ -157,7 +157,7 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if resp.Node != peerNode {
 			return fmt.Errorf("peer answered as %s, expected %s", resp.Node, peerNode)
 		}
-		err = e.write(ctx, func(tx *sql.Tx) error {
+		err = e.write(ctx, "apply_peer_exchange", func(tx *sql.Tx) error {
 			if err := e.apply(ctx, tx, resp.Ops); err != nil {
 				return err
 			}
