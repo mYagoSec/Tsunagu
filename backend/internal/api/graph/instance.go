@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+
+	"github.com/99designs/gqlgen/graphql"
 	"sync"
 
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -15,6 +17,15 @@ import (
 const keyInstanceID = "instance_id"
 
 var instanceMu sync.Mutex
+
+// aboutRequestsInstanceID avoids touching SQLite when a GraphQL client does not
+// select instanceId. FieldRequested respects fragments and @skip/@include.
+func aboutRequestsInstanceID(ctx context.Context) bool {
+	if !graphql.HasOperationContext(ctx) || graphql.GetFieldContext(ctx) == nil {
+		return false
+	}
+	return graphql.FieldRequested(ctx, "instanceId")
+}
 
 // instanceID returns this server's permanent id, creating it the first time a client asks.
 func (r *Resolver) instanceID(ctx context.Context) (string, error) {

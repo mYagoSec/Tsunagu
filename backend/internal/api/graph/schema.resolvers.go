@@ -1591,9 +1591,13 @@ func (r *queryResolver) MediaAutomationOverrides(ctx context.Context) ([]*model.
 }
 
 func (r *queryResolver) About(ctx context.Context) (*model.AboutServer, error) {
-	id, err := r.instanceID(ctx)
-	if err != nil {
-		return nil, err
+	var id string
+	if aboutRequestsInstanceID(ctx) {
+		var err error
+		id, err = r.instanceID(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &model.AboutServer{Name: r.serverName(), Version: r.Version, BuildTime: r.BuildTime, InstanceID: id}, nil
 }
