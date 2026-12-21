@@ -185,6 +185,15 @@ type graphFieldProfile struct {
 	fields    map[string]*graphFieldTiming
 }
 
+func shouldProfileGraphQLOperation(operationName string) bool {
+	switch operationName {
+	case "Library", "OrphanedDownloads", "Media":
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -222,12 +231,12 @@ func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 	srv := handler.NewDefaultServer(graph.NewExecutableSchema(graph.Config{Resolvers: resolver}))
 	srv.Use(extension.FixedComplexityLimit(8000))
 	srv.SetErrorPresenter(sandboxErrorPresenter)
-	// Library requests fan out into several batched DataLoaders. Aggregate timings
-	// by GraphQL field so one slow batch is visible without emitting one log line
-	// for every media item.
+	// Library and detail requests fan out into batched DataLoaders. Aggregate
+	// timings by GraphQL field so slow batches and resolvers are visible without
+	// emitting one log line for every media item.
 	srv.AroundFields(func(ctx context.Context, next graphql.Resolver) (interface{}, error) {
 		operation := graphql.GetOperationContext(ctx)
-		if operation == nil || (operation.OperationName != "Library" && operation.OperationName != "OrphanedDownloads") {
+		if operation == nil || !shouldProfileGraphQLOperation(operation.OperationName) {
 			return next(ctx)
 		}
 		started := time.Now()
