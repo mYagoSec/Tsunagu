@@ -982,3 +982,33 @@ func (q *Queries) UpdateSourcelessMedia(ctx context.Context, arg UpdateSourceles
 	)
 	return i, err
 }
+
+
+const updateMetadataCoverPath = `-- name: UpdateMetadataCoverPath :exec
+UPDATE media
+SET cover_path = NULLIF(?1, ''),
+    cover_local_path = CASE
+        WHEN ?2 THEN NULL
+        ELSE cover_local_path
+    END
+WHERE id = ?3
+  AND (cover_override IS NULL OR cover_override = '')
+  AND (cover_path IS NULL OR cover_path = '' OR cover_path = ?4)
+`
+
+type UpdateMetadataCoverPathParams struct {
+	CoverPath        string `json:"cover_path"`
+	ClearLocalCache  bool   `json:"clear_local_cache"`
+	ID               int64  `json:"id"`
+	PreviousCoverPath string `json:"previous_cover_path"`
+}
+
+func (q *Queries) UpdateMetadataCoverPath(ctx context.Context, arg UpdateMetadataCoverPathParams) error {
+	_, err := q.db.ExecContext(ctx, updateMetadataCoverPath,
+		arg.CoverPath,
+		arg.ClearLocalCache,
+		arg.ID,
+		arg.PreviousCoverPath,
+	)
+	return err
+}

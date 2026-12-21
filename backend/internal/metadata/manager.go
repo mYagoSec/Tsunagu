@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,6 +379,75 @@ func (m *Manager) fetchMalID(ctx context.Context, mediaID int64) (int, error) {
 	return mal, nil
 }
 
+
+// metadataCoverURL returns the currently preferred metadata cover, if any.
+func metadataCoverURL(ctx context.Context, q *sqlcgen.Queries, mediaID int64) (string, error) {
+	cover, err := q.GetMediaMetadataCover(ctx, mediaID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return cover, nil
+}
+
+// isProxyCoverCachePath distinguishes the backend's replaceable per-title cover
+// cache from imported/local cover files, which must not be discarded on refresh.
+func isProxyCoverCachePath(path string, mediaID int64) bool {
+	if path == "" {
+		return false
+	}
+	base := filepath.Base(path)
+	for _, ext := range []string{".jpg", ".png", ".webp", ".gif"} {
+		if base == fmt.Sprintf("%d%s", mediaID, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshMetadataCoverCache updates only a cover_path that is empty or still
+// equals the previous metadata-derived URL. Explicit source covers and user
+// overrides are never replaced. Imported Moku archive covers are retained.
+func refreshMetadataCoverCache(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	mediaID int64,
+	previousCover string,
+	currentCover string,
+	updated sqlcgen.Medium,
+) (sqlcgen.Medium, error) {
+	media, err := q.GetMedia(ctx, mediaID)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("read media %d before refreshing metadata cover: %w", mediaID, err)
+	}
+	if media.CoverOverride.Valid && strings.TrimSpace(media.CoverOverride.String) != "" {
+		return updated, nil
+	}
+	if media.CoverPath.Valid && media.CoverPath.String != "" && media.CoverPath.String != previousCover {
+		return updated, nil
+	}
+
+	clearLocalCache := media.CoverLocalPath.Valid &&
+		isProxyCoverCachePath(media.CoverLocalPath.String, mediaID)
+	if err := q.UpdateMetadataCoverPath(ctx, sqlcgen.UpdateMetadataCoverPathParams{
+		CoverPath:         currentCover,
+		ClearLocalCache:   clearLocalCache,
+		ID:                mediaID,
+		PreviousCoverPath: previousCover,
+	}); err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("refresh metadata cover for media %d: %w", mediaID, err)
+	}
+	// GapFillMediaMetadata ran before the metadata link was upserted; refresh the
+	// returned row so the GraphQL response reflects the cache/source we kept.
+	media, err = q.GetMedia(ctx, mediaID)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("reload media %d after refreshing metadata cover: %w", mediaID, err)
+	}
+	return media, nil
+}
+
 func (m *Manager) applyCandidate(ctx context.Context, mediaID int64, provider string, c Candidate, confidence float64, locked bool) (sqlcgen.Medium, error) {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -385,6 +455,11 @@ func (m *Manager) applyCandidate(ctx context.Context, mediaID int64, provider st
 	}
 	defer tx.Rollback()
 	qtx := m.q.WithTx(tx)
+
+	previousMetadataCover, err := metadataCoverURL(ctx, qtx, mediaID)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("read previous metadata cover for media %d: %w", mediaID, err)
+	}
 
 	updated, err := qtx.GapFillMediaMetadata(ctx, sqlcgen.GapFillMediaMetadataParams{
 		Description: c.Description,
@@ -437,6 +512,16 @@ func (m *Manager) applyCandidate(ctx context.Context, mediaID int64, provider st
 		Locked:      b2i(locked),
 	}); err != nil {
 		return sqlcgen.Medium{}, err
+	}
+	currentMetadataCover, err := metadataCoverURL(ctx, qtx, mediaID)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("read updated metadata cover for media %d: %w", mediaID, err)
+	}
+	if currentMetadataCover != previousMetadataCover {
+		updated, err = refreshMetadataCoverCache(ctx, qtx, mediaID, previousMetadataCover, currentMetadataCover, updated)
+		if err != nil {
+			return sqlcgen.Medium{}, err
+		}
 	}
 	if err := titles.SetMetadataNames(ctx, qtx, mediaID, provider, c.Names); err != nil {
 		return sqlcgen.Medium{}, err

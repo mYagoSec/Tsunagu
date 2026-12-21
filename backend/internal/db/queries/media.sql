@@ -178,3 +178,17 @@ DELETE FROM media WHERE id IN (
     LIMIT 500
 )
 RETURNING id;
+
+
+-- name: UpdateMetadataCoverPath :exec
+-- A metadata-derived cover may be refreshed, but never replace an explicit
+-- source cover or a user-selected override.
+UPDATE media
+SET cover_path = NULLIF(sqlc.arg('cover_path'), ''),
+    cover_local_path = CASE
+        WHEN sqlc.arg('clear_local_cache') THEN NULL
+        ELSE cover_local_path
+    END
+WHERE id = sqlc.arg('id')
+  AND (cover_override IS NULL OR cover_override = '')
+  AND (cover_path IS NULL OR cover_path = '' OR cover_path = sqlc.arg('previous_cover_path'));
