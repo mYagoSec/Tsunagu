@@ -137,11 +137,13 @@ class ExtensionServiceImpl(
         responseObserver: StreamObserver<Sandbox.ExtensionList>,
     ) {
         try {
+            val batchStarted = System.nanoTime()
             val dispatcher = Dispatchers.IO.limitedParallelism(8)
             val results = runBlocking {
                 request.extensionsList.map { toLoad ->
                     async(dispatcher) {
-                        toLoad to runCatching {
+                        val extensionStarted = System.nanoTime()
+                        val result = runCatching {
                             registry.installAndUse(
                                 File(toLoad.jarPath),
                                 toLoad.extensionId,
@@ -150,11 +152,21 @@ class ExtensionServiceImpl(
                                 loaded.sources.map { source -> toExtensionProto(loaded.copy(source = source)) }
                             }
                         }
+                        Triple(toLoad, result, (System.nanoTime() - extensionStarted) / 1_000_000)
                     }
                 }.map { it.await() }
             }
+            val succeeded = results.count { it.second.isSuccess }
+            val failed = results.size - succeeded
+            val slowest = results.sortedByDescending { it.third }.take(5)
+                .joinToString(",") { "${it.first.extensionId}:${it.third}ms" }
+            logger.info {
+                "load_extensions_perf stage=batch_total duration_ms=${(System.nanoTime() - batchStarted) / 1_000_000} " +
+                    "extensions=${results.size} succeeded=$succeeded failed=$failed slowest=[$slowest]"
+            }
+
             val builder = Sandbox.ExtensionList.newBuilder()
-            results.forEach { (toLoad, result) ->
+            results.forEach { (toLoad, result, _) ->
                 result.onSuccess { messages -> messages.forEach { builder.addExtensions(it) } }
                     .onFailure { e -> logger.error(e) { "failed to load extension ${toLoad.extensionId}" } }
             }
