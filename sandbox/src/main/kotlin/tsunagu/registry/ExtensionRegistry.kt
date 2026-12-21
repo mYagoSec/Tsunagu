@@ -222,9 +222,9 @@ class ExtensionRegistry(
             "sandbox_registry_perf stage=package_index duration_ms=${(System.nanoTime() - indexStarted) / 1_000_000} files=${packaged.size} indexed=$indexed failures=$failures max_file_ms=${maxPeekNanos / 1_000_000}",
         )
 
+        var indexedNovel = 0
         if (novelEnabled) {
             val novelStarted = System.nanoTime()
-            var indexedNovel = 0
             val novelFiles = extensionsDir.listFiles { file -> file.extension == "js" }.orEmpty()
             novelFiles.forEach { file ->
                 val named = renameSideload(file)
@@ -237,7 +237,7 @@ class ExtensionRegistry(
         }
 
         println(
-            "sandbox_registry_perf stage=load_all_total duration_ms=${(System.nanoTime() - totalStarted) / 1_000_000} indexed=${indexed + if (novelEnabled) pendingFiles.size - indexed else 0}",
+            "sandbox_registry_perf stage=load_all_total duration_ms=${(System.nanoTime() - totalStarted) / 1_000_000} indexed=${indexed + indexedNovel}",
         )
     }
 
