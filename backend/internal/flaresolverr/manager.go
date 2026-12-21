@@ -634,7 +634,7 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 	alreadyRunning := m.cmd != nil
 	m.mu.Unlock()
 	if !alreadyRunning && m.pingLocal(ctx) {
-		err := fmt.Errorf("port %d is already serving FlareSolverr; close it or switch to External mode", m.port)
+		err := fmt.Errorf("another service is using the managed FlareSolverr port but could not be verified; close it or switch to External mode")
 		m.setErr(err.Error())
 		return err
 	}
