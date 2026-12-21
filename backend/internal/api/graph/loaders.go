@@ -85,9 +85,21 @@ func LoadersFromContext(ctx context.Context) *Loaders {
 	return l
 }
 
+func shouldProfileGraphQLLoaderOperation(operationName string) bool {
+	switch operationName {
+	case "Library", "OrphanedDownloads", "Media", "Chapters", "SyncChapters":
+		return true
+	default:
+		return false
+	}
+}
+
 func logProfiledLoaderQuery(ctx context.Context, loader string, keyCount int, started time.Time, err error) {
+	if !graphql.HasOperationContext(ctx) {
+		return
+	}
 	operation := graphql.GetOperationContext(ctx)
-	if operation == nil || (operation.OperationName != "Library" && operation.OperationName != "OrphanedDownloads" && operation.OperationName != "Media") {
+	if operation == nil || !shouldProfileGraphQLLoaderOperation(operation.OperationName) {
 		return
 	}
 	elapsed := time.Since(started)
@@ -378,7 +390,9 @@ func mediaByIDFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.
 
 func progressByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]*sqlcgen.ReadingProgress, []error) {
 	return func(ctx context.Context, keys []int64) ([]*sqlcgen.ReadingProgress, []error) {
+		started := time.Now()
 		rows, err := q.ListReadingProgressByChapterIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "ProgressByChapter", len(keys), started, err)
 		if err != nil {
 			return make([]*sqlcgen.ReadingProgress, len(keys)), repeatErr(err, len(keys))
 		}
@@ -420,7 +434,9 @@ func latestDownloadByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64
 
 func downloadedPagesByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
 	return func(ctx context.Context, keys []int64) ([]int32, []error) {
+		started := time.Now()
 		rows, err := q.CountDownloadedPagesByChapterIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "DownloadedPagesByChapter", len(keys), started, err)
 		if err != nil {
 			return make([]int32, len(keys)), repeatErr(err, len(keys))
 		}
@@ -440,7 +456,9 @@ func downloadedByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([
 	return func(ctx context.Context, keys []int64) ([]bool, []error) {
 		has := make(map[int64]bool, len(keys))
 
+		pagesStarted := time.Now()
 		pages, err := q.CountDownloadedPagesByChapterIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "DownloadedByChapter.Pages", len(keys), pagesStarted, err)
 		if err != nil {
 			return make([]bool, len(keys)), repeatErr(err, len(keys))
 		}
@@ -450,7 +468,9 @@ func downloadedByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([
 			}
 		}
 
+		novelsStarted := time.Now()
 		novels, err := q.ListDownloadedNovelContentByChapterIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "DownloadedByChapter.Novels", len(keys), novelsStarted, err)
 		if err != nil {
 			return make([]bool, len(keys)), repeatErr(err, len(keys))
 		}
@@ -458,7 +478,9 @@ func downloadedByChapterFn(q *sqlcgen.Queries) func(context.Context, []int64) ([
 			has[r.ChapterID] = true
 		}
 
+		streamsStarted := time.Now()
 		streams, err := q.ListDownloadedEpisodeStreamsByChapterIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "DownloadedByChapter.Streams", len(keys), streamsStarted, err)
 		if err != nil {
 			return make([]bool, len(keys)), repeatErr(err, len(keys))
 		}

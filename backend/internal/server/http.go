@@ -187,7 +187,7 @@ type graphFieldProfile struct {
 
 func shouldProfileGraphQLOperation(operationName string) bool {
 	switch operationName {
-	case "Library", "OrphanedDownloads", "Media":
+	case "Library", "OrphanedDownloads", "Media", "Chapters", "SyncChapters":
 		return true
 	default:
 		return false

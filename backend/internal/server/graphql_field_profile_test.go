@@ -51,6 +51,8 @@ func TestShouldProfileGraphQLOperation(t *testing.T) {
 		{name: "Library", want: true},
 		{name: "OrphanedDownloads", want: true},
 		{name: "Media", want: true},
+		{name: "SyncChapters", want: true},
+		{name: "Chapters", want: true},
 		{name: "Search", want: false},
 		{name: "PopularManga", want: false},
 		{name: "", want: false},
