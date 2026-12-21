@@ -180,13 +180,17 @@ type graphFieldTiming struct {
 }
 
 type graphFieldProfile struct {
-	mu     gosync.Mutex
-	fields map[string]*graphFieldTiming
+	mu        gosync.Mutex
+	operation string
+	fields    map[string]*graphFieldTiming
 }
 
-func (p *graphFieldProfile) record(name string, elapsed time.Duration, err error) {
+func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.operation == "" {
+		p.operation = operation
+	}
 	entry := p.fields[name]
 	if entry == nil {
 		entry = &graphFieldTiming{}
@@ -209,8 +213,8 @@ func (p *graphFieldProfile) logSlow() {
 		if timing.max < 250*time.Millisecond && timing.total < time.Second {
 			continue
 		}
-		log.Printf("graphql_field_perf operation=Library field=%s calls=%d total_ms=%d max_ms=%d failures=%d",
-			name, timing.calls, timing.total.Milliseconds(), timing.max.Milliseconds(), timing.failures)
+		log.Printf("graphql_field_perf operation=%s field=%s calls=%d total_ms=%d max_ms=%d failures=%d",
+			p.operation, name, timing.calls, timing.total.Milliseconds(), timing.max.Milliseconds(), timing.failures)
 	}
 }
 
@@ -234,7 +238,7 @@ func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 				if field.Object != "" {
 					name = field.Object + "." + name
 				}
-				profile.record(name, time.Since(started), err)
+				profile.record(operation.OperationName, name, time.Since(started), err)
 			}
 		}
 		return result, err
