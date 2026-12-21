@@ -137,14 +137,14 @@ RETURNING *;
 
 -- name: UpdateSourcelessMedia :one
 UPDATE media SET
-    title = ?,
+    title = sqlc.arg('title'),
     cover_local_path = CASE
         WHEN (cover_override IS NULL OR cover_override = '')
          AND sqlc.narg('cover_path') IS NOT NULL
          AND sqlc.narg('cover_path') IS NOT cover_path
         THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(sqlc.narg('cover_path'), cover_path)
-WHERE id = ?
+WHERE id = sqlc.arg('id')
 RETURNING *;
 
 -- name: UpdateLocalMedia :one
