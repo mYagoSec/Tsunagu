@@ -126,3 +126,48 @@
 - Moku Desktop Validation run `50809569826`: **completed/success**. Windows Test Installer run `50809569788`: **completed/success**. The installer workflow compiled the pinned Tsunagu fork revision `3278274e13de13a6c6cec39cd218ed0677707bbd`, built its sandbox JAR, downloaded and validated the Java runtime, built Tauri/NSIS, and uploaded the installer successfully.
 - Artifact ID `17442606197`, name `Moku-Test-Windows-x64-c36e3653981a843b0faabdbb3055d770efaa897c`, ZIP size 124,674,816 bytes. ZIP integrity check passed and it contains exactly one installer: `Moku Test_0.16.0_x64-setup.exe` (124,938,917 bytes). Extracted Setup SHA-256: `1b1b1bd8311269c1342c6644eb5eb57552e3ae1e2c0db99382e5a5cd8addf031`. Artifact ZIP SHA-256: `0aa1b667be473cc2b27e40e0fb7c95c5afdadd8addc292785e54950dc44715e3`. The executable's MZ/PE signatures were checked.
 - This is an isolated Moku Test candidate, not a production release. No user profile/database was accessed during CI. Runtime speed improvements and the current cover/reader behavior still require the user's Windows test with the isolated data directory; do not mark them resolved from CI alone.
+
+
+## Atualização de continuidade — retorno do usuário e melhorias posteriores (21/12/2026)
+
+- No teste manual do candidato `c36e365`, o usuário informou que a Biblioteca abriu normalmente, as capas estavam corretas e conseguiu ler capítulos nas obras testadas. Um título isolado foi lento. Leitor e capas ficam como **não reproduzidos nessa sessão / monitorar**, sem declarar resolução geral.
+- O problema que continuou perceptível foi o Popular: carregou a primeira fileira e parte da segunda, mas a terceira continuou ausente após espera. Não houve novo JSON nem Backend Log, então não há medição pós-correção.
+- Moku recebeu os commits `87f93c6`/`a57c980` (migração via busca global e exclusão da fonte ativa), `8e0986f` (membership/pastas), `dac5796` (pesquisa global de capas, somente override), `c8cee36` (activity heatmap/feed) e `ed892d6` (relatório de saúde/feedback de pesquisa). Os validations `50824810097` até `50828646634` concluíram success.
+- Nova inspeção identificou que `Search.svelte` marcava os primeiros 50 Popular cards com prioridade positiva, e `Thumbnail.svelte` traduz qualquer valor positivo para `fetchpriority=high`. Isso pode fazer muitas capas disputarem prioridade alta. Moku `d63c4868` limita prioridade alta às primeiras oito capas via helper testável; `ffa95cf8` adiciona testes; `7b61ea51` usa o helper na grade. É uma otimização de prioridade de requisição, não uma redução do número de downloads; precisa de comparação de runtime.
+- Tsunagu `57f6e050` corrige contagem total para contar todos os registros de capítulo e mantém a lógica de unread agrupada por número; teste de DB adicionado/atualizado. Push e PR CI `50825052126`/`50825065639` terminaram success.
+- Moku workflow de teste isolado agora fixa Tsunagu em `57f6e050` (`dff04b62`). Windows Test Installer run `50829998901` estava in_progress na última checagem; confirmar a conclusão, os steps e o conteúdo do artifact antes de qualquer entrega.
+- Sem novo Setup entregue nesta atualização. Não apagar nem alterar `cover_override`, `cover_path`, `cover_local_path`, URLs persistidas, biblioteca ou dados de progresso. Continuar pedindo um JSON de Performance e Backend Log da mesma sessão somente quando o usuário fizer novo teste integrado.
+
+## Popular — ajuste adicional de justiça entre lotes (21/12/2026)
+
+- `Search.svelte` organizava fontes em lotes de 20 e terminava até três páginas de cada lote antes de avançar. Isso criava uma barreira: respostas lentas dentro das primeiras 20 podiam atrasar a entrada de fontes subsequentes, apesar da publicação progressiva dos resultados.
+- Moku `1c2af268` define `POPULAR_SOURCE_BATCH_SIZE=8`; `ab1e6960` consome a política em `Search.svelte`; `ee720c7a` acrescenta teste. Mantém quatro workers e todos os checkpoints/páginas por fonte. Não aborta fontes lentas nem altera dados/cache.
+- Moku Desktop Validation run `50831463763` no HEAD `ee720c7a` estava in_progress; validar resultados completos antes de declarar verde.
+- Windows Test Installer run `50829998901` (Moku `dff04b62`, Tsunagu pin `57f6e05`) avançou para `Build isolated Windows desktop app`, mas continuava in_progress e sem artifact na consulta. Este candidato não incorpora o novo lote de oito fontes.
+- Tsunagu CI run `50830349838`: sandbox success; backend build/vet/test concluídos e cross-compile em execução. A PR #1 segue aberta como draft.
+- Próximo teste: comparar o Popular com pool equivalente em cache frio/quente, registrar primeira resposta/cartão/capa e as primeiras três fileiras, além de identificar fontes lentas. Não declarar melhoria sem o JSON de desempenho e Backend Log da mesma sessão.
+
+## Migração — inventário de capítulos limitado aos candidatos visíveis (21/12/2026)
+
+- `99126966`: adiciona `eager` a `ChapterCompleteness`; no modo migração, `IntersectionObserver` agenda inventário de capítulos apenas nos cards próximos ao viewport, com prioridade background. O serviço `loadChapterInventory` já limita background a uma tarefa concorrente, mantém limite total de três e compartilha cache de 15 min.
+- `2101ee8d`: foco em card com inventário background em fila inscreve um consumidor interativo da mesma chave para promover a tarefa, sem duplicar a consulta.
+- CI Moku `50831750258` falhou com `Expected 2 arguments, but got 1` porque o markup não passava `eager` à action. Corrigido em `4039d33c` com `use:observeUserInterest={eager}`; Validation `50831934597` passou integralmente.
+- `d50aa8ea` adiciona atualização da IntersectionObserver quando o argumento `eager` muda sem remontar o componente e permite promoção após hover sustentado. `03aa538f` adiciona teste de compartilhamento/promoção da mesma chave, garantindo um único fetch.
+- Moku Validation `50832319201` no HEAD `03aa538f` estava queued/in_progress na última consulta. Não classificar como verde até todos os steps.
+- Ainda precisa de teste manual no fluxo de migração: contar capítulos dos cards à medida que entram no viewport, promover por foco/hover, verificar que cards fora da tela não geram fan-out e que a migração mantém obra/fonte/capítulos originais.
+
+## Atualização de CI — assinatura da action e build #27 (21/12/2026)
+
+- Moku run `50832319201` (#612) falhou em TypeScript porque o retorno `update` da Svelte Action recebia indevidamente dois argumentos. `3002a262` retirou o parâmetro DOM e alinhou a assinatura `update(nextLoadVisibleCard: boolean)`.
+- Run Moku `50832641894` (#613) foi cancelado antes dos testes por novo push. Não tratar como falha.
+- Moku commit `38909d13` alterou apenas o comentário do workflow Windows para gerar nova execução integrada. Run #614 `50832681540` estava in_progress (setup); Windows Test Installer #27 `50832681517` estava in_progress (checkout Tsunagu); sem resultado/artifact na última consulta.
+- Windows Test Installer #26 `50829998901` estava sem artifact e apontado a Moku `dff04b62`; não contém o Popular batch-size 8 nem inventário de capítulos para migração. O candidato atual é #27.
+- Tsunagu CI #648 `50830349838` está concluído success nos dois jobs: backend build/vet/test/cross-compile e sandbox Gradle.
+- O build #27 fixa o código Tsunagu em `57f6e050`; o Tsunagu HEAD posterior `c706e505` contém apenas atualização documental e a PR #1 continua aberta draft.
+
+## Fechamento CI de código — Moku #614 (21/12/2026)
+
+- Moku run `50832681540` (#614), commit `38909d13`: **completed/success**. Svelte/TypeScript diagnostics, interface translations, unit tests e production frontend build passaram (13/13 steps no job).
+- Moku Windows Test Installer `50832681517` (#27) ainda estava in_progress, na etapa Install Rust, sem artifact na última consulta. Build usa Moku commit `38909d13` e Tsunagu pin `57f6e050`.
+- Tsunagu CI #648 `50830349838` terminou success em backend e sandbox.
+- Próximo passo: concluir build #27, verificar artifact e testar o instalador no diretório Moku Test isolado. Não inferir resultado de runtime a partir do CI.
