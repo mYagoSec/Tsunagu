@@ -87,7 +87,31 @@ func (e *Engine) seenMatrix(ctx context.Context, q querier) (map[string]Seen, er
 	return out, rows.Err()
 }
 
+// A compaction pass releases SQLite's writer lock between bounded batches so
+// startup maintenance cannot stall library, chapter-sync, or download writes.
+const compactBatchSize = 64
+
 func (e *Engine) Compact(ctx context.Context) (int, error) {
+	totalDropped := 0
+	for {
+		dropped, err := e.compactBatch(ctx)
+		if err != nil {
+			return totalDropped, err
+		}
+		totalDropped += dropped
+		if dropped < compactBatchSize {
+			return totalDropped, nil
+		}
+		// Give interactive writers waiting on SQLite a chance between batches.
+		select {
+		case <-ctx.Done():
+			return totalDropped, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (e *Engine) compactBatch(ctx context.Context) (int, error) {
 	dropped := 0
 	err := e.write(ctx, "compact", func(tx *sql.Tx) error {
 		seen, err := e.seenMatrix(ctx, tx)
@@ -119,7 +143,7 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 			seq    int64
 			tags   []string
 		}
-		var gone []removal
+		gone := make([]removal, 0, compactBatchSize)
 		for rows.Next() {
 			var r removal
 			var tags sql.NullString
@@ -141,6 +165,13 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 				}
 			}
 			gone = append(gone, r)
+			if len(gone) == compactBatchSize {
+				break
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		if err := rows.Close(); err != nil {
 			return err
@@ -158,7 +189,10 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 		dropped = len(gone)
 		return nil
 	})
-	return dropped, err
+	if err != nil {
+		return 0, err
+	}
+	return dropped, nil
 }
 
 // inboundGrace covers the gap between one held exchange ending and the watcher's next one starting.

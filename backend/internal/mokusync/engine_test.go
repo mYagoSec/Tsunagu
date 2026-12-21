@@ -2,6 +2,7 @@ package mokusync
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -404,3 +405,47 @@ func TestSmallBatchesStillConverge(t *testing.T) {
 		t.Fatalf("libraries differ:\n%s", d)
 	}
 }
+
+func TestCompactDeletesRemovalTombstonesInBoundedBatches(t *testing.T) {
+	n := newNode(t, "a", nil)
+	const total = compactBatchSize*2 + 5
+	for i := 1; i <= total; i++ {
+		tag := fmt.Sprintf("compact-tag-%03d", i)
+		n.exec(`INSERT INTO sync_set_removed (tag) VALUES (?)`, tag)
+		n.exec(`INSERT INTO sync_ops (origin, seq, clock, kind, key, field, type, value, tags)
+			VALUES (?, ?, ?, 'library', ?, 'membership', 'remove', NULL, ?)`,
+			n.e.node, i, fmt.Sprintf("clock-%03d", i), fmt.Sprintf("key-%03d", i), fmt.Sprintf("[\"%s\"]", tag))
+	}
+
+	first, err := n.e.compactBatch(n.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != compactBatchSize {
+		t.Fatalf("first compact batch removed %d records, want %d", first, compactBatchSize)
+	}
+	var remaining int
+	if err := n.db.QueryRowContext(n.ctx, `SELECT COUNT(*) FROM sync_ops WHERE type = 'remove'`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if want := total - compactBatchSize; remaining != want {
+		t.Fatalf("first batch left %d removal ops, want %d", remaining, want)
+	}
+
+	dropped, err := n.e.Compact(n.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := total - compactBatchSize; dropped != want {
+		t.Fatalf("Compact removed %d remaining records, want %d", dropped, want)
+	}
+	for _, table := range []string{"sync_ops", "sync_set_removed"} {
+		if err := n.db.QueryRowContext(n.ctx, "SELECT COUNT(*) FROM "+table).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if remaining != 0 {
+			t.Errorf("%s contains %d stale rows after compaction, want 0", table, remaining)
+		}
+	}
+}
+
