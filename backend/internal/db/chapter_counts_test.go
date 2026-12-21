@@ -8,13 +8,13 @@ import (
 	"tsunagu/backend/internal/db/sqlcgen"
 )
 
-func TestScanlatorCopiesCountAsOneChapter(t *testing.T) {
+func TestChapterTotalsCountEveryRecordButUnreadStillGroupsByNumber(t *testing.T) {
 	conn, err := Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	// Chapters 1 and 2 come from two scanlators each, plus one unnumbered extra; only group A's chapter 1 is read.
+	// Chapters 1 and 2 each have two records, plus one unnumbered extra; only group A's chapter 1 is read.
 	if _, err := conn.Exec(`
 		INSERT INTO media (id, external_id, content_type, title, added_at) VALUES (1, 'm', 'manga', 'T', CURRENT_TIMESTAMP);
 		INSERT INTO media_sources (id, media_id, kind, package_name, external_id, priority) VALUES (1, 1, 'extension', 'p', 'm', 0);
@@ -29,8 +29,8 @@ func TestScanlatorCopiesCountAsOneChapter(t *testing.T) {
 	q, ctx := sqlcgen.New(conn), context.Background()
 
 	total, err := q.CountChaptersByMediaIDs(ctx, []int64{1})
-	if err != nil || len(total) != 1 || total[0].ChapterCount != 3 {
-		t.Fatalf("chapter count = %+v (%v), want 3: chapter 1, chapter 2 and the extra", total, err)
+	if err != nil || len(total) != 1 || total[0].ChapterCount != 5 {
+		t.Fatalf("chapter count = %+v (%v), want 5 records including repeated numbers and the extra", total, err)
 	}
 	unread, err := q.CountUnreadChaptersByMediaIDs(ctx, []int64{1})
 	if err != nil || len(unread) != 1 || unread[0].UnreadCount != 2 {

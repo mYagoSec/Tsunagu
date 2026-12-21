@@ -34,8 +34,8 @@ ORDER BY source_order, number;
 SELECT * FROM chapters WHERE source_id = ? ORDER BY source_order, number;
 
 -- name: CountChaptersByMediaIDs :many
--- A chapter number counts once however many scanlators released it.
-SELECT c.media_id, COUNT(DISTINCT CASE WHEN c.number > 0 THEN c.number ELSE -c.id END) AS chapter_count
+-- Every source chapter record counts, including duplicate numbers and unnumbered extras.
+SELECT c.media_id, COUNT(*) AS chapter_count
 FROM chapters c
 WHERE c.media_id IN (sqlc.slice('media_ids')) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id;

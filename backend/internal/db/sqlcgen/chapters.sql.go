@@ -78,7 +78,7 @@ func (q *Queries) CountBookmarkedChaptersByMediaIDs(ctx context.Context, mediaId
 }
 
 const countChaptersByMediaIDs = `-- name: CountChaptersByMediaIDs :many
-SELECT c.media_id, COUNT(DISTINCT CASE WHEN c.number > 0 THEN c.number ELSE -c.id END) AS chapter_count
+SELECT c.media_id, COUNT(*) AS chapter_count
 FROM chapters c
 WHERE c.media_id IN (/*SLICE:media_ids*/?) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id
@@ -89,7 +89,7 @@ type CountChaptersByMediaIDsRow struct {
 	ChapterCount int64 `json:"chapter_count"`
 }
 
-// A chapter number counts once however many scanlators released it.
+// Every chapter record counts, including repeated numbers and unnumbered extras.
 func (q *Queries) CountChaptersByMediaIDs(ctx context.Context, mediaIds []int64) ([]CountChaptersByMediaIDsRow, error) {
 	query := countChaptersByMediaIDs
 	var queryParams []interface{}
