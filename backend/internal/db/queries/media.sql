@@ -14,6 +14,11 @@ RETURNING *;
 -- name: UpdateMediaBare :one
 UPDATE media SET
     title = COALESCE(NULLIF(sqlc.arg('title'), ''), title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND sqlc.narg('cover_path') IS NOT NULL
+         AND sqlc.narg('cover_path') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(sqlc.narg('cover_path'), cover_path)
 WHERE id = sqlc.arg('id')
 RETURNING *;
@@ -21,6 +26,11 @@ RETURNING *;
 -- name: UpdateMediaDetails :one
 UPDATE media SET
     title       = COALESCE(NULLIF(sqlc.arg('title'), ''),       title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND NULLIF(sqlc.narg('cover_path'), '') IS NOT NULL
+         AND NULLIF(sqlc.narg('cover_path'), '') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path  = COALESCE(NULLIF(sqlc.narg('cover_path'), ''),  cover_path),
     description = COALESCE(NULLIF(sqlc.narg('description'), ''), description),
     status      = COALESCE(NULLIF(sqlc.narg('status'), ''),      status),
@@ -128,6 +138,11 @@ RETURNING *;
 -- name: UpdateSourcelessMedia :one
 UPDATE media SET
     title = ?,
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND sqlc.narg('cover_path') IS NOT NULL
+         AND sqlc.narg('cover_path') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(sqlc.narg('cover_path'), cover_path)
 WHERE id = ?
 RETURNING *;

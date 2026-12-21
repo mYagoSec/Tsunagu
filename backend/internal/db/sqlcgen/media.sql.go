@@ -805,6 +805,11 @@ func (q *Queries) UpdateLocalMedia(ctx context.Context, arg UpdateLocalMediaPara
 const updateMediaBare = `-- name: UpdateMediaBare :one
 UPDATE media SET
     title = COALESCE(NULLIF(?1, ''), title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND ?2 IS NOT NULL
+         AND ?2 IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(?2, cover_path)
 WHERE id = ?3
 RETURNING id, extension_id, extension_name, external_id, content_type, title, cover_path, cover_local_path, description, status, author, artist, extension_removed_at, added_at, last_viewed_at, details_fetched_at, updated_at, chapters_synced_at, cover_override, content_block_rank, metadata_search_failed_at, chapters_checked_at, sync_key
@@ -864,6 +869,11 @@ func (q *Queries) UpdateMediaCoverLocalPath(ctx context.Context, arg UpdateMedia
 const updateMediaDetails = `-- name: UpdateMediaDetails :one
 UPDATE media SET
     title       = COALESCE(NULLIF(?1, ''),       title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND NULLIF(?2, '') IS NOT NULL
+         AND NULLIF(?2, '') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path  = COALESCE(NULLIF(?2, ''),  cover_path),
     description = COALESCE(NULLIF(?3, ''), description),
     status      = COALESCE(NULLIF(?4, ''),      status),
@@ -926,6 +936,11 @@ func (q *Queries) UpdateMediaDetails(ctx context.Context, arg UpdateMediaDetails
 const updateSourcelessMedia = `-- name: UpdateSourcelessMedia :one
 UPDATE media SET
     title = ?,
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND ?3 IS NOT NULL
+         AND ?3 IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(?3, cover_path)
 WHERE id = ?
 RETURNING id, extension_id, extension_name, external_id, content_type, title, cover_path, cover_local_path, description, status, author, artist, extension_removed_at, added_at, last_viewed_at, details_fetched_at, updated_at, chapters_synced_at, cover_override, content_block_rank, metadata_search_failed_at, chapters_checked_at, sync_key

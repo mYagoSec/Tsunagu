@@ -67,13 +67,91 @@ func logCoverSourcePerf(mediaID int64, source, status string, started time.Time)
 		mediaID, source, status, time.Since(started).Milliseconds())
 }
 
+type coverRequestLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type coverSourceSnapshot struct {
+	override      string
+	coverPath     string
+	metadataCover string
+}
+
 type CoverProxyHandler struct {
 	Q             *sqlcgen.Queries
+	DB            *sql.DB
 	CoverCacheDir string
 	Sc            *sandbox.SupervisedClient
 
 	failMu sync.Mutex
 	failed map[string]time.Time // covers that just failed, by entry and candidate URLs
+
+	lockMu     sync.Mutex
+	coverLocks map[int64]*coverRequestLock
+}
+
+// lockCover coalesces same-title proxy work. It prevents two requests for
+// different cover revisions from racing while writing the same cache filename.
+func (h *CoverProxyHandler) lockCover(mediaID int64) func() {
+	h.lockMu.Lock()
+	if h.coverLocks == nil {
+		h.coverLocks = make(map[int64]*coverRequestLock)
+	}
+	lock := h.coverLocks[mediaID]
+	if lock == nil {
+		lock = &coverRequestLock{}
+		h.coverLocks[mediaID] = lock
+	}
+	lock.refs++
+	h.lockMu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		h.lockMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(h.coverLocks, mediaID)
+		}
+		h.lockMu.Unlock()
+	}
+}
+
+const updateCoverLocalPathIfUnchangedSQL = `UPDATE media
+SET cover_local_path = ?
+WHERE id = ?
+  AND COALESCE(cover_override, '') = ?
+  AND COALESCE(cover_path, '') = ?
+  AND COALESCE((
+      SELECT cover_url
+      FROM metadata_links
+      WHERE metadata_links.media_id = media.id
+        AND cover_url IS NOT NULL AND cover_url != ''
+      ORDER BY confidence DESC
+      LIMIT 1
+  ), '') = ?`
+
+func updateCoverLocalPathIfUnchanged(
+	ctx context.Context,
+	db *sql.DB,
+	mediaID int64,
+	localPath string,
+	snapshot coverSourceSnapshot,
+) (bool, error) {
+	if db == nil {
+		return false, errors.New("cover cache database is unavailable")
+	}
+	result, err := db.ExecContext(ctx, updateCoverLocalPathIfUnchangedSQL,
+		localPath, mediaID, snapshot.override, snapshot.coverPath, snapshot.metadataCover)
+	if err != nil {
+		return false, fmt.Errorf("persist cover cache path: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check persisted cover cache path: %w", err)
+	}
+	return rows == 1, nil
 }
 
 // A failed cover is not fetched again for a while, so a grid of dead covers doesn't refetch on every render.
@@ -114,6 +192,11 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Serialize same-title requests before reading source metadata so cache writes
+	// for different cover revisions cannot overwrite one another.
+	unlockCover := h.lockCover(entryID)
+	defer unlockCover()
+
 	ctx := r.Context()
 
 	// "original" skips cover_override so the picker can show and restore the source's cover; it shares the entry id, so it needs its own cache slot.
@@ -139,8 +222,15 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if entry.CoverPath.Valid && entry.CoverPath.String != "" {
 		candidates = append(candidates, coverCandidate{kind: "media.cover_path", url: entry.CoverPath.String})
 	}
+	metadataCover := ""
 	if mc, err := h.Q.GetMediaMetadataCover(ctx, entryID); err == nil && mc != "" {
+		metadataCover = mc
 		candidates = append(candidates, coverCandidate{kind: "metadata.cover_url", url: mc})
+	}
+	sourceSnapshot := coverSourceSnapshot{
+		override:      entry.CoverOverride.String,
+		coverPath:     entry.CoverPath.String,
+		metadataCover: metadataCover,
 	}
 	if len(candidates) == 0 {
 		logCoverSourcePerf(entryID, "none", "no_candidate", started)
@@ -220,10 +310,15 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !original {
-		_ = h.Q.UpdateMediaCoverLocalPath(ctx, sqlcgen.UpdateMediaCoverLocalPathParams{
-			ID:             entryID,
-			CoverLocalPath: sql.NullString{String: localPath, Valid: true},
-		})
+		updated, persistErr := updateCoverLocalPathIfUnchanged(ctx, h.DB, entryID, localPath, sourceSnapshot)
+		if persistErr != nil {
+			log.Printf("cover %d: could not persist cached image path: %v", entryID, persistErr)
+		} else if !updated {
+			// A user override, source cover or metadata candidate changed while
+			// the image was in flight. Serve this request, but do not attach stale
+			// bytes to the title's current cover state.
+			logCoverSourcePerf(entryID, selectedSource, "source_changed_not_cached", started)
+		}
 	}
 
 	if !serveCover(w, localPath) {
