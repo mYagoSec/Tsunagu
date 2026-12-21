@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"log"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestGraphQLOperationPerfLogsSlowOperationName(t *testing.T) {
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 
-	logGraphQLOperationPerf("Library", time.Now().Add(-time.Second), &graphql.Response{})
+	logGraphQLOperationPerf("Library", time.Now().Add(-time.Second), &graphql.Response{}, sql.DBStats{}, sql.DBStats{})
 
 	message := output.String()
 	if !strings.Contains(message, "graphql_operation_perf operation=Library") ||
@@ -92,7 +93,7 @@ func TestGraphQLOperationPerfLogsGraphQLErrors(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(previous) })
 
 	response := &graphql.Response{Errors: gqlerror.List{{Message: "resolver failed"}}}
-	logGraphQLOperationPerf("OrphanedDownloads", time.Now(), response)
+	logGraphQLOperationPerf("OrphanedDownloads", time.Now(), response, sql.DBStats{}, sql.DBStats{})
 
 	message := output.String()
 	if !strings.Contains(message, "operation=OrphanedDownloads") ||
@@ -107,7 +108,7 @@ func TestGraphQLOperationPerfSkipsFastSuccessfulOperation(t *testing.T) {
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 
-	logGraphQLOperationPerf("Media", time.Now(), &graphql.Response{})
+	logGraphQLOperationPerf("Media", time.Now(), &graphql.Response{}, sql.DBStats{}, sql.DBStats{})
 
 	if output.Len() != 0 {
 		t.Fatalf("fast successful operations should not create log noise, got %q", output.String())
