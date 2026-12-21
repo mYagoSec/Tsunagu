@@ -685,3 +685,67 @@ func TestForSourceRelinksImportedUnavailableVariantAfterExtensionInstall(t *test
 		t.Fatalf("library now has %d duplicate media rows for the imported work, want 1", count)
 	}
 }
+
+func installTitleWriteCounters(f *fixture) {
+	f.exec(`CREATE TABLE title_write_counts (table_name TEXT NOT NULL)`)
+	f.exec(`CREATE TRIGGER count_media_source_updates AFTER UPDATE ON media_sources BEGIN
+		INSERT INTO title_write_counts (table_name) VALUES ('media_sources');
+	END`)
+	f.exec(`CREATE TRIGGER count_media_updates AFTER UPDATE ON media BEGIN
+		INSERT INTO title_write_counts (table_name) VALUES ('media');
+	END`)
+}
+
+func TestForSourcesSkipsWritesForUnchangedSearchListings(t *testing.T) {
+	f := newFixture(t)
+	listing := titles.Listing{
+		Extension: f.exts["src.a"],
+		ExternalID: "/unchanged-search-result",
+		Title: "Unchanged Search Result",
+		CoverURL: "https://example.test/cover.jpg",
+	}
+	if _, _, err := f.store.ForSource(f.ctx, listing); err != nil {
+		t.Fatal(err)
+	}
+	installTitleWriteCounters(f)
+
+	found, err := f.store.ForSources(f.ctx, []titles.Listing{listing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].Title.Title != listing.Title {
+		t.Fatalf("ForSources result = %+v, want existing title %q", found, listing.Title)
+	}
+	if got := f.int(`SELECT COUNT(*) FROM title_write_counts`); got != 0 {
+		t.Fatalf("unchanged search result caused %d SQLite writes, want 0", got)
+	}
+}
+
+func TestForSourcesStillWritesWhenSearchListingChanges(t *testing.T) {
+	f := newFixture(t)
+	listing := titles.Listing{
+		Extension: f.exts["src.a"],
+		ExternalID: "/changed-search-result",
+		Title: "Before",
+		CoverURL: "https://example.test/before.jpg",
+	}
+	if _, _, err := f.store.ForSource(f.ctx, listing); err != nil {
+		t.Fatal(err)
+	}
+	installTitleWriteCounters(f)
+
+	listing.Title = "After"
+	found, err := f.store.ForSources(f.ctx, []titles.Listing{listing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].Title.Title != "After" {
+		t.Fatalf("ForSources result = %+v, want updated title", found)
+	}
+	if got := f.int(`SELECT COUNT(*) FROM title_write_counts WHERE table_name = 'media_sources'`); got != 1 {
+		t.Fatalf("media_sources update count = %d, want 1", got)
+	}
+	if got := f.int(`SELECT COUNT(*) FROM title_write_counts WHERE table_name = 'media'`); got != 1 {
+		t.Fatalf("media update count = %d, want 1", got)
+	}
+}

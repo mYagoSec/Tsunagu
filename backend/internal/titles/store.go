@@ -29,6 +29,53 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx, *sqlcgen.Queries) error
 	return tx.Commit()
 }
 
+
+func (s *Store) readUnchangedListings(ctx context.Context, listings []Listing) ([]Found, bool, error) {
+	if len(listings) == 0 {
+		return []Found{}, true, nil
+	}
+	q := sqlcgen.New(s.db)
+	sources := make([]sqlcgen.MediaSource, len(listings))
+	mediaIDs := make([]int64, 0, len(listings))
+	for i, listing := range listings {
+		src, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
+			PackageName: listing.Extension.PackageName,
+			ExternalID: listing.ExternalID,
+			LegacySourceID: listing.Extension.SourceID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("check unchanged source %s/%s: %w", listing.Extension.PackageName, listing.ExternalID, err)
+		}
+		if sourceListingNeedsUpdate(src, listing) {
+			return nil, false, nil
+		}
+		sources[i] = src
+		mediaIDs = append(mediaIDs, src.MediaID)
+	}
+
+	mediaRows, err := q.ListMediaByIDs(ctx, mediaIDs)
+	if err != nil {
+		return nil, false, fmt.Errorf("read unchanged source titles: %w", err)
+	}
+	mediaByID := make(map[int64]sqlcgen.Medium, len(mediaRows))
+	for _, media := range mediaRows {
+		mediaByID[media.ID] = media
+	}
+
+	found := make([]Found, len(listings))
+	for i, src := range sources {
+		media, ok := mediaByID[src.MediaID]
+		if !ok || (src.Priority == 0 && mediaListingNeedsUpdate(media, listings[i])) {
+			return nil, false, nil
+		}
+		found[i] = Found{Title: media, Source: src}
+	}
+	return found, true, nil
+}
+
 // Found is one entry's title and source, from ForSources.
 type Found struct {
 	Title  sqlcgen.Medium
@@ -46,6 +93,15 @@ func (s *Store) ForSource(ctx context.Context, l Listing) (sqlcgen.Medium, sqlcg
 
 // ForSources runs ForSource for several entries, like a page of search results, in one transaction.
 func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, error) {
+	// Search and Popular often revisit the same source pages. A read-only
+	// fast path avoids opening an IMMEDIATE SQLite transaction or rewriting
+	// every media/source row when the source has returned identical data.
+	if unchanged, ok, err := s.readUnchangedListings(ctx, listings); err != nil {
+		return nil, err
+	} else if ok {
+		return unchanged, nil
+	}
+
 	run := func() ([]Found, error) {
 		out := make([]Found, len(listings))
 		err := s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {

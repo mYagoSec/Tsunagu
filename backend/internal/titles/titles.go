@@ -52,28 +52,78 @@ func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medi
 		return sqlcgen.Medium{}, src, fmt.Errorf("look up source %s/%s: %w", l.Extension.PackageName, l.ExternalID, err)
 	}
 	oldName := src.Title
-	if src, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
-		ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
-		ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
-		Title: l.Title, CoverUrl: nullString(l.CoverURL),
-		Description: nullString(l.Description), Status: nullString(l.Status),
-		Author: nullString(l.Author), Artist: nullString(l.Artist),
-		LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
-		ID: src.ID,
-	}); err != nil {
-		return sqlcgen.Medium{}, src, fmt.Errorf("update source %d: %w", src.ID, err)
-	}
-	if src.Title != oldName {
-		if err := recordSourceName(ctx, q, src); err != nil {
-			return sqlcgen.Medium{}, src, err
+	if sourceListingNeedsUpdate(src, l) {
+		if src, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
+			ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+			ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+			Title: l.Title, CoverUrl: nullString(l.CoverURL),
+			Description: nullString(l.Description), Status: nullString(l.Status),
+			Author: nullString(l.Author), Artist: nullString(l.Artist),
+			LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+			ID: src.ID,
+		}); err != nil {
+			return sqlcgen.Medium{}, src, fmt.Errorf("update source %d: %w", src.ID, err)
+		}
+		if src.Title != oldName {
+			if err := recordSourceName(ctx, q, src); err != nil {
+				return sqlcgen.Medium{}, src, err
+			}
 		}
 	}
-	if src.Priority != 0 {
-		m, err := q.GetMedia(ctx, src.MediaID)
-		return m, src, err
+
+	m, err := q.GetMedia(ctx, src.MediaID)
+	if err != nil {
+		return sqlcgen.Medium{}, src, err
 	}
-	m, err := applyListing(ctx, q, src.MediaID, l)
+	if src.Priority != 0 || !mediaListingNeedsUpdate(m, l) {
+		return m, src, nil
+	}
+	m, err = applyListing(ctx, q, src.MediaID, l)
 	return m, src, err
+}
+
+
+func nullableStringNeedsUpdate(current sql.NullString, incoming string) bool {
+	return incoming != "" && (!current.Valid || current.String != incoming)
+}
+
+// sourceListingNeedsUpdate mirrors UpdateMediaSourceListing's COALESCE rules,
+// so empty source fields do not erase metadata already stored in the database.
+func sourceListingNeedsUpdate(src sqlcgen.MediaSource, listing Listing) bool {
+	if !src.ExtensionID.Valid || src.ExtensionID.Int64 != listing.Extension.ID ||
+		src.ExtensionName != listing.Extension.Name ||
+		(src.PackageName != listing.Extension.PackageName && listing.Extension.PackageName != "") ||
+		(src.Title != listing.Title && listing.Title != "") ||
+		nullableStringNeedsUpdate(src.CoverUrl, listing.CoverURL) ||
+		nullableStringNeedsUpdate(src.Description, listing.Description) ||
+		nullableStringNeedsUpdate(src.Status, listing.Status) ||
+		nullableStringNeedsUpdate(src.Author, listing.Author) ||
+		nullableStringNeedsUpdate(src.Artist, listing.Artist) ||
+		src.ExtensionRemovedAt.Valid {
+		return true
+	}
+	return !src.LegacySourceID.Valid && listing.Extension.SourceID != 0
+}
+
+// mediaListingNeedsUpdate mirrors UpdateMediaBare/UpdateMediaDetails. The
+// active title is updated only when the source actually changes its listing.
+func mediaListingNeedsUpdate(media sqlcgen.Medium, listing Listing) bool {
+	if listing.Title != "" && media.Title != listing.Title {
+		return true
+	}
+	if nullableStringNeedsUpdate(media.CoverPath, listing.CoverURL) {
+		return true
+	}
+	if !listing.WithDetails {
+		return false
+	}
+	if !media.DetailsFetchedAt.Valid {
+		return true
+	}
+	return nullableStringNeedsUpdate(media.Description, listing.Description) ||
+		nullableStringNeedsUpdate(media.Status, listing.Status) ||
+		nullableStringNeedsUpdate(media.Author, listing.Author) ||
+		nullableStringNeedsUpdate(media.Artist, listing.Artist)
 }
 
 // create makes a title from an entry no title has yet, with the entry as its only source.
