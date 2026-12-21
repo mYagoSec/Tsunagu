@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -54,10 +55,13 @@ func Open(path string) (*sql.DB, error) {
 	conn.SetMaxOpenConns(16)
 	conn.SetConnMaxIdleTime(5 * time.Minute)
 
+	started := time.Now()
+	log.Printf("database: checking schema (%d bundled migrations)", len(migrations))
 	if err := migrate(conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
+	log.Printf("database: schema ready in %s", time.Since(started).Round(time.Millisecond))
 
 	return conn, nil
 }
@@ -93,10 +97,13 @@ func migrate(conn *sql.DB) error {
 		if applied[m.name] {
 			continue
 		}
+		migrationStarted := time.Now()
+		log.Printf("database: applying migration %s", m.name)
 		if rebuildsTables[m.name] {
 			if err := migrateRebuild(conn, m.name, m.sql); err != nil {
 				return err
 			}
+			log.Printf("database: applied migration %s in %s", m.name, time.Since(migrationStarted).Round(time.Millisecond))
 			continue
 		}
 		tx, err := conn.Begin()
@@ -114,6 +121,7 @@ func migrate(conn *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit migration %s: %w", m.name, err)
 		}
+		log.Printf("database: applied migration %s in %s", m.name, time.Since(migrationStarted).Round(time.Millisecond))
 	}
 
 	return nil
