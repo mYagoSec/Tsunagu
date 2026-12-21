@@ -3,11 +3,14 @@ package flaresolverr
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,6 +170,59 @@ func TestManagedStatusRecognizesVerifiedExistingLocalFlareSolverr(t *testing.T) 
 	}
 	if manager.Running() {
 		t.Fatal("status check must not claim ownership of an external process")
+	}
+}
+
+func prepareInstalledManagedManager(t *testing.T, manager *Manager) {
+	t.Helper()
+	asset, ok := platformAsset()
+	if !ok {
+		t.Skip("no managed FlareSolverr asset for this test platform")
+	}
+	bin := filepath.Join(manager.dir, asset.binRel)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("test fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manager.versionFile(), []byte(PinnedVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnsureRunningRejectsUnverifiedLocalServiceWithoutAdoptingOrStoppingIt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>unrelated service</html>"))
+	}))
+	defer server.Close()
+
+	manager := NewManager(t.TempDir())
+	prepareInstalledManagedManager(t, manager)
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.port = mustPort(t, server.URL)
+	manager.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := manager.EnsureRunning(ctx)
+	if err == nil || !strings.Contains(err.Error(), "could not be verified") {
+		t.Fatalf("EnsureRunning error = %v, want an unverified local-service error", err)
+	}
+	if manager.Running() {
+		t.Fatal("an unverified local service must not be adopted as a managed child")
+	}
+
+	manager.Shutdown()
+	if !reachable(context.Background(), server.URL) {
+		t.Fatal("manager shutdown stopped or interfered with the externally owned service")
 	}
 }
 
