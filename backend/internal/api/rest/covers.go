@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,6 +22,28 @@ import (
 	"tsunagu/backend/internal/netguard"
 	"tsunagu/backend/internal/sandbox"
 )
+
+type coverCandidate struct {
+	kind string
+	url  string
+}
+
+func logCoverCandidatePerf(mediaID int64, candidate coverCandidate, elapsed time.Duration, err error) {
+	if err == nil && elapsed < 100*time.Millisecond {
+		return
+	}
+	scheme, host := "", ""
+	if parsed, parseErr := url.Parse(candidate.url); parseErr == nil {
+		scheme = strings.ToLower(parsed.Scheme)
+		host = strings.ToLower(parsed.Hostname())
+	}
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("cover_candidate_perf media_id=%d candidate=%s scheme=%s host=%s duration_ms=%d status=%s",
+		mediaID, candidate.kind, scheme, host, elapsed.Milliseconds(), status)
+}
 
 type CoverProxyHandler struct {
 	Q             *sqlcgen.Queries
@@ -85,15 +108,15 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var candidates []string
+	var candidates []coverCandidate
 	if !original && entry.CoverOverride.Valid && entry.CoverOverride.String != "" {
-		candidates = append(candidates, entry.CoverOverride.String)
+		candidates = append(candidates, coverCandidate{kind: "cover_override", url: entry.CoverOverride.String})
 	}
 	if entry.CoverPath.Valid && entry.CoverPath.String != "" {
-		candidates = append(candidates, entry.CoverPath.String)
+		candidates = append(candidates, coverCandidate{kind: "media.cover_path", url: entry.CoverPath.String})
 	}
 	if mc, err := h.Q.GetMediaMetadataCover(ctx, entryID); err == nil && mc != "" {
-		candidates = append(candidates, mc)
+		candidates = append(candidates, coverCandidate{kind: "metadata.cover_url", url: mc})
 	}
 	if len(candidates) == 0 {
 		http.Error(w, "no cover available for this entry", http.StatusNotFound)
@@ -109,23 +132,32 @@ func (h *CoverProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	failKey := destName + "\x00" + strings.Join(candidates, "\x00")
+	candidateURLs := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		candidateURLs[i] = candidate.url
+	}
+	failKey := destName + "\x00" + strings.Join(candidateURLs, "\x00")
 	if h.recentlyFailed(failKey) {
 		http.Error(w, "fetching cover failed", http.StatusBadGateway)
 		return
 	}
 	var localPath string
 	var fetchErr error
-	for _, u := range candidates {
-		if localPath, fetchErr = image.DownloadToFile(u, h.CoverCacheDir, destName); fetchErr == nil {
+	for _, candidate := range candidates {
+		started := time.Now()
+		localPath, fetchErr = image.DownloadToFile(candidate.url, h.CoverCacheDir, destName)
+		logCoverCandidatePerf(entryID, candidate, time.Since(started), fetchErr)
+		if fetchErr == nil {
 			break
 		}
 	}
 	// direct fetch skips the extension, so Cloudflare-gated covers always fail it
 	if localPath == "" && h.Sc != nil && entry.ExtensionID.Valid {
 		if ext, extErr := h.Q.GetExtension(ctx, entry.ExtensionID.Int64); extErr == nil {
-			for _, u := range candidates {
-				p, sbErr := h.fetchViaSandbox(ctx, ext.PackageName, u, destName)
+			for _, candidate := range candidates {
+				started := time.Now()
+				p, sbErr := h.fetchViaSandbox(ctx, ext.PackageName, candidate.url, destName)
+				logCoverCandidatePerf(entryID, candidate, time.Since(started), sbErr)
 				if sbErr == nil {
 					localPath = p
 					break
