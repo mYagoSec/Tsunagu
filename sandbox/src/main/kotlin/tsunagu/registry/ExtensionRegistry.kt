@@ -185,21 +185,60 @@ class ExtensionRegistry(
     }
 
     internal fun loadAll() {
+        val totalStarted = System.nanoTime()
+        val listingStarted = System.nanoTime()
         val packaged = extensionsDir.listFiles { file ->
             file.extension == "apk" || file.extension == "jar"
         }.orEmpty()
-        tsunagu.loader.Dex2JarConverter.prune(packaged.filter { it.extension == "apk" })
+        println(
+            "sandbox_registry_perf stage=list_files duration_ms=${(System.nanoTime() - listingStarted) / 1_000_000} files=${packaged.size}",
+        )
+
+        val pruneStarted = System.nanoTime()
+        val apks = packaged.filter { it.extension == "apk" }
+        tsunagu.loader.Dex2JarConverter.prune(apks)
+        println(
+            "sandbox_registry_perf stage=apk_prune duration_ms=${(System.nanoTime() - pruneStarted) / 1_000_000} files=${apks.size}",
+        )
+
+        val indexStarted = System.nanoTime()
+        var indexed = 0
+        var failures = 0
+        var maxPeekNanos = 0L
         packaged.forEach { file ->
+            val peekStarted = System.nanoTime()
             runCatching { ExtensionLoader.peekPackageName(file) }
-                .onSuccess { packageName -> pendingFiles[packageName] = file }
-                .onFailure { println("FAILED to peek $file: ${it.stackTraceToString()}") }
+                .onSuccess { packageName ->
+                    pendingFiles[packageName] = file
+                    indexed++
+                }
+                .onFailure { failure ->
+                    failures++
+                    println("FAILED to peek extension package metadata: ${failure.message}")
+                }
+            maxPeekNanos = maxOf(maxPeekNanos, System.nanoTime() - peekStarted)
         }
+        println(
+            "sandbox_registry_perf stage=package_index duration_ms=${(System.nanoTime() - indexStarted) / 1_000_000} files=${packaged.size} indexed=$indexed failures=$failures max_file_ms=${maxPeekNanos / 1_000_000}",
+        )
+
         if (novelEnabled) {
-            extensionsDir.listFiles { file -> file.extension == "js" }?.forEach { file ->
+            val novelStarted = System.nanoTime()
+            var indexedNovel = 0
+            val novelFiles = extensionsDir.listFiles { file -> file.extension == "js" }.orEmpty()
+            novelFiles.forEach { file ->
                 val named = renameSideload(file)
                 pendingFiles[named.nameWithoutExtension] = named
+                indexedNovel++
             }
+            println(
+                "sandbox_registry_perf stage=novel_index duration_ms=${(System.nanoTime() - novelStarted) / 1_000_000} files=$indexedNovel",
+            )
         }
+
+        println(
+            "sandbox_registry_perf stage=load_all_total duration_ms=${(System.nanoTime() - totalStarted) / 1_000_000} indexed=${indexed + if (novelEnabled) pendingFiles.size - indexed else 0}",
+        )
     }
 
     // Rename legacy sideload-<nanos>.js files to <plugin id>.js.
