@@ -1522,6 +1522,29 @@ type LibraryQuery struct {
 }
 
 func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Medium, int, error) {
+	started := time.Now()
+	var countDuration, idPageDuration, hydrateDuration time.Duration
+	status := "success"
+	selectedIDs, returnedRows := 0, 0
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	sortBy := q.SortBy
+	if sortBy == "" {
+		sortBy = "added_at"
+	}
+	defer func() {
+		elapsed := time.Since(started)
+		if elapsed < 250*time.Millisecond && countDuration < 100*time.Millisecond &&
+			idPageDuration < 100*time.Millisecond && hydrateDuration < 100*time.Millisecond {
+			return
+		}
+		log.Printf("library_sql_perf status=%s total_ms=%d count_ms=%d id_page_ms=%d hydrate_ms=%d total=%d selected=%d returned=%d offset=%d limit=%d sort=%s filters=%d",
+			status, elapsed.Milliseconds(), countDuration.Milliseconds(), idPageDuration.Milliseconds(),
+			hydrateDuration.Milliseconds(), totalRows, selectedIDs, returnedRows, q.Offset, limit, sortBy, filterCount)
+	}()
+
 	var where []string
 	var args []interface{}
 
@@ -1581,6 +1604,7 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 			WHERE c.media_id = m.id AND d.status = 'done')`)
 	}
 
+	filterCount := len(where)
 	whereSQL := ""
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
@@ -1612,19 +1636,22 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 	// Ties break by id so offset paging returns every title once.
 	orderSQL += ", m.id " + dir
 
-	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m"+whereSQL, args...).Scan(&total); err != nil {
+	var totalRows int
+	countStarted := time.Now()
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m"+whereSQL, args...).Scan(&totalRows); err != nil {
+		countDuration = time.Since(countStarted)
+		status = "count_error"
 		return nil, 0, fmt.Errorf("count library: %w", err)
 	}
+	countDuration = time.Since(countStarted)
 
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
 	pageArgs := append(append([]interface{}{}, args...), limit, q.Offset)
 	idSQL := "SELECT m.id FROM media m " + orderJoin + whereSQL + " " + orderSQL + " LIMIT ? OFFSET ?"
+	idPageStarted := time.Now()
 	rows, err := s.db.QueryContext(ctx, idSQL, pageArgs...)
 	if err != nil {
+		idPageDuration = time.Since(idPageStarted)
+		status = "id_page_error"
 		return nil, 0, fmt.Errorf("query library: %w", err)
 	}
 	var ids []int64
@@ -1632,22 +1659,33 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
+			idPageDuration = time.Since(idPageStarted)
+			status = "id_scan_error"
 			return nil, 0, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		idPageDuration = time.Since(idPageStarted)
+		status = "id_iter_error"
 		return nil, 0, err
 	}
+	idPageDuration = time.Since(idPageStarted)
+	selectedIDs = len(ids)
 	if len(ids) == 0 {
-		return nil, total, nil
+		status = "empty"
+		return nil, totalRows, nil
 	}
 
+	hydrateStarted := time.Now()
 	fetched, err := s.q.ListMediaByIDs(ctx, ids)
 	if err != nil {
+		hydrateDuration = time.Since(hydrateStarted)
+		status = "hydrate_error"
 		return nil, 0, fmt.Errorf("hydrate library page: %w", err)
 	}
+	hydrateDuration = time.Since(hydrateStarted)
 	byID := make(map[int64]sqlcgen.Medium, len(fetched))
 	for _, m := range fetched {
 		byID[m.ID] = m
@@ -1658,7 +1696,8 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 			ordered = append(ordered, m)
 		}
 	}
-	return ordered, total, nil
+	returnedRows = len(ordered)
+	return ordered, totalRows, nil
 }
 
 type chapterSummary struct {
