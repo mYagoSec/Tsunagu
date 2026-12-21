@@ -14,22 +14,32 @@ func TestGraphFieldProfileLogsActualOperationName(t *testing.T) {
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 
-	profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
-	profile.record("OrphanedDownloads", "Query.orphanedDownloads", 300*time.Millisecond, nil)
-	profile.record("Media", "Query.media", 300*time.Millisecond, nil)
-	profile.logSlow()
+	for _, tc := range []struct {
+		operation string
+		field     string
+	}{
+		{operation: "OrphanedDownloads", field: "Query.orphanedDownloads"},
+		{operation: "Media", field: "Query.media"},
+	} {
+		profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
+		profile.record(tc.operation, tc.field, 300*time.Millisecond, nil)
+		profile.logSlow()
+	}
 
 	message := output.String()
-	for _, operation := range []string{"OrphanedDownloads", "Media"} {
-		if !strings.Contains(message, "operation="+operation) {
-			t.Fatalf("expected actual operation %s in profile log, got %q", operation, message)
+	for _, tc := range []struct {
+		operation string
+		field     string
+	}{
+		{operation: "OrphanedDownloads", field: "Query.orphanedDownloads"},
+		{operation: "Media", field: "Query.media"},
+	} {
+		if !strings.Contains(message, "operation="+tc.operation+" field="+tc.field) {
+			t.Fatalf("expected actual operation/field %s/%s in profile log, got %q", tc.operation, tc.field, message)
 		}
-	}
-	if strings.Contains(message, "operation=Library field=Query.orphanedDownloads") {
-		t.Fatalf("OrphanedDownloads must not be mislabeled as Library: %q", message)
-	}
-	if strings.Contains(message, "operation=Library field=Query.media") {
-		t.Fatalf("Media must not be mislabeled as Library: %q", message)
+		if strings.Contains(message, "operation=Library field="+tc.field) {
+			t.Fatalf("%s must not be mislabeled as Library: %q", tc.operation, message)
+		}
 	}
 }
 
