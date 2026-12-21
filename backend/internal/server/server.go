@@ -137,6 +137,7 @@ func Start(opts Options) (*Server, error) {
 	log.Printf("config file: %s", tomlPath)
 
 	wantAddr := bootCfg.HTTPAddr
+	log.Printf("startup: binding HTTP listener on %s", wantAddr)
 	if !strings.Contains(wantAddr, ":") {
 		wantAddr = ":" + wantAddr
 	}
@@ -151,17 +152,22 @@ func Start(opts Options) (*Server, error) {
 	}
 	s.cleanups = append(s.cleanups, func() { _ = ln.Close() })
 	boundAddr := ln.Addr().String()
+	log.Printf("startup: HTTP listener bound on %s", boundAddr)
 
 	// A restore staged through the API replaces the database before anything opens it.
+	log.Printf("startup: checking for a pending database restore")
 	if restored, err := backup.ApplyPending(context.Background(), bootCfg.DBPath, filepath.Join(bootCfg.DataDir, "backups")); err != nil {
 		log.Printf("%v; starting on the existing database", err)
 	} else if restored {
 		log.Print("restored the database from a snapshot; the one it replaced is in backups/ as pre-restore-*.db")
 	}
+	log.Printf("startup: opening database at %s", bootCfg.DBPath)
+	databaseStarted := time.Now()
 	conn, err := db.Open(bootCfg.DBPath)
 	if err != nil {
 		return nil, fmt.Errorf("opening db: %w", err)
 	}
+	log.Printf("startup: database ready in %s", time.Since(databaseStarted).Round(time.Millisecond))
 	s.cleanups = append(s.cleanups, func() { _ = conn.Close() })
 	q := sqlcgen.New(conn)
 	s.q = q
@@ -172,13 +178,16 @@ func Start(opts Options) (*Server, error) {
 
 	store := config.NewStore(bootCfg, q, tomlPath, activeKeys)
 
+	log.Printf("startup: initializing content filters")
 	cfMgr, err := contentfilter.New(q)
 	if err != nil {
 		return nil, fmt.Errorf("content filter: %w", err)
 	}
+	log.Printf("startup: synchronizing settings")
 	if err := store.Sync(context.Background()); err != nil {
 		return nil, fmt.Errorf("syncing config: %w", err)
 	}
+	log.Printf("startup: settings synchronized")
 	// Moku Desktop opts into a managed solver that starts only when a
 	// Cloudflare challenge needs it. Promote legacy "disabled" settings,
 	// preserve an explicit External endpoint, and leave standalone defaults unchanged.
@@ -389,10 +398,12 @@ func Start(opts Options) (*Server, error) {
 		_, _ = w.Write([]byte("<h2>Connected to MyAnimeList as " + html.EscapeString(info.Username) + "</h2><p>You can close this tab.</p>"))
 	})
 	authMgr := auth.New(q)
+	log.Printf("startup: opening Moku Sync")
 	syncEngine, err := mokusync.Open(context.Background(), conn)
 	if err != nil {
 		return nil, fmt.Errorf("opening moku-sync: %w", err)
 	}
+	log.Printf("startup: Moku Sync ready")
 	mux.Handle("/api/sync/v1/", &mokusync.Handler{E: syncEngine})
 	syncEngine.SetResolver(syncResolver{sy: syncer, sc: supervised})
 	syncCtx, stopSync := context.WithCancel(life)
@@ -424,8 +435,10 @@ func Start(opts Options) (*Server, error) {
 	// InstalledExtensions query can then return persisted catalog data without
 	// issuing a duplicate LoadExtensions RPC while this batch is in progress.
 	startupListStarted := time.Now()
+	log.Printf("startup: listing installed extensions")
 	installedForReload, reloadListErr := syncer.ListInstalledExtensions(life)
 	logStartupExtensionPerf("list_installed", startupListStarted, reloadListErr)
+	log.Printf("startup: installed extension list ready (%d entries)", len(installedForReload))
 	var startupExtensionIDs []int64
 	if reloadListErr != nil {
 		log.Printf("warning: could not list installed extensions for startup reload: %v", reloadListErr)
