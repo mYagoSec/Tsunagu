@@ -245,7 +245,9 @@ func genresByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]str
 
 func progressByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([][]sqlcgen.ReadingProgress, []error) {
 	return func(ctx context.Context, keys []int64) ([][]sqlcgen.ReadingProgress, []error) {
+		started := time.Now()
 		rows, err := q.ListReadingProgressByMediaIDs(ctx, keys)
+		logLibraryLoaderQuery(ctx, "ProgressByMedia", len(keys), started, err)
 		if err != nil {
 			return make([][]sqlcgen.ReadingProgress, len(keys)), repeatErr(err, len(keys))
 		}
