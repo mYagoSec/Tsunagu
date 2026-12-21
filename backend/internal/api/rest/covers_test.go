@@ -58,3 +58,36 @@ func TestLogCoverCandidatePerfOmitsFastSuccessfulCandidates(t *testing.T) {
 		t.Fatalf("fast successful candidate should not log, got %q", output.String())
 	}
 }
+
+
+func TestPublicCoverCandidatesRejectsLocalAndPrivateTargets(t *testing.T) {
+	input := []coverCandidate{
+		{kind: "loopback", url: "https://127.0.0.1/media/cover.jpg"},
+		{kind: "localhost", url: "http://localhost:6007/media/cover.jpg"},
+		{kind: "private", url: "http://192.168.1.10/cover.jpg"},
+		{kind: "unsupported", url: "ftp://cdn.example/cover.jpg"},
+		{kind: "public", url: "https://cdn.example/cover.jpg"},
+	}
+	got := publicCoverCandidates(input)
+	if len(got) != 1 {
+		t.Fatalf("got %d public candidates, want 1: %+v", len(got), got)
+	}
+	if got[0].kind != "public" || got[0].url != "https://cdn.example/cover.jpg" {
+		t.Fatalf("unexpected public candidate: %+v", got[0])
+	}
+}
+
+func TestPublicCoverCandidatesNormalizesSchemeRelativeAndSchemeLessURLs(t *testing.T) {
+	got := publicCoverCandidates([]coverCandidate{
+		{kind: "scheme-relative", url: "//cdn.example/cover.jpg"},
+		{kind: "scheme-less", url: "cdn.example/cover.jpg"},
+	})
+	if len(got) != 2 {
+		t.Fatalf("got %d candidates, want 2: %+v", len(got), got)
+	}
+	for _, candidate := range got {
+		if !strings.HasPrefix(candidate.url, "https://") {
+			t.Errorf("candidate URL was not normalized: %+v", candidate)
+		}
+	}
+}
