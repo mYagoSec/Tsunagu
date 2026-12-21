@@ -745,7 +745,10 @@ func TestForSourcesStillWritesWhenSearchListingChanges(t *testing.T) {
 	if got := f.int(`SELECT COUNT(*) FROM title_write_counts WHERE table_name = 'media_sources'`); got != 1 {
 		t.Fatalf("media_sources update count = %d, want 1", got)
 	}
-	if got := f.int(`SELECT COUNT(*) FROM title_write_counts WHERE table_name = 'media'`); got != 1 {
-		t.Fatalf("media update count = %d, want 1", got)
+	// Updating media_sources fires title_source_mirror_update, which mirrors
+	// the active source identity onto media. applyListing then updates the
+	// listing fields on media itself, so two media UPDATEs are expected.
+	if got := f.int(`SELECT COUNT(*) FROM title_write_counts WHERE table_name = 'media'`); got != 2 {
+		t.Fatalf("media update count = %d, want 2 (source mirror + listing)", got)
 	}
 }
