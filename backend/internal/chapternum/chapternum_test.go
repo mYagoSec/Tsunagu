@@ -5,7 +5,14 @@ import "testing"
 func TestFromTitle(t *testing.T) {
 	cases := map[string]float64{
 		"Chapter 700: At His Own Pace":       700,
-		"Ch. 700.5":                          700.5,
+		"Capítulo 700: No Próprio Ritmo":      700,
+		"Capitulo 701":                        701,
+		"Vol. 2 Capítulo 14.5: Retorno":       14.5,
+		"Cap. 702.5":                          702.5,
+		"Episódio 12":                         12,
+		"Episodio 13":                         13,
+		"Ep. 14":                              14,
+		"Ch. 700.5":                           700.5,
 		"700 - Morning Edition":              700,
 		"700: Something":                     700,
 		"Episode 12":                         12,

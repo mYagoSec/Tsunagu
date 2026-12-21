@@ -9,9 +9,9 @@ import (
 
 var regexes = []*regexp.Regexp{
 
-	regexp.MustCompile(`(?i)(?:chapter|episode)\W*([0-9]+(?:\.[0-9]+)?)`),
+	regexp.MustCompile(`(?i)(?:chapter|cap[ií]tulo|episode|epis[oó]dio)\W*([0-9]+(?:\.[0-9]+)?)`),
 
-	regexp.MustCompile(`(?i)\b(?:chap|ch|ep|#)\W*([0-9]+(?:\.[0-9]+)?)`),
+	regexp.MustCompile(`(?i)\b(?:chap|cap|ch|ep|#)\W*([0-9]+(?:\.[0-9]+)?)`),
 
 	regexp.MustCompile(`^\s*([0-9]+(?:\.[0-9]+)?)\b`),
 }
