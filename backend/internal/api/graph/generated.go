@@ -530,7 +530,7 @@ type ComplexityRoot struct {
 		MigrationJob             func(childComplexity int) int
 		PopularManga             func(childComplexity int, extensionID string, page *int32) int
 		ReadingProgress          func(childComplexity int, mediaID string, extensionID *string, externalID *string) int
-		ReadingSessions          func(childComplexity int, limit *int32, before *time.Time, mediaID *string) int
+		ReadingSessions          func(childComplexity int, limit *int32, before *time.Time, after *time.Time, mediaID *string, countedOnly *bool) int
 		ReadingStats             func(childComplexity int, timeZone *string) int
 		RecentChapters           func(childComplexity int, since *time.Time, limit *int32) int
 		Repositories             func(childComplexity int) int
@@ -1077,7 +1077,7 @@ type QueryResolver interface {
 	TrackerLibrary(ctx context.Context, trackerKey string, contentType model.ContentType, statuses []string) ([]*model.TrackerLibraryEntry, error)
 	SearchMetadata(ctx context.Context, query string, contentType model.ContentType, provider *string) ([]*model.MetadataCandidate, error)
 	SkipTimestamps(ctx context.Context, chapterID string, episodeLengthMs *int32) ([]*model.SkipMarker, error)
-	ReadingSessions(ctx context.Context, limit *int32, before *time.Time, mediaID *string) ([]*model.ReadingSession, error)
+	ReadingSessions(ctx context.Context, limit *int32, before *time.Time, after *time.Time, mediaID *string, countedOnly *bool) ([]*model.ReadingSession, error)
 	ReadingStats(ctx context.Context, timeZone *string) (*model.ReadingStats, error)
 	MigrationJob(ctx context.Context) (*model.MigrationJob, error)
 	DuplicateTitles(ctx context.Context, mediaID string, limit *int32) ([]*model.DuplicateTitle, error)
@@ -4000,7 +4000,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Query.ReadingSessions(childComplexity, args["limit"].(*int32), args["before"].(*time.Time), args["mediaId"].(*string)), true
+		return e.ComplexityRoot.Query.ReadingSessions(childComplexity, args["limit"].(*int32), args["before"].(*time.Time), args["after"].(*time.Time), args["mediaId"].(*string), args["countedOnly"].(*bool)), true
 	case "Query.readingStats":
 		if e.ComplexityRoot.Query.ReadingStats == nil {
 			break
@@ -9244,14 +9244,30 @@ func (ec *executionContext) field_Query_readingSessions_args(ctx context.Context
 		return nil, err
 	}
 	args["before"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+		func(ctx context.Context, v any) (*time.Time, error) {
+			return ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["after"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
 		func(ctx context.Context, v any) (*string, error) {
 			return ec.unmarshalOID2ᚖstring(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["mediaId"] = arg2
+	args["mediaId"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "countedOnly",
+		func(ctx context.Context, v any) (*bool, error) {
+			return ec.unmarshalOBoolean2ᚖbool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["countedOnly"] = arg4
 	return args, nil
 }
 
@@ -21393,7 +21409,7 @@ func (ec *executionContext) _Query_readingSessions(ctx context.Context, field gr
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Query().ReadingSessions(ctx, fc.Args["limit"].(*int32), fc.Args["before"].(*time.Time), fc.Args["mediaId"].(*string))
+			return ec.Resolvers.Query().ReadingSessions(ctx, fc.Args["limit"].(*int32), fc.Args["before"].(*time.Time), fc.Args["after"].(*time.Time), fc.Args["mediaId"].(*string), fc.Args["countedOnly"].(*bool))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v []*model.ReadingSession) graphql.Marshaler {

@@ -137,6 +137,12 @@ func Import(ctx context.Context, db *sql.DB, source string, sessions []Session, 
 
 // List returns the history newest first, before a time when given, for one title when mediaID is set.
 func List(ctx context.Context, db *sql.DB, limit int, before int64, mediaID *int64) ([]Session, error) {
+	return ListRange(ctx, db, limit, 0, before, mediaID, false)
+}
+
+// ListRange returns sessions whose end time is in [after, before). A zero bound is unbounded.
+// countedOnly limits the result to sessions included in reading statistics (excluding imported detail rows).
+func ListRange(ctx context.Context, db *sql.DB, limit int, after, before int64, mediaID *int64, countedOnly bool) ([]Session, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
@@ -145,8 +151,10 @@ func List(ctx context.Context, db *sql.DB, limit int, before int64, mediaID *int
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id, media_id, start_chapter_id, end_chapter_id, start_page, end_page,
 		started_at, ended_at, duration_ms, chapters FROM reading_sessions
-		WHERE hidden = 0 AND ended_at < ? AND (? IS NULL OR media_id = ?) ORDER BY ended_at DESC, id LIMIT ?`,
-		before, mediaID, mediaID, limit)
+		WHERE hidden = 0 AND (? <= 0 OR ended_at >= ?) AND ended_at < ?
+		AND (? IS NULL OR media_id = ?) AND (NOT ? OR counted = 1)
+		ORDER BY ended_at DESC, id LIMIT ?`,
+		after, after, before, mediaID, mediaID, countedOnly, limit)
 	if err != nil {
 		return nil, err
 	}
