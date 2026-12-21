@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"time"
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -17,16 +19,46 @@ type Store struct {
 
 func New(db *sql.DB) *Store { return &Store{db: db} }
 
-func (s *Store) tx(ctx context.Context, fn func(*sql.Tx, *sqlcgen.Queries) error) error {
+func (s *Store) tx(ctx context.Context, operation string, fn func(*sql.Tx, *sqlcgen.Queries) error) error {
+	started := time.Now()
+	var beginDuration, bodyDuration, commitDuration time.Duration
+	status := "success"
+	defer func() {
+		total := time.Since(started)
+		if status != "success" || total >= 100*time.Millisecond ||
+			beginDuration >= 50*time.Millisecond || bodyDuration >= 100*time.Millisecond ||
+			commitDuration >= 50*time.Millisecond {
+			log.Printf("sqlite_tx_perf subsystem=titles operation=%s status=%s begin_ms=%d body_ms=%d commit_ms=%d total_ms=%d",
+				operation, status, beginDuration.Milliseconds(), bodyDuration.Milliseconds(),
+				commitDuration.Milliseconds(), total.Milliseconds())
+		}
+	}()
+
+	beginStarted := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
+	beginDuration = time.Since(beginStarted)
 	if err != nil {
+		status = "begin_error"
 		return err
 	}
 	defer tx.Rollback()
+
+	bodyStarted := time.Now()
 	if err := fn(tx, sqlcgen.New(tx)); err != nil {
+		bodyDuration = time.Since(bodyStarted)
+		status = "body_error"
 		return err
 	}
-	return tx.Commit()
+	bodyDuration = time.Since(bodyStarted)
+
+	commitStarted := time.Now()
+	err = tx.Commit()
+	commitDuration = time.Since(commitStarted)
+	if err != nil {
+		status = "commit_error"
+		return err
+	}
+	return nil
 }
 
 
@@ -104,7 +136,7 @@ func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, er
 
 	run := func() ([]Found, error) {
 		out := make([]Found, len(listings))
-		err := s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+		err := s.tx(ctx, "ForSources", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 			for i, l := range listings {
 				m, src, err := ForSource(ctx, q, l)
 				if err != nil {
@@ -125,7 +157,7 @@ func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, er
 }
 
 func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool) (src sqlcgen.MediaSource, err error) {
-	err = s.tx(ctx, func(tx *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Attach", func(tx *sql.Tx, q *sqlcgen.Queries) error {
 		title, err := q.GetMedia(ctx, mediaID)
 		if err != nil {
 			return fmt.Errorf("title %d: %w", mediaID, ErrNotFound)
@@ -162,7 +194,7 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 }
 
 func (s *Store) SetActive(ctx context.Context, sourceID int64) (mediaID int64, err error) {
-	err = s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "SetActive", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 		src, err := q.GetMediaSource(ctx, sourceID)
 		if err != nil {
 			return fmt.Errorf("source %d: %w", sourceID, ErrNotFound)
@@ -204,7 +236,7 @@ func without(sources []sqlcgen.MediaSource, id int64) []int64 {
 
 // Reorder sets the order of a title's sources; the first becomes active.
 func (s *Store) Reorder(ctx context.Context, mediaID int64, order []int64) error {
-	return s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+	return s.tx(ctx, "Reorder", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 		sources, err := q.ListMediaSources(ctx, mediaID)
 		if err != nil {
 			return err
@@ -256,7 +288,7 @@ func (s *Store) Remove(ctx context.Context, sourceID int64, deleteDownloads Dele
 			return src.MediaID, fmt.Errorf("delete downloads of source %d: %w", sourceID, err)
 		}
 	}
-	err = s.tx(ctx, func(tx *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Detach", func(tx *sql.Tx, q *sqlcgen.Queries) error {
 		if err := detach(ctx, tx, sourceID); err != nil {
 			return err
 		}
@@ -299,7 +331,7 @@ func SplitKey(from sqlcgen.Medium, src sqlcgen.MediaSource) string {
 }
 
 func (s *Store) Split(ctx context.Context, sourceID int64) (newTitle sqlcgen.Medium, err error) {
-	err = s.tx(ctx, func(tx *sql.Tx, _ *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Split", func(tx *sql.Tx, _ *sqlcgen.Queries) error {
 		newTitle, err = split(ctx, tx, sourceID)
 		return err
 	})
@@ -394,7 +426,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func (s *Store) Merge(ctx context.Context, intoID, fromID int64, force bool) error {
-	return s.tx(ctx, func(tx *sql.Tx, _ *sqlcgen.Queries) error {
+	return s.tx(ctx, "Merge", func(tx *sql.Tx, _ *sqlcgen.Queries) error {
 		return merge(ctx, tx, intoID, fromID, force)
 	})
 }
