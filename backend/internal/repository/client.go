@@ -159,33 +159,39 @@ func filterValid(indexURL string, exts []ParsedExtension) []ParsedExtension {
 }
 
 // Some repos serve a placeholder index.min.json to apps predating index_v2.
-func indexV2URL(ctx context.Context, indexURL string) string {
+func indexV2URL(ctx context.Context, indexURL string) (string, error) {
 	if !strings.HasSuffix(indexURL, ".json") {
-		return ""
+		return "", nil
 	}
 	repoJSON := indexURL
 	if !strings.HasSuffix(indexURL, "/repo.json") {
 		i := strings.LastIndex(indexURL, "/")
 		if i < 0 {
-			return ""
+			return "", fmt.Errorf("cannot derive repo.json URL from %q", indexURL)
 		}
 		repoJSON = indexURL[:i] + "/repo.json"
 	}
 	resp, err := getWithContext(ctx, repoJSON)
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("fetch %s: %w", repoJSON, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", fmt.Errorf("GET %s returned HTTP %d", repoJSON, resp.StatusCode)
 	}
 	var meta struct {
 		IndexV2 string `json:"index_v2"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
-		return ""
+		return "", fmt.Errorf("decode %s: %w", repoJSON, err)
 	}
-	return meta.IndexV2
+	if strings.TrimSpace(meta.IndexV2) == "" {
+		return "", fmt.Errorf("%s does not declare a non-empty index_v2", repoJSON)
+	}
+	return strings.TrimSpace(meta.IndexV2), nil
 }
 
 func FetchIndex(indexURL string) ([]ParsedExtension, error) {
@@ -197,7 +203,14 @@ func FetchIndexContext(ctx context.Context, indexURL string) ([]ParsedExtension,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if v2 := indexV2URL(ctx, indexURL); v2 != "" && v2 != indexURL {
+	v2, discoveryErr := indexV2URL(ctx, indexURL)
+	if discoveryErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Printf("repo %s: index_v2 discovery failed (%v); using the index as given", indexURL, discoveryErr)
+	}
+	if v2 != "" && v2 != indexURL {
 		// Some repo.json files point at a dead index; fall back to the one added.
 		exts, err := fetchIndexAt(ctx, v2)
 		if err == nil {

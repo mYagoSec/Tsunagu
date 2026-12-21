@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,57 @@ func TestFetchIndexFollowsIndexV2(t *testing.T) {
 	exts, err := FetchIndex(srv.URL + "/plain/index.min.json")
 	if err != nil || len(exts) != 1 || exts[0].Name != "Outdated App" {
 		t.Fatalf("plain index: %+v %v", exts, err)
+	}
+}
+
+func TestIndexV2URLReportsDiscoveryFailures(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	mux.HandleFunc("/http/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("/invalid/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{"))
+	})
+	mux.HandleFunc("/missing/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"meta":{"name":"Legacy repository"}}`))
+	})
+
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "http status", path: "http", want: "HTTP 503"},
+		{name: "invalid JSON", path: "invalid", want: "decode"},
+		{name: "missing index_v2", path: "missing", want: "does not declare"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := indexV2URL(context.Background(), srv.URL+"/"+tc.path+"/index.json")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("indexV2URL() = %q, %v; want an error containing %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFetchIndexFallsBackWhenIndexV2DiscoveryFails(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	mux.HandleFunc("/repo/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("not-json"))
+	})
+	mux.HandleFunc("/repo/index.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"name":"Tachiyomi: Example","pkg":"eu.kanade.tachiyomi.extension.all.example","apk":"x.apk","lang":"all","version":"1.4.1"}]`))
+	})
+
+	exts, err := FetchIndex(srv.URL + "/repo/index.json")
+	if err != nil || len(exts) != 1 || exts[0].PackageName != "eu.kanade.tachiyomi.extension.all.example" {
+		t.Fatalf("got %+v %v", exts, err)
 	}
 }
 
