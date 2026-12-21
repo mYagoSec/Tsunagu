@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	gosync "sync"
 	"net"
 	"net/http"
 	"strconv"
@@ -169,10 +170,75 @@ func authMiddleware(token string, am *auth.Manager, next http.Handler) http.Hand
 	})
 }
 
+type graphFieldProfileKey struct{}
+
+type graphFieldTiming struct {
+	calls   int
+	total   time.Duration
+	max     time.Duration
+	failures int
+}
+
+type graphFieldProfile struct {
+	mu     gosync.Mutex
+	fields map[string]*graphFieldTiming
+}
+
+func (p *graphFieldProfile) record(name string, elapsed time.Duration, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry := p.fields[name]
+	if entry == nil {
+		entry = &graphFieldTiming{}
+		p.fields[name] = entry
+	}
+	entry.calls++
+	entry.total += elapsed
+	if elapsed > entry.max {
+		entry.max = elapsed
+	}
+	if err != nil {
+		entry.failures++
+	}
+}
+
+func (p *graphFieldProfile) logSlow() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for name, timing := range p.fields {
+		if timing.max < 250*time.Millisecond && timing.total < time.Second {
+			continue
+		}
+		log.Printf("graphql_field_perf operation=Library field=%s calls=%d total_ms=%d max_ms=%d failures=%d",
+			name, timing.calls, timing.total.Milliseconds(), timing.max.Milliseconds(), timing.failures)
+	}
+}
+
 func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 	srv := handler.NewDefaultServer(graph.NewExecutableSchema(graph.Config{Resolvers: resolver}))
 	srv.Use(extension.FixedComplexityLimit(8000))
 	srv.SetErrorPresenter(sandboxErrorPresenter)
+	// Library requests fan out into several batched DataLoaders. Aggregate timings
+	// by GraphQL field so one slow batch is visible without emitting one log line
+	// for every media item.
+	srv.AroundFields(func(ctx context.Context, next graphql.Resolver) (interface{}, error) {
+		operation := graphql.GetOperationContext(ctx)
+		if operation == nil || (operation.OperationName != "Library" && operation.OperationName != "OrphanedDownloads") {
+			return next(ctx)
+		}
+		started := time.Now()
+		result, err := next(ctx)
+		if field := graphql.GetFieldContext(ctx); field != nil {
+			if profile, ok := ctx.Value(graphFieldProfileKey{}).(*graphFieldProfile); ok && profile != nil {
+				name := field.Field.Name
+				if field.Object != "" {
+					name = field.Object + "." + name
+				}
+				profile.record(name, time.Since(started), err)
+			}
+		}
+		return result, err
+	})
 	mux.Handle("/api/graphql", withLoaders(resolver.Q, srv))
 	mux.Handle("/api/graphql/playground", playground.Handler("Tsunagu GraphQL", "/api/graphql"))
 }
@@ -253,7 +319,10 @@ func sandboxErrorPresenter(ctx context.Context, e error) *gqlerror.Error {
 
 func withLoaders(q *sqlcgen.Queries, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := graph.WithLoaders(r.Context(), q)
+		profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
+		ctx := context.WithValue(r.Context(), graphFieldProfileKey{}, profile)
+		ctx = graph.WithLoaders(ctx, q)
+		defer profile.logSlow()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
