@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
 func TestGraphFieldProfileLogsActualOperationName(t *testing.T) {
@@ -64,5 +67,49 @@ func TestShouldProfileGraphQLOperation(t *testing.T) {
 				t.Fatalf("shouldProfileGraphQLOperation(%q) = %v, want %v", tt.name, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestGraphQLOperationPerfLogsSlowOperationName(t *testing.T) {
+	previous := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	logGraphQLOperationPerf("Library", time.Now().Add(-time.Second), &graphql.Response{})
+
+	message := output.String()
+	if !strings.Contains(message, "graphql_operation_perf operation=Library") ||
+		!strings.Contains(message, "status=success") {
+		t.Fatalf("expected a slow Library operation summary, got %q", message)
+	}
+}
+
+func TestGraphQLOperationPerfLogsGraphQLErrors(t *testing.T) {
+	previous := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	response := &graphql.Response{Errors: gqlerror.List{{Message: "resolver failed"}}}
+	logGraphQLOperationPerf("OrphanedDownloads", time.Now(), response)
+
+	message := output.String()
+	if !strings.Contains(message, "operation=OrphanedDownloads") ||
+		!strings.Contains(message, "status=error errors=1") {
+		t.Fatalf("expected a GraphQL error summary, got %q", message)
+	}
+}
+
+func TestGraphQLOperationPerfSkipsFastSuccessfulOperation(t *testing.T) {
+	previous := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	logGraphQLOperationPerf("Media", time.Now(), &graphql.Response{})
+
+	if output.Len() != 0 {
+		t.Fatalf("fast successful operations should not create log noise, got %q", output.String())
 	}
 }
