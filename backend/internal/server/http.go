@@ -194,6 +194,23 @@ func shouldProfileGraphQLOperation(operationName string) bool {
 	}
 }
 
+func logGraphQLOperationPerf(operation string, started time.Time, response *graphql.Response) {
+	if response == nil {
+		return
+	}
+	elapsed := time.Since(started)
+	errorCount := len(response.Errors)
+	status := "success"
+	if errorCount > 0 {
+		status = "error"
+	}
+	if status == "success" && elapsed < 250*time.Millisecond {
+		return
+	}
+	log.Printf("graphql_operation_perf operation=%s duration_ms=%d status=%s errors=%d",
+		operation, elapsed.Milliseconds(), status, errorCount)
+}
+
 func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -231,6 +248,25 @@ func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 	srv := handler.NewDefaultServer(graph.NewExecutableSchema(graph.Config{Resolvers: resolver}))
 	srv.Use(extension.FixedComplexityLimit(8000))
 	srv.SetErrorPresenter(sandboxErrorPresenter)
+	// Record one bounded summary for each slow or failed operation. This names
+	// the request itself, complementing field and SQL timings without logging
+	// query text, variables, media IDs, or other user data.
+	srv.AroundOperations(func(ctx context.Context, next graphql.OperationHandler) graphql.ResponseHandler {
+		if !graphql.HasOperationContext(ctx) {
+			return next(ctx)
+		}
+		operation := graphql.GetOperationContext(ctx).OperationName
+		if !shouldProfileGraphQLOperation(operation) {
+			return next(ctx)
+		}
+		started := time.Now()
+		responseHandler := next(ctx)
+		return func(ctx context.Context) *graphql.Response {
+			response := responseHandler(ctx)
+			logGraphQLOperationPerf(operation, started, response)
+			return response
+		}
+	})
 	// Library and detail requests fan out into batched DataLoaders. Aggregate
 	// timings by GraphQL field so slow batches and resolvers are visible without
 	// emitting one log line for every media item.
