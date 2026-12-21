@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net"
+	"net/url"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestReachableUsesHealthEndpoint(t *testing.T) {
@@ -93,4 +97,116 @@ func TestExternalStatusReportsUnreachable(t *testing.T) {
 	if status.Error == nil {
 		t.Fatal("expected an explanatory external solver error")
 	}
+}
+
+func TestManagedWaitReusesVerifiedExistingLocalFlareSolverr(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/":
+			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v3.5.2"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := NewManager(t.TempDir())
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.port = mustPort(t, server.URL)
+	manager.mu.Unlock()
+
+	if err := manager.waitManagedReadyWithTimeout(context.Background(), time.Second); err != nil {
+		t.Fatalf("waitManagedReadyWithTimeout error = %v, want to reuse existing FlareSolverr", err)
+	}
+	if manager.Running() {
+		t.Fatal("existing FlareSolverr was incorrectly adopted as a manager-owned child process")
+	}
+	manager.lifecycleMu.Lock()
+	supervisorStarted := manager.supervisorStarted
+	manager.lifecycleMu.Unlock()
+	if supervisorStarted {
+		t.Fatal("reusing an external service should not start a managed supervisor")
+	}
+
+	manager.Shutdown()
+	if !reachable(context.Background(), server.URL) {
+		t.Fatal("manager shutdown stopped or interfered with the externally owned service")
+	}
+}
+
+func TestManagedStatusRecognizesVerifiedExistingLocalFlareSolverr(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/":
+			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v3.5.2"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := NewManager(t.TempDir())
+	manager.mu.Lock()
+	manager.mode = ModeManaged
+	manager.port = mustPort(t, server.URL)
+	manager.mu.Unlock()
+
+	status := manager.Status(context.Background())
+	if status.State != "RUNNING" || !status.Reachable {
+		t.Fatalf("managed status = state %q reachable %v, want RUNNING and reachable", status.State, status.Reachable)
+	}
+	if status.Version == nil || *status.Version != "v3.5.2" {
+		t.Fatalf("version = %v, want v3.5.2", status.Version)
+	}
+	if manager.Running() {
+		t.Fatal("status check must not claim ownership of an external process")
+	}
+}
+
+func TestExistingLocalFlareSolverrVerificationRejectsGenericServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>unrelated service</html>"))
+	}))
+	defer server.Close()
+
+	manager := NewManager(t.TempDir())
+	manager.mu.Lock()
+	manager.port = mustPort(t, server.URL)
+	manager.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if manager.healthyExistingLocalFlareSolverr(ctx) {
+		t.Fatal("generic local HTTP service was incorrectly identified as FlareSolverr")
+	}
+}
+
+func mustPort(t *testing.T, endpoint string) int {
+	t.Helper()
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rawPort, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }

@@ -758,6 +758,16 @@ func (m *Manager) pingLocal(ctx context.Context) bool {
 	return reachable(ctx, m.localURL())
 }
 
+// healthyExistingLocalFlareSolverr identifies a FlareSolverr instance that
+// Tsunagu did not start. Both its health endpoint and version response must
+// be valid before it is reused as an external service.
+func (m *Manager) healthyExistingLocalFlareSolverr(ctx context.Context) bool {
+	if !m.pingLocal(ctx) {
+		return false
+	}
+	return reportedVersion(ctx, m.localURL()) != nil
+}
+
 func solverHTTPClient(base string) *http.Client {
 	client := &http.Client{Timeout: 4 * time.Second}
 	// Bypass HTTP_PROXY for local services, but respect it for a remote
@@ -884,6 +894,13 @@ func (m *Manager) Status(ctx context.Context) Status {
 		s.Reachable = reachable(ctx, u)
 		if s.Mode == ModeExternal && s.Reachable {
 			s.Version = reportedVersion(ctx, u)
+		} else if s.Mode == ModeManaged && !m.Running() && s.Reachable {
+			// An existing healthy localhost FlareSolverr can serve Managed-mode
+			// requests, but remains externally owned and is never stopped here.
+			s.Version = reportedVersion(ctx, u)
+			if s.Version != nil {
+				s.Error = nil
+			}
 		}
 	}
 	switch {
@@ -906,6 +923,8 @@ func (m *Manager) Status(ctx context.Context) Status {
 			}
 			s.Error = &message
 		}
+	case s.Mode == ModeManaged && !m.Running() && s.Reachable && s.Version != nil:
+		s.State = "RUNNING"
 	case s.Mode == ModeManaged && !m.Installed():
 		s.State = "NOT_INSTALLED"
 	case s.Mode == ModeManaged && m.Running() && s.Reachable:
@@ -913,10 +932,8 @@ func (m *Manager) Status(ctx context.Context) Status {
 	case s.Mode == ModeManaged && m.Running():
 		s.State = "STARTING"
 	case s.Mode == ModeManaged && s.Reachable:
-		// A listener on the managed port that is not our child is not silently
-		// adopted. The user can choose External mode to reuse it explicitly.
 		s.State = "ERROR"
-		message := "another FlareSolverr service is using the managed port; close it or switch to External mode"
+		message := "another service is using the managed FlareSolverr port but could not be verified"
 		s.Error = &message
 	case s.Mode == ModeManaged:
 		s.State = "INSTALLED"
@@ -945,6 +962,20 @@ func (m *Manager) waitManagedReadyWithTimeout(ctx context.Context, timeout time.
 	defer cancel()
 	waitCtx, cancelWait := context.WithTimeout(ctx, timeout)
 	defer cancelWait()
+	if m.currentMode() != ModeManaged {
+		return fmt.Errorf("managed FlareSolverr was disabled while waiting for availability")
+	}
+	// Reuse a verified local FlareSolverr already listening on the managed
+	// port. This is an external service lease: never adopt its process or kill it.
+	if !m.Running() {
+		probeCtx, probeCancel := context.WithTimeout(waitCtx, 2*time.Second)
+		healthy := m.healthyExistingLocalFlareSolverr(probeCtx)
+		probeCancel()
+		if healthy {
+			m.setErr("")
+			return nil
+		}
+	}
 	m.startManagedSupervisor()
 
 	ticker := time.NewTicker(500 * time.Millisecond)
