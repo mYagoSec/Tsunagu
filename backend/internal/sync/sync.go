@@ -329,12 +329,27 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 }
 
 func (s *Syncer) applyRepoIndex(ctx context.Context, repoID int64, parsed []repository.ParsedExtension) error {
+	started := time.Now()
+	var upsertTotal, upsertMax, touchDuration time.Duration
+	slowUpserts := 0
+	status := "success"
+	defer func() {
+		total := time.Since(started)
+		if status != "success" || total >= 100*time.Millisecond ||
+			upsertMax >= 50*time.Millisecond || touchDuration >= 50*time.Millisecond {
+			log.Printf("repository_apply_perf repo_id=%d extensions=%d status=%s upsert_total_ms=%d upsert_max_ms=%d slow_upserts=%d touch_ms=%d total_ms=%d",
+				repoID, len(parsed), status, upsertTotal.Milliseconds(), upsertMax.Milliseconds(),
+				slowUpserts, touchDuration.Milliseconds(), total.Milliseconds())
+		}
+	}()
+
 	for _, ext := range parsed {
 		contentType := ext.ContentType
 		if contentType == "" {
 			contentType = repository.ClassifyContentType(ext.PackageName)
 		}
-		if _, err := s.q.UpsertExtension(ctx, sqlcgen.UpsertExtensionParams{
+		upsertStarted := time.Now()
+		_, err := s.q.UpsertExtension(ctx, sqlcgen.UpsertExtensionParams{
 			RepositoryID: repoID,
 			PackageName:  ext.PackageName,
 			Name:         ext.Name,
@@ -345,13 +360,27 @@ func (s *Syncer) applyRepoIndex(ctx context.Context, repoID int64, parsed []repo
 			ApkUrl:       ext.ApkURL,
 			JarUrl:       nullString(ext.JarURL),
 			IsNsfw:       ext.IsNsfw,
-		}); err != nil && !errors.Is(err, sql.ErrNoRows) { // ErrNoRows: another repo owns this package
+		})
+		elapsed := time.Since(upsertStarted)
+		upsertTotal += elapsed
+		if elapsed > upsertMax {
+			upsertMax = elapsed
+		}
+		if elapsed >= 100*time.Millisecond {
+			slowUpserts++
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) { // ErrNoRows: another repo owns this package
+			status = "upsert_error"
 			return fmt.Errorf("upsert extension %s: %w", ext.PackageName, err)
 		}
 	}
+	touchStarted := time.Now()
 	if err := s.q.TouchRepositorySync(ctx, repoID); err != nil {
+		touchDuration = time.Since(touchStarted)
+		status = "touch_error"
 		return fmt.Errorf("touch repository sync: %w", err)
 	}
+	touchDuration = time.Since(touchStarted)
 	return nil
 }
 
