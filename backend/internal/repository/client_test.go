@@ -241,3 +241,35 @@ func TestFetchIndexContextRejectsCanceledContext(t *testing.T) {
 		t.Fatalf("FetchIndexContext with canceled context returned %v, want context.Canceled", err)
 	}
 }
+
+func TestNovelToParsedExtensionsNormalizesPortugueseLanguage(t *testing.T) {
+	parsed := novelToParsedExtensions([]novelRepoEntry{
+		{
+			ID:      "blogdoamonnovels",
+			Name:    "Blog do Amon Novels",
+			Lang:    "Português",
+			Version: "1.0.2",
+			URL:     "https://example.com/blogdoamon.js",
+		},
+		{
+			ID:      "novel-en",
+			Name:    "Example English Novels",
+			Lang:    "English",
+			Version: "1.0.0",
+			URL:     "https://example.com/english.js",
+		},
+	})
+
+	if len(parsed) != 2 {
+		t.Fatalf("got %d parsed extensions, want 2", len(parsed))
+	}
+	if parsed[0].Lang != "pt-br" {
+		t.Errorf("Portuguese novel language = %q, want pt-br", parsed[0].Lang)
+	}
+	if parsed[1].Lang != "en" {
+		t.Errorf("English novel language = %q, want en", parsed[1].Lang)
+	}
+	if parsed[0].ContentType != "novel" || parsed[0].JarURL == "" {
+		t.Errorf("Portuguese plugin metadata was not preserved: %+v", parsed[0])
+	}
+}
