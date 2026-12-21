@@ -16,19 +16,32 @@ import tsunagu.grpc.IdleHeapTrimmer
 const val RUNAWAY_EXIT_CODE = 75
 
 fun main() {
+    val startupStarted = System.nanoTime()
+    fun logStartupStage(stage: String, started: Long) {
+        println("sandbox_startup_perf stage=$stage duration_ms=${(System.nanoTime() - started) / 1_000_000}")
+    }
+
+    var stageStarted = System.nanoTime()
     installConscrypt()
+    logStartupStage("conscrypt", stageStarted)
+
     val port = System.getenv("SANDBOX_PORT")?.toIntOrNull() ?: 50051
+    stageStarted = System.nanoTime()
     val registry = bootstrap(
         extensionsDir = File(System.getenv("SANDBOX_EXTENSIONS_DIR") ?: "extensions"),
         storageDir = File(System.getenv("SANDBOX_STORAGE_DIR") ?: "plugin-storage"),
         novelEnabled = System.getenv("SANDBOX_ENABLE_NOVEL")?.toBooleanStrictOrNull() ?: false,
     )
+    logStartupStage("bootstrap", stageStarted)
+
     // A CPU-looping extension can't be stopped inside the JVM, so exit.
     val watchdog = CallGuard.Watchdog(onRunaway = { r ->
         System.err.println("sandbox: exiting to stop extension ${r.extensionId}, stuck in ${r.method}")
         exitProcess(RUNAWAY_EXIT_CODE)
     }).also { it.start() }
     IdleHeapTrimmer(watchdog).start()
+
+    stageStarted = System.nanoTime()
     val server = NettyServerBuilder
         // Loopback only: loading a jar runs its code.
         .forAddress(InetSocketAddress(InetAddress.getLoopbackAddress(), port))
@@ -37,7 +50,12 @@ fun main() {
         .permitKeepAliveTime(15, TimeUnit.SECONDS)
         .permitKeepAliveWithoutCalls(true)
         .build()
-        .start()
+    logStartupStage("grpc_build", stageStarted)
+
+    stageStarted = System.nanoTime()
+    val startedServer = server.start()
+    logStartupStage("grpc_start", stageStarted)
     println("tsunagu sandbox listening on ${InetAddress.getLoopbackAddress().hostAddress}:$port")
-    server.awaitTermination()
+    logStartupStage("main_total_to_listening", startupStarted)
+    startedServer.awaitTermination()
 }
