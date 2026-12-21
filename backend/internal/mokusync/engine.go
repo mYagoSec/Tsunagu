@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -188,26 +189,60 @@ func (e *Engine) meta(ctx context.Context, q querier, key string) (string, error
 }
 
 // Holds SQLite's write lock so no writer slips in between projecting and clearing.
-func (e *Engine) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
+func (e *Engine) write(ctx context.Context, operation string, fn func(tx *sql.Tx) error) error {
+	started := time.Now()
+	var mutexWait, beginDuration, bodyDuration, commitDuration time.Duration
+	status := "success"
+	defer func() {
+		total := time.Since(started)
+		if status != "success" || total >= 100*time.Millisecond ||
+			mutexWait >= 50*time.Millisecond || beginDuration >= 50*time.Millisecond ||
+			bodyDuration >= 100*time.Millisecond || commitDuration >= 50*time.Millisecond {
+			log.Printf("sqlite_tx_perf subsystem=mokusync operation=%s status=%s mutex_wait_ms=%d begin_ms=%d body_ms=%d commit_ms=%d total_ms=%d",
+				operation, status, mutexWait.Milliseconds(), beginDuration.Milliseconds(),
+				bodyDuration.Milliseconds(), commitDuration.Milliseconds(), total.Milliseconds())
+		}
+	}()
+
+	mutexStarted := time.Now()
 	e.mu.Lock()
+	mutexWait = time.Since(mutexStarted)
 	defer e.mu.Unlock()
+
+	beginStarted := time.Now()
 	tx, err := e.db.BeginTx(ctx, nil)
+	beginDuration = time.Since(beginStarted)
 	if err != nil {
+		status = "begin_error"
 		return fmt.Errorf("begin sync tx: %w", err)
 	}
 	defer tx.Rollback()
+
+	bodyStarted := time.Now()
 	if _, err := tx.ExecContext(ctx, `UPDATE sync_meta SET value = value WHERE key = 'node'`); err != nil {
+		bodyDuration = time.Since(bodyStarted)
+		status = "lock_error"
 		return fmt.Errorf("lock sync tx: %w", err)
 	}
 	e.newOps = false
 	if err := fn(tx); err != nil {
+		bodyDuration = time.Since(bodyStarted)
+		status = "body_error"
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sync_meta (key, value) VALUES ('clock', ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, e.hlc.Last().String()); err != nil {
+		bodyDuration = time.Since(bodyStarted)
+		status = "clock_error"
 		return fmt.Errorf("save clock: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	bodyDuration = time.Since(bodyStarted)
+
+	commitStarted := time.Now()
+	err = tx.Commit()
+	commitDuration = time.Since(commitStarted)
+	if err != nil {
+		status = "commit_error"
 		return err
 	}
 	if e.newOps {
@@ -287,7 +322,7 @@ func (e *Engine) Capture(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	n := 0
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, "capture", func(tx *sql.Tx) error {
 		var err error
 		n, err = e.capture(ctx, tx)
 		return err
@@ -530,7 +565,7 @@ func (e *Engine) emit(ctx context.Context, tx *sql.Tx, op Op, wall int64) error 
 
 // Apply merges ops from another instance and writes the results into the library.
 func (e *Engine) Apply(ctx context.Context, ops []Op) error {
-	return e.write(ctx, func(tx *sql.Tx) error { return e.apply(ctx, tx, ops) })
+	return e.write(ctx, "apply", func(tx *sql.Tx) error { return e.apply(ctx, tx, ops) })
 }
 
 func (e *Engine) apply(ctx context.Context, tx *sql.Tx, ops []Op) error {
@@ -811,7 +846,7 @@ func opsSince(ctx context.Context, q querier, vv VersionVector, limit int) ([]Op
 }
 
 func (e *Engine) ProjectAll(ctx context.Context) error {
-	return e.write(ctx, func(tx *sql.Tx) error {
+	return e.write(ctx, "project_all", func(tx *sql.Tx) error {
 		if _, err := e.capture(ctx, tx); err != nil {
 			return err
 		}

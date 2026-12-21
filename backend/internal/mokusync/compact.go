@@ -89,7 +89,7 @@ func (e *Engine) seenMatrix(ctx context.Context, q querier) (map[string]Seen, er
 
 func (e *Engine) Compact(ctx context.Context) (int, error) {
 	dropped := 0
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, "compact", func(tx *sql.Tx) error {
 		seen, err := e.seenMatrix(ctx, tx)
 		if err != nil {
 			return err

@@ -149,12 +149,22 @@ func (m *Manager) processOne() bool {
 		return false
 	}
 
+	claimStarted := time.Now()
 	job, err := m.q.ClaimNextQueuedDownload(context.Background())
+	claimDuration := time.Since(claimStarted)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("download: claiming the next job failed: %v", err)
+			log.Printf("sqlite_write_perf subsystem=downloads operation=ClaimNextQueuedDownload status=error duration_ms=%d error=%v",
+				claimDuration.Milliseconds(), err)
+		} else if claimDuration >= 100*time.Millisecond {
+			log.Printf("sqlite_write_perf subsystem=downloads operation=ClaimNextQueuedDownload status=empty duration_ms=%d",
+				claimDuration.Milliseconds())
 		}
 		return false
+	}
+	if claimDuration >= 100*time.Millisecond {
+		log.Printf("sqlite_write_perf subsystem=downloads operation=ClaimNextQueuedDownload status=success duration_ms=%d",
+			claimDuration.Milliseconds())
 	}
 	// More may be queued, so an idle worker should look too.
 	m.Wake()

@@ -1866,12 +1866,33 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 		summaries[i].Number = chapternum.Resolve(summaries[i].Number, summaries[i].Name)
 	}
 
+	txStarted := time.Now()
+	var beginDuration, bodyDuration, commitDuration time.Duration
+	var bodyStarted time.Time
+	status := "begin_error"
+	defer func() {
+		if !bodyStarted.IsZero() && bodyDuration == 0 {
+			bodyDuration = time.Since(bodyStarted)
+		}
+		total := time.Since(txStarted)
+		if status != "success" || total >= 100*time.Millisecond ||
+			beginDuration >= 50*time.Millisecond || bodyDuration >= 100*time.Millisecond ||
+			commitDuration >= 50*time.Millisecond {
+			log.Printf("sqlite_tx_perf subsystem=sync operation=syncSourceChapters source_id=%d summaries=%d status=%s begin_ms=%d body_ms=%d commit_ms=%d total_ms=%d",
+				src.ID, len(summaries), status, beginDuration.Milliseconds(), bodyDuration.Milliseconds(),
+				commitDuration.Milliseconds(), total.Milliseconds())
+		}
+	}()
+	beginStarted := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
+	beginDuration = time.Since(beginStarted)
 	if err != nil {
 		return fmt.Errorf("begin chapter sync tx: %w", err)
 	}
 	defer tx.Rollback()
+	status = "body_error"
 	qtx := s.q.WithTx(tx)
+	bodyStarted = time.Now()
 
 	existing, err := qtx.ListChaptersBySource(ctx, src.ID)
 	if err != nil {
@@ -1915,7 +1936,16 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 	if err := qtx.MarkMediaSourceChaptersSynced(ctx, src.ID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	bodyDuration = time.Since(bodyStarted)
+	commitStarted := time.Now()
+	err = tx.Commit()
+	commitDuration = time.Since(commitStarted)
+	if err != nil {
+		status = "commit_error"
+		return err
+	}
+	status = "success"
+	return nil
 }
 
 // RecordProgress also reports whether this call is the one that finished the chapter, so callers react once.
