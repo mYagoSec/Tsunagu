@@ -1526,6 +1526,7 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 	var countDuration, idPageDuration, hydrateDuration time.Duration
 	status := "success"
 	selectedIDs, returnedRows := 0, 0
+	totalRows, filterCount := 0, 0
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
@@ -1604,7 +1605,7 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 			WHERE c.media_id = m.id AND d.status = 'done')`)
 	}
 
-	filterCount := len(where)
+	filterCount = len(where)
 	whereSQL := ""
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
@@ -1636,7 +1637,6 @@ func (s *Syncer) QueryLibrary(ctx context.Context, q LibraryQuery) ([]sqlcgen.Me
 	// Ties break by id so offset paging returns every title once.
 	orderSQL += ", m.id " + dir
 
-	var totalRows int
 	countStarted := time.Now()
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m"+whereSQL, args...).Scan(&totalRows); err != nil {
 		countDuration = time.Since(countStarted)
