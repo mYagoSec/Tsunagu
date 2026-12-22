@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"tsunagu/backend/internal/db"
-	"tsunagu/backend/internal/db/dbtest"
 	"tsunagu/backend/internal/db/sqlcgen"
 )
 
@@ -61,14 +60,21 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 
 	mediaID := insertMedia("metrics-title")
 	emptyMediaID := insertMedia("empty-title")
-	if err := dbtest.AttachMissingSources(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
 	var activeSourceID int64
-	if err := conn.QueryRowContext(ctx, `SELECT id FROM media_sources WHERE media_id = ? AND priority = 0`, mediaID).Scan(&activeSourceID); err != nil {
-		t.Fatalf("find active source for media %d: %v", mediaID, err)
+	if err := conn.QueryRowContext(ctx, `INSERT INTO media_sources
+		(media_id, kind, external_id, title, priority)
+		VALUES (?, 'extension', 'active', 'active', 0)
+		RETURNING id`, mediaID).Scan(&activeSourceID); err != nil {
+		t.Fatalf("insert active source for media %d: %v", mediaID, err)
 	}
 	alternateSourceID := insertSource(mediaID, "alternate", 1)
+	var activeSourceRows int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM active_sources WHERE media_id = ? AND source_id = ?`, mediaID, activeSourceID).Scan(&activeSourceRows); err != nil {
+		t.Fatal(err)
+	}
+	if activeSourceRows != 1 {
+		t.Fatalf("active source view contains %d matching rows for media %d/source %d, want 1", activeSourceRows, mediaID, activeSourceID)
+	}
 
 	insertChapter(mediaID, activeSourceID, "active-1a", 1.0, false)
 	readDuplicateID := insertChapter(mediaID, activeSourceID, "active-1b", 1.0, true)
