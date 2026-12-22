@@ -80,10 +80,12 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	readDuplicateID := insertChapter(mediaID, activeSourceID, "active-1b", 1.0, true)
 	unreadActiveID := insertChapter(mediaID, activeSourceID, "active-2", 2.0, false)
 	insertChapter(mediaID, activeSourceID, "active-unnumbered-null", nil, false)
-	insertChapter(mediaID, activeSourceID, "active-unnumbered-zero", 0.0, false)
+	insertChapter(mediaID, activeSourceID, "active-unnumbered-null-2", nil, false)
+	readUnnumberedID := insertChapter(mediaID, activeSourceID, "active-unnumbered-zero", 0.0, false)
+	insertChapter(mediaID, activeSourceID, "active-unnumbered-zero-2", 0.0, false)
 
-	alternateReadID := insertChapter(mediaID, alternateSourceID, "alternate-3", 3.0, true)
-	for _, chapterID := range []int64{readDuplicateID, alternateReadID} {
+	alternateReadID := insertChapter(mediaID, alternateSourceID, "alternate-2", 2.0, true)
+	for _, chapterID := range []int64{readDuplicateID, readUnnumberedID, alternateReadID} {
 		if _, err := conn.ExecContext(ctx, `INSERT INTO reading_progress (media_id, chapter_id, progress, completed)
 			VALUES (?, ?, 1.0, TRUE)`, mediaID, chapterID); err != nil {
 			t.Fatal(err)
@@ -117,8 +119,8 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 		WHERE c.media_id = ? AND c.source_id IN (SELECT source_id FROM active_sources)`, mediaID).Scan(&directActiveRows); err != nil {
 		t.Fatal(err)
 	}
-	if directChapterRows != 6 || directSourceRows != 5 || directActiveRows != 5 {
-		t.Fatalf("fixture chapter rows: media=%d source=%d active-source=%d (mediaID=%d activeSourceID=%d), want 6/5/5",
+	if directChapterRows != 8 || directSourceRows != 7 || directActiveRows != 7 {
+		t.Fatalf("fixture chapter rows: media=%d source=%d active-source=%d (mediaID=%d activeSourceID=%d), want 8/7/7",
 			directChapterRows, directSourceRows, directActiveRows, mediaID, activeSourceID)
 	}
 
@@ -149,7 +151,7 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	}
 
 	expected := map[int64]LibraryChapterMetrics{
-		mediaID:      {ChapterCount: 5, UnreadCount: 3, BookmarkedCount: 1, DownloadedCount: 2},
+		mediaID:      {ChapterCount: 7, UnreadCount: 4, BookmarkedCount: 1, DownloadedCount: 2},
 		emptyMediaID: {},
 	}
 	for i, key := range keys {

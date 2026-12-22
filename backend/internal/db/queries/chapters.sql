@@ -45,22 +45,41 @@ GROUP BY c.media_id;
 WITH target_media AS (
     SELECT id FROM media WHERE id IN (sqlc.slice('media_ids'))
 ),
+completed_chapters AS (
+    -- Read state is sparse compared with the chapter list. Materialize it once
+    -- instead of rescanning all chapters for every chapter in the unread count.
+    SELECT c.id, c.media_id, c.source_id, c.number
+    FROM chapters c
+    JOIN target_media tm ON tm.id = c.media_id
+    JOIN reading_progress rp ON rp.chapter_id = c.id AND rp.completed = TRUE
+    WHERE c.source_id IN (SELECT source_id FROM active_sources)
+),
+completed_numbers AS (
+    -- A completed numbered chapter marks every duplicate/scanlator row with
+    -- that number in the same active source as read, matching the old rule.
+    SELECT media_id, source_id, number
+    FROM completed_chapters
+    WHERE number > 0
+    GROUP BY media_id, source_id, number
+),
 active_chapter_metrics AS (
     SELECT
         c.media_id,
         COUNT(*) AS chapter_count,
         COUNT(DISTINCT CASE
-            WHEN NOT EXISTS (
-                SELECT 1 FROM chapters r
-                JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
-                WHERE r.media_id = c.media_id AND r.source_id = c.source_id
-                  AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
-            )
+            WHEN (c.number > 0 AND cn.number IS NULL)
+              OR ((c.number IS NULL OR c.number <= 0) AND ce.id IS NULL)
             THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
         END) AS unread_count,
         SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
     FROM chapters c
     JOIN target_media tm ON tm.id = c.media_id
+    LEFT JOIN completed_numbers cn
+        ON cn.media_id = c.media_id
+       AND cn.source_id = c.source_id
+       AND cn.number = c.number
+    LEFT JOIN completed_chapters ce
+        ON ce.id = c.id AND (c.number IS NULL OR c.number <= 0)
     WHERE c.source_id IN (SELECT source_id FROM active_sources)
     GROUP BY c.media_id
 ),
