@@ -189,7 +189,8 @@ func (r *mediaResolver) ChapterCount(ctx context.Context, obj *model.Media) (int
 	if err != nil {
 		return 0, err
 	}
-	return LoadersFromContext(ctx).ChapterCountByMedia.Load(ctx, id)
+	metrics, err := LoadersFromContext(ctx).ChapterMetricsByMedia.Load(ctx, id)
+	return metrics.ChapterCount, err
 }
 
 func (r *mediaResolver) UnreadCount(ctx context.Context, obj *model.Media) (int32, error) {
@@ -197,7 +198,8 @@ func (r *mediaResolver) UnreadCount(ctx context.Context, obj *model.Media) (int3
 	if err != nil {
 		return 0, err
 	}
-	return LoadersFromContext(ctx).UnreadCountByMedia.Load(ctx, id)
+	metrics, err := LoadersFromContext(ctx).ChapterMetricsByMedia.Load(ctx, id)
+	return metrics.UnreadCount, err
 }
 
 func (r *mediaResolver) DownloadedCount(ctx context.Context, obj *model.Media) (int32, error) {
@@ -213,7 +215,8 @@ func (r *mediaResolver) BookmarkedCount(ctx context.Context, obj *model.Media) (
 	if err != nil {
 		return 0, err
 	}
-	return LoadersFromContext(ctx).BookmarkedCountByMedia.Load(ctx, id)
+	metrics, err := LoadersFromContext(ctx).ChapterMetricsByMedia.Load(ctx, id)
+	return metrics.BookmarkedCount, err
 }
 
 func (r *mediaResolver) NextUnreadChapter(ctx context.Context, obj *model.Media) (*model.Chapter, error) {

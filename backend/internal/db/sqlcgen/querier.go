@@ -115,7 +115,8 @@ type Querier interface {
 	GetTrackerLink(ctx context.Context, id int64) (TrackerLink, error)
 	// A new title from its first source; sync_key is set here because the library trigger reads it on insert.
 	InsertSourceMedia(ctx context.Context, arg InsertSourceMediaParams) (Medium, error)
-	LatestChapterByMediaIDs(ctx context.Context, mediaIds []int64) ([]Chapter, error)
+	LibraryChapterMetricsByMediaIDs(ctx context.Context, mediaIds []int64) ([]LibraryChapterMetricsByMediaIDsRow, error)
+		LatestChapterByMediaIDs(ctx context.Context, mediaIds []int64) ([]Chapter, error)
 	LibraryGenreFacets(ctx context.Context, minCount interface{}) ([]LibraryGenreFacetsRow, error)
 	LibraryTagFacets(ctx context.Context, minCount interface{}) ([]LibraryTagFacetsRow, error)
 	ListAllEpisodeStreamPaths(ctx context.Context) ([]ListAllEpisodeStreamPathsRow, error)

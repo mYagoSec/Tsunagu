@@ -40,6 +40,26 @@ FROM chapters c
 WHERE c.media_id IN (sqlc.slice('media_ids')) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id;
 
+-- name: LibraryChapterMetricsByMediaIDs :many
+-- Batch active-source chapter, unread and bookmark counts in one scan.
+SELECT
+    c.media_id,
+    COUNT(*) AS chapter_count,
+    COUNT(DISTINCT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM chapters r
+            JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+            WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+              AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+        )
+        THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
+    END) AS unread_count,
+    SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
+FROM chapters c
+WHERE c.media_id IN (sqlc.slice('media_ids'))
+  AND c.source_id IN (SELECT source_id FROM active_sources)
+GROUP BY c.media_id;
+
 -- name: GetChapterBySourceAndExternalID :one
 SELECT * FROM chapters WHERE source_id = ? AND external_id = ?;
 

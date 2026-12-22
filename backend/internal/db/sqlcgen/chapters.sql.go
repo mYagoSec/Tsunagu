@@ -77,6 +77,66 @@ func (q *Queries) CountBookmarkedChaptersByMediaIDs(ctx context.Context, mediaId
 	return items, nil
 }
 
+const libraryChapterMetricsByMediaIDs = `-- name: LibraryChapterMetricsByMediaIDs :many
+-- Batch active-source chapter, unread and bookmark counts in one scan.
+SELECT
+    c.media_id,
+    COUNT(*) AS chapter_count,
+    COUNT(DISTINCT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM chapters r
+            JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+            WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+              AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+        )
+        THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
+    END) AS unread_count,
+    SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
+FROM chapters c
+WHERE c.media_id IN (/*SLICE:media_ids*/) AND c.source_id IN (SELECT source_id FROM active_sources)
+GROUP BY c.media_id
+`
+
+type LibraryChapterMetricsByMediaIDsRow struct {
+    MediaID      int64 `json:"media_id"`
+    ChapterCount int64 `json:"chapter_count"`
+    UnreadCount  int64 `json:"unread_count"`
+    BookmarkCount int64 `json:"bookmark_count"`
+}
+
+func (q *Queries) LibraryChapterMetricsByMediaIDs(ctx context.Context, mediaIds []int64) ([]LibraryChapterMetricsByMediaIDsRow, error) {
+    query := libraryChapterMetricsByMediaIDs
+    var queryParams []interface{}
+    if len(mediaIds) > 0 {
+        for _, v := range mediaIds {
+            queryParams = append(queryParams, v)
+        }
+        query = strings.Replace(query, "/*SLICE:media_ids*/?", strings.Repeat(",?", len(mediaIds))[1:], 1)
+    } else {
+        query = strings.Replace(query, "/*SLICE:media_ids*/?", "NULL", 1)
+    }
+    rows, err := q.db.QueryContext(ctx, query, queryParams...)
+    if err != nil {
+        return nil, err
+    }
+    defer rows.Close()
+    items := []LibraryChapterMetricsByMediaIDsRow{}
+    for rows.Next() {
+        var i LibraryChapterMetricsByMediaIDsRow
+        if err := rows.Scan(&i.MediaID, &i.ChapterCount, &i.UnreadCount, &i.BookmarkCount); err != nil {
+            return nil, err
+        }
+        items = append(items, i)
+    }
+    if err := rows.Close(); err != nil {
+        return nil, err
+    }
+    if err := rows.Err(); err != nil {
+        return nil, err
+    }
+    return items, nil
+}
+
 const countChaptersByMediaIDs = `-- name: CountChaptersByMediaIDs :many
 SELECT c.media_id, COUNT(*) AS chapter_count
 FROM chapters c
