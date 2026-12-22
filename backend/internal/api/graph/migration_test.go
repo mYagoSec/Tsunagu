@@ -156,11 +156,17 @@ func TestMigrationJobCancelsOnePendingItemAndContinues(t *testing.T) {
 
 func TestMigrationJobCancelsActiveItemAndContinues(t *testing.T) {
 	started := make(chan struct{})
+	secondStarted := make(chan struct{})
+	continueSecond := make(chan struct{})
 	r := migrationResolver(t, func(ctx context.Context, id int64, ext, external string) (sqlcgen.Medium, error) {
-		if id == 1 {
+		switch id {
+		case 1:
 			close(started)
 			<-ctx.Done()
 			return sqlcgen.Medium{}, ctx.Err()
+		case 2:
+			close(secondStarted)
+			<-continueSecond
 		}
 		return sqlcgen.Medium{ID: 100 + id}, nil
 	})
@@ -169,9 +175,14 @@ func TestMigrationJobCancelsActiveItemAndContinues(t *testing.T) {
 	}
 	<-started
 	partial := r.cancelMigrationItem("1")
+	// Hold the following item so the worker cannot finish the whole job before
+	// the cancellation snapshot is checked. This tests parent-job continuation
+	// without depending on goroutine scheduling.
+	<-secondStarted
 	if !partial.Running {
 		t.Fatal("cancelling one active title must not stop the whole job")
 	}
+	close(continueSecond)
 	job := waitFinished(t, r)
 	if job.Cancelled || job.Done != 3 || job.Failed != 0 {
 		t.Fatalf("job should continue after active-title cancellation: %+v", job)
