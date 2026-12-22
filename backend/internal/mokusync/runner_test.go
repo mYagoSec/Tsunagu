@@ -109,3 +109,17 @@ func TestRunnerKeepsPairedInstancesInStep(t *testing.T) {
 		t.Fatal("phone kept syncing after unpairing")
 	}
 }
+
+func TestCompactionWaitsForFirstBackgroundInterval(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if shouldCompact(time.Time{}, now) {
+		t.Fatal("compaction must not run immediately when the background runner starts")
+	}
+	last := now
+	if shouldCompact(last, now.Add(compactEvery-time.Nanosecond)) {
+		t.Fatal("compaction ran before its interval elapsed")
+	}
+	if !shouldCompact(last, now.Add(compactEvery)) {
+		t.Fatal("compaction did not become eligible after its interval")
+	}
+}

@@ -25,6 +25,11 @@ func shouldResolveMissing(remoteChanged bool, lastResolve, now time.Time) bool {
 	return remoteChanged || lastResolve.IsZero() || now.Sub(lastResolve) >= missingResolveInterval
 }
 
+// Compaction is background maintenance; let the initial library and extension load finish first.
+func shouldCompact(lastCompact, now time.Time) bool {
+	return !lastCompact.IsZero() && !now.Before(lastCompact.Add(compactEvery))
+}
+
 func (e *Engine) Run(ctx context.Context, client *http.Client, interval, idle time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -34,7 +39,8 @@ func (e *Engine) Run(ctx context.Context, client *http.Client, interval, idle ti
 			stop()
 		}
 	}()
-	var lastResolve, lastDiscover, lastCompact time.Time
+	var lastResolve, lastDiscover time.Time
+	lastCompact := time.Now()
 	for {
 		woke := false
 		select {
@@ -103,7 +109,7 @@ func (e *Engine) Run(ctx context.Context, client *http.Client, interval, idle ti
 				log.Printf("moku-sync: %d paired device(s) moved to a new address", n)
 			}
 		}
-		if time.Since(lastCompact) >= compactEvery {
+		if shouldCompact(lastCompact, time.Now()) {
 			lastCompact = time.Now()
 			if _, err := e.Compact(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("moku-sync: drop old deletion records: %v", err)

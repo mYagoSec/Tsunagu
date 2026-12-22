@@ -88,9 +88,7 @@ func (e *Engine) seenMatrix(ctx context.Context, q querier) (map[string]Seen, er
 }
 
 // A compaction pass releases SQLite's writer lock between bounded batches so
-// startup maintenance cannot stall library, chapter-sync, or download writes.
-// A compaction pass releases SQLite's writer lock between bounded batches so
-// startup maintenance cannot stall library, chapter-sync, or download writes.
+// maintenance cannot stall library, chapter-sync, or download writes.
 const compactBatchSize = 64
 
 type compactCursor struct {
@@ -146,6 +144,8 @@ func (e *Engine) compactBatch(ctx context.Context, after compactCursor) (dropped
 			}
 		}
 
+		// This filter/order pair is backed by the partial removal index from migration 0038.
+		// Without it SQLite scans the full operation log to find sparse tombstones.
 		query := `SELECT origin, seq, tags FROM sync_ops WHERE type = 'remove'`
 		args := make([]any, 0, 3)
 		if after.valid {
