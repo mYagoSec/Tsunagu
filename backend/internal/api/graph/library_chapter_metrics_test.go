@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"tsunagu/backend/internal/db"
+	"tsunagu/backend/internal/db/dbtest"
 	"tsunagu/backend/internal/db/sqlcgen"
 )
 
@@ -60,7 +61,11 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 
 	mediaID := insertMedia("metrics-title")
 	emptyMediaID := insertMedia("empty-title")
-	activeSourceID := insertSource(mediaID, "active", 0)
+	if err := dbtest.AttachMissingSources(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	// The test helper mirrors production's initial source attachment: media ID is the active source ID.
+	activeSourceID := mediaID
 	alternateSourceID := insertSource(mediaID, "alternate", 1)
 
 	insertChapter(mediaID, activeSourceID, "active-1a", 1.0, false)
