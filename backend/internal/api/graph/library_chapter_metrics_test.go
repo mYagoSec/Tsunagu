@@ -101,8 +101,8 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 		WHERE c.media_id = ? AND c.source_id IN (SELECT source_id FROM active_sources)`, mediaID).Scan(&directActiveRows); err != nil {
 		t.Fatal(err)
 	}
-	if directChapterRows != 5 || directSourceRows != 5 || directActiveRows != 5 {
-		t.Fatalf("fixture chapter rows: media=%d source=%d active-source=%d (mediaID=%d activeSourceID=%d), want 5/5/5",
+	if directChapterRows != 6 || directSourceRows != 5 || directActiveRows != 5 {
+		t.Fatalf("fixture chapter rows: media=%d source=%d active-source=%d (mediaID=%d activeSourceID=%d), want 6/5/5",
 			directChapterRows, directSourceRows, directActiveRows, mediaID, activeSourceID)
 	}
 
