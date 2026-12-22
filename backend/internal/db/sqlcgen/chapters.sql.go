@@ -80,18 +80,18 @@ func (q *Queries) CountBookmarkedChaptersByMediaIDs(ctx context.Context, mediaId
 const libraryChapterMetricsByMediaIDs = `-- name: LibraryChapterMetricsByMediaIDs :many
 -- Batch active-source chapter, unread and bookmark counts in one scan.
 SELECT
-	c.media_id,
-	COUNT(*) AS chapter_count,
-	COUNT(DISTINCT CASE
-	    WHEN NOT EXISTS (
-	        SELECT 1 FROM chapters r
-	        JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
-	        WHERE r.media_id = c.media_id AND r.source_id = c.source_id
-	          AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
-	    )
-	    THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
-	END) AS unread_count,
-	SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
+    c.media_id,
+    COUNT(*) AS chapter_count,
+    COUNT(DISTINCT CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM chapters r
+            JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+            WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+              AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+        )
+        THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
+    END) AS unread_count,
+    SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
 FROM chapters c
 WHERE c.media_id IN (/*SLICE:media_ids*/) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id
@@ -108,31 +108,31 @@ func (q *Queries) LibraryChapterMetricsByMediaIDs(ctx context.Context, mediaIds 
 	query := libraryChapterMetricsByMediaIDs
 	var queryParams []interface{}
 	if len(mediaIds) > 0 {
-	    for _, v := range mediaIds {
-	        queryParams = append(queryParams, v)
-	    }
-	    query = strings.Replace(query, "/*SLICE:media_ids*/?", strings.Repeat(",?", len(mediaIds))[1:], 1)
+		for _, v := range mediaIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:media_ids*/?", strings.Repeat(",?", len(mediaIds))[1:], 1)
 	} else {
-	    query = strings.Replace(query, "/*SLICE:media_ids*/?", "NULL", 1)
+		query = strings.Replace(query, "/*SLICE:media_ids*/?", "NULL", 1)
 	}
 	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
-	    return nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	items := []LibraryChapterMetricsByMediaIDsRow{}
 	for rows.Next() {
-	    var i LibraryChapterMetricsByMediaIDsRow
-	    if err := rows.Scan(&i.MediaID, &i.ChapterCount, &i.UnreadCount, &i.BookmarkCount); err != nil {
-	        return nil, err
-	    }
-	    items = append(items, i)
+		var i LibraryChapterMetricsByMediaIDsRow
+		if err := rows.Scan(&i.MediaID, &i.ChapterCount, &i.UnreadCount, &i.BookmarkCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
-	    return nil, err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-	    return nil, err
+		return nil, err
 	}
 	return items, nil
 }
@@ -191,8 +191,8 @@ WHERE mp.chapter_id IN (/*SLICE:chapter_ids*/?)
   AND mp.local_path IS NOT NULL AND mp.local_path != ''
   -- Pages are written one by one; the chapter isn't downloaded until the job finishes.
   AND NOT EXISTS (
-	SELECT 1 FROM downloads d
-	WHERE d.chapter_id = mp.chapter_id AND d.status IN ('queued', 'downloading')
+    SELECT 1 FROM downloads d
+    WHERE d.chapter_id = mp.chapter_id AND d.status IN ('queued', 'downloading')
   )
 GROUP BY mp.chapter_id
 `
@@ -242,10 +242,10 @@ FROM chapters c
 WHERE c.media_id IN (/*SLICE:media_ids*/?)
   AND c.source_id IN (SELECT source_id FROM active_sources)
   AND NOT EXISTS (
-	SELECT 1 FROM chapters r
-	JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
-	WHERE r.media_id = c.media_id AND r.source_id = c.source_id
-	  AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+    SELECT 1 FROM chapters r
+    JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+    WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+      AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
   )
 GROUP BY c.media_id
 `
@@ -294,11 +294,11 @@ const createChapter = `-- name: CreateChapter :one
 INSERT INTO chapters (media_id, source_id, external_id, title, number, uploaded_at, source_order, scanlator, first_seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 ON CONFLICT(source_id, external_id) DO UPDATE SET
-	title = excluded.title,
-	number = excluded.number,
-	uploaded_at = excluded.uploaded_at,
-	source_order = excluded.source_order,
-	scanlator = excluded.scanlator
+    title = excluded.title,
+    number = excluded.number,
+    uploaded_at = excluded.uploaded_at,
+    source_order = excluded.source_order,
+    scanlator = excluded.scanlator
 RETURNING id, media_id, source_id, external_id, title, number, uploaded_at, source_order, first_seen_at, scanlator, bookmarked
 `
 
@@ -467,26 +467,26 @@ func (q *Queries) GetChapterContentType(ctx context.Context, id int64) (string, 
 
 const getChapterDownloadContext = `-- name: GetChapterDownloadContext :one
 SELECT
-	c.id AS chapter_id,
-	c.external_id AS source_chapter_id,
-	c.title AS chapter_title,
-	c.number AS chapter_number,
-	s.external_id AS source_entry_id,
-	m.title AS library_title,
-	m.content_type AS content_type,
-	CASE
-	  WHEN COALESCE(NULLIF(e.package_name, ''), NULLIF(s.package_name, '')) IS NULL THEN ''
-	  WHEN s.legacy_source_id IS NOT NULL AND s.legacy_source_id != 0
-	    THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(s.legacy_source_id AS TEXT)
-	  WHEN e.source_id IS NOT NULL AND e.source_id != 0
-	    THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(e.source_id AS TEXT)
-	  ELSE COALESCE(NULLIF(e.package_name, ''), s.package_name, '')
-	END AS extension_package_name,
-	-- Another chapter would get the same folder name.
-	CAST(EXISTS (
-	    SELECT 1 FROM chapters o
-	    WHERE o.media_id = c.media_id AND o.id != c.id AND o.number IS c.number AND o.title IS c.title
-	) AS BOOLEAN) AS name_clash
+    c.id AS chapter_id,
+    c.external_id AS source_chapter_id,
+    c.title AS chapter_title,
+    c.number AS chapter_number,
+    s.external_id AS source_entry_id,
+    m.title AS library_title,
+    m.content_type AS content_type,
+    CASE
+      WHEN COALESCE(NULLIF(e.package_name, ''), NULLIF(s.package_name, '')) IS NULL THEN ''
+      WHEN s.legacy_source_id IS NOT NULL AND s.legacy_source_id != 0
+        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(s.legacy_source_id AS TEXT)
+      WHEN e.source_id IS NOT NULL AND e.source_id != 0
+        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(e.source_id AS TEXT)
+      ELSE COALESCE(NULLIF(e.package_name, ''), s.package_name, '')
+    END AS extension_package_name,
+    -- Another chapter would get the same folder name.
+    CAST(EXISTS (
+        SELECT 1 FROM chapters o
+        WHERE o.media_id = c.media_id AND o.id != c.id AND o.number IS c.number AND o.title IS c.title
+    ) AS BOOLEAN) AS name_clash
 FROM chapters c
 JOIN media m ON m.id = c.media_id
 JOIN media_sources s ON s.id = c.source_id
@@ -556,10 +556,10 @@ SELECT c.id, c.media_id, c.source_id, c.external_id, c.title, c.number, c.upload
 FROM chapters c
 WHERE c.media_id IN (/*SLICE:media_ids*/?)
   AND c.id = (
-	SELECT c2.id FROM chapters c2
-	WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
-	ORDER BY c2.number DESC, c2.source_order DESC
-	LIMIT 1
+    SELECT c2.id FROM chapters c2
+    WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
+    ORDER BY c2.number DESC, c2.source_order DESC
+    LIMIT 1
   )
 `
 
@@ -700,7 +700,7 @@ func (q *Queries) ListAllNovelContentPaths(ctx context.Context) ([]NovelChapterC
 const listAnyDownloadedAnimePathsForMediaIDs = `-- name: ListAnyDownloadedAnimePathsForMediaIDs :many
 SELECT media_id, local_path FROM (
   SELECT c.media_id AS media_id, a.local_path AS local_path,
-	     ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY a.chapter_id) AS rn
+         ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY a.chapter_id) AS rn
   FROM anime_episode_streams a
   JOIN chapters c ON c.id = a.chapter_id
   WHERE c.media_id IN (/*SLICE:media_ids*/?) AND a.local_path IS NOT NULL AND a.local_path != ''
@@ -748,7 +748,7 @@ func (q *Queries) ListAnyDownloadedAnimePathsForMediaIDs(ctx context.Context, me
 const listAnyDownloadedMangaPathsForMediaIDs = `-- name: ListAnyDownloadedMangaPathsForMediaIDs :many
 SELECT media_id, local_path FROM (
   SELECT c.media_id AS media_id, mp.local_path AS local_path,
-	     ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY mp.chapter_id, mp.page_number) AS rn
+         ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY mp.chapter_id, mp.page_number) AS rn
   FROM manga_pages mp
   JOIN chapters c ON c.id = mp.chapter_id
   WHERE c.media_id IN (/*SLICE:media_ids*/?) AND mp.local_path IS NOT NULL AND mp.local_path != ''
@@ -796,7 +796,7 @@ func (q *Queries) ListAnyDownloadedMangaPathsForMediaIDs(ctx context.Context, me
 const listAnyDownloadedNovelPathsForMediaIDs = `-- name: ListAnyDownloadedNovelPathsForMediaIDs :many
 SELECT media_id, local_path FROM (
   SELECT c.media_id AS media_id, nc.local_path AS local_path,
-	     ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY nc.chapter_id) AS rn
+         ROW_NUMBER() OVER (PARTITION BY c.media_id ORDER BY nc.chapter_id) AS rn
   FROM novel_chapter_content nc
   JOIN chapters c ON c.id = nc.chapter_id
   WHERE c.media_id IN (/*SLICE:media_ids*/?) AND nc.local_path IS NOT NULL AND nc.local_path != ''
@@ -848,7 +848,7 @@ WITH target_media AS (
 ),
 candidates AS (
   SELECT c.media_id AS media_id, mp.local_path AS local_path, 'manga' AS content_type,
-	     0 AS content_priority, mp.chapter_id AS chapter_order, mp.page_number AS item_order
+         0 AS content_priority, mp.chapter_id AS chapter_order, mp.page_number AS item_order
   FROM target_media tm
   JOIN chapters c ON c.media_id = tm.id
   JOIN manga_pages mp ON mp.chapter_id = c.id
@@ -857,7 +857,7 @@ candidates AS (
   UNION ALL
 
   SELECT c.media_id AS media_id, nc.local_path AS local_path, 'novel' AS content_type,
-	     1 AS content_priority, nc.chapter_id AS chapter_order, 0 AS item_order
+         1 AS content_priority, nc.chapter_id AS chapter_order, 0 AS item_order
   FROM target_media tm
   JOIN chapters c ON c.media_id = tm.id
   JOIN novel_chapter_content nc ON nc.chapter_id = c.id
@@ -866,7 +866,7 @@ candidates AS (
   UNION ALL
 
   SELECT c.media_id AS media_id, a.local_path AS local_path, 'anime' AS content_type,
-	     2 AS content_priority, a.chapter_id AS chapter_order, 0 AS item_order
+         2 AS content_priority, a.chapter_id AS chapter_order, 0 AS item_order
   FROM target_media tm
   JOIN chapters c ON c.media_id = tm.id
   JOIN anime_episode_streams a ON a.chapter_id = c.id
@@ -874,10 +874,10 @@ candidates AS (
 ),
 ranked AS (
   SELECT media_id, local_path, content_type,
-	     ROW_NUMBER() OVER (
-	       PARTITION BY media_id
-	       ORDER BY content_priority, chapter_order, item_order
-	     ) AS rn
+         ROW_NUMBER() OVER (
+           PARTITION BY media_id
+           ORDER BY content_priority, chapter_order, item_order
+         ) AS rn
   FROM candidates
 )
 SELECT media_id, local_path, content_type FROM ranked WHERE rn = 1
@@ -928,7 +928,7 @@ JOIN chapters o ON o.media_id = c.media_id AND o.number = c.number AND o.source_
 JOIN media_sources s ON s.id = o.source_id
 WHERE c.id = ? AND c.number > 0 AND s.kind = 'extension' AND s.extension_id IS NOT NULL
 ORDER BY EXISTS (SELECT 1 FROM downloads d WHERE d.chapter_id = o.id AND d.status = 'done') DESC,
-	s.priority, s.id, o.source_order
+    s.priority, s.id, o.source_order
 `
 
 // The same numbered chapter on the title's other sources, best first, for when its own source fails.
@@ -1352,7 +1352,7 @@ func (q *Queries) ListMangaPages(ctx context.Context, chapterID int64) ([]MangaP
 
 const listRecentChapters = `-- name: ListRecentChapters :many
 SELECT
-	c.id, c.media_id, c.external_id, c.title, c.number, c.source_order, c.uploaded_at, c.scanlator, c.bookmarked
+    c.id, c.media_id, c.external_id, c.title, c.number, c.source_order, c.uploaded_at, c.scanlator, c.bookmarked
 FROM chapters c
 JOIN media m ON m.id = c.media_id
 WHERE c.uploaded_at IS NOT NULL
@@ -1538,22 +1538,22 @@ FROM chapters c
 WHERE c.media_id IN (/*SLICE:media_ids*/?)
   AND c.source_id IN (SELECT source_id FROM active_sources)
   AND NOT EXISTS (
-	SELECT 1 FROM chapters r
-	JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
-	WHERE r.media_id = c.media_id AND r.source_id = c.source_id
-	  AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+    SELECT 1 FROM chapters r
+    JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+    WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+      AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
   )
   AND c.id = (
-	SELECT c2.id FROM chapters c2
-	WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
-	  AND NOT EXISTS (
-	    SELECT 1 FROM chapters r2
-	    JOIN reading_progress rp2 ON rp2.chapter_id = r2.id AND rp2.completed = TRUE
-	    WHERE r2.media_id = c2.media_id AND r2.source_id = c2.source_id
-	      AND (r2.id = c2.id OR (c2.number > 0 AND r2.number = c2.number))
-	  )
-	ORDER BY c2.source_order, c2.number
-	LIMIT 1
+    SELECT c2.id FROM chapters c2
+    WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
+      AND NOT EXISTS (
+        SELECT 1 FROM chapters r2
+        JOIN reading_progress rp2 ON rp2.chapter_id = r2.id AND rp2.completed = TRUE
+        WHERE r2.media_id = c2.media_id AND r2.source_id = c2.source_id
+          AND (r2.id = c2.id OR (c2.number > 0 AND r2.number = c2.number))
+      )
+    ORDER BY c2.source_order, c2.number
+    LIMIT 1
   )
 `
 
@@ -1708,8 +1708,8 @@ const upsertAnimeEpisodeStream = `-- name: UpsertAnimeEpisodeStream :exec
 INSERT INTO anime_episode_streams (chapter_id, stream_url, local_path)
 VALUES (?, ?, ?)
 ON CONFLICT(chapter_id) DO UPDATE SET
-	stream_url = excluded.stream_url,
-	local_path = excluded.local_path
+    stream_url = excluded.stream_url,
+    local_path = excluded.local_path
 `
 
 type UpsertAnimeEpisodeStreamParams struct {
