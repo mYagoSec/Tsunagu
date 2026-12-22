@@ -406,6 +406,7 @@ func toMedia(l sqlcgen.Medium, mediaDir string) *model.Media {
 		Author:             nullStringPtr(l.Author),
 		Artist:             nullStringPtr(l.Artist),
 		DetailsFetchedAt:   nullTimePtr(l.DetailsFetchedAt),
+		ChaptersSyncedAt:   nullTimePtr(l.ChaptersSyncedAt),
 		ExtensionRemovedAt: nullTimePtr(l.ExtensionRemovedAt),
 		AddedAt:            nullTimePtr(l.AddedAt),
 		LastViewedAt:       nullTimePtr(l.LastViewedAt),

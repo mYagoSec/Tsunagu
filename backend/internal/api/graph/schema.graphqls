@@ -120,6 +120,8 @@ type Media {
   author: String
   artist: String
   detailsFetchedAt: Time
+  "When the active source chapter list was last synced successfully."
+  chaptersSyncedAt: Time
   extensionRemovedAt: Time
   addedAt: Time
   lastViewedAt: Time

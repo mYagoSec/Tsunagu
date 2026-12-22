@@ -316,6 +316,7 @@ type Media struct {
 	Author             *string     `json:"author,omitempty"`
 	Artist             *string     `json:"artist,omitempty"`
 	DetailsFetchedAt   *time.Time  `json:"detailsFetchedAt,omitempty"`
+	ChaptersSyncedAt   *time.Time  `json:"chaptersSyncedAt,omitempty"`
 	ExtensionRemovedAt *time.Time  `json:"extensionRemovedAt,omitempty"`
 	AddedAt            *time.Time  `json:"addedAt,omitempty"`
 	LastViewedAt       *time.Time  `json:"lastViewedAt,omitempty"`

@@ -267,6 +267,7 @@ type ComplexityRoot struct {
 		ContentType        func(childComplexity int) int
 		Description        func(childComplexity int) int
 		DetailsFetchedAt   func(childComplexity int) int
+		ChaptersSyncedAt   func(childComplexity int) int
 		DownloadFolderPath func(childComplexity int) int
 		DownloadedCount    func(childComplexity int) int
 		ExtensionID        func(childComplexity int) int
@@ -2076,6 +2077,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Media.DetailsFetchedAt(childComplexity), true
+	case "Media.chaptersSyncedAt":
+		if e.ComplexityRoot.Media.ChaptersSyncedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Media.ChaptersSyncedAt(childComplexity), true
 	case "Media.downloadFolderPath":
 		if e.ComplexityRoot.Media.DownloadFolderPath == nil {
 			break
@@ -6077,6 +6084,8 @@ func (ec *executionContext) childFields_Media(ctx context.Context, field graphql
 		return ec.fieldContext_Media_artist(ctx, field)
 	case "detailsFetchedAt":
 		return ec.fieldContext_Media_detailsFetchedAt(ctx, field)
+	case "chaptersSyncedAt":
+		return ec.fieldContext_Media_chaptersSyncedAt(ctx, field)
 	case "extensionRemovedAt":
 		return ec.fieldContext_Media_extensionRemovedAt(ctx, field)
 	case "addedAt":
@@ -13379,6 +13388,29 @@ func (ec *executionContext) _Media_detailsFetchedAt(ctx context.Context, field g
 	)
 }
 func (ec *executionContext) fieldContext_Media_detailsFetchedAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Media", field, false, false, errors.New("field of type Time does not have child fields"))
+}
+
+func (ec *executionContext) _Media_chaptersSyncedAt(ctx context.Context, field graphql.CollectedField, obj *model.Media) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Media_chaptersSyncedAt(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ChaptersSyncedAt, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalOTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Media_chaptersSyncedAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Media", field, false, false, errors.New("field of type Time does not have child fields"))
 }
 
@@ -30858,6 +30890,11 @@ func (ec *executionContext) _Media(ctx context.Context, sel ast.SelectionSet, ob
 			}
 		case "detailsFetchedAt":
 			out.Values[i] = ec._Media_detailsFetchedAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "chaptersSyncedAt":
+			out.Values[i] = ec._Media_chaptersSyncedAt(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}

@@ -18,3 +18,30 @@ func TestParseSourceLabel(t *testing.T) {
 		}
 	}
 }
+
+package graph
+
+import (
+	"database/sql"
+	"testing"
+	"time"
+
+	"tsunagu/backend/internal/db/sqlcgen"
+)
+
+func TestToMediaIncludesChaptersSyncedAt(t *testing.T) {
+	want := time.Date(2026, time.December, 22, 10, 30, 0, 0, time.UTC)
+	got := toMedia(sqlcgen.Medium{
+		ID:               7,
+		ContentType:      "manga",
+		Title:            "Synced title",
+		ChaptersSyncedAt: sql.NullTime{Time: want, Valid: true},
+	}, "")
+
+	if got.ChaptersSyncedAt == nil {
+		t.Fatal("chaptersSyncedAt is nil")
+	}
+	if !got.ChaptersSyncedAt.Equal(want) {
+		t.Fatalf("chaptersSyncedAt = %s, want %s", got.ChaptersSyncedAt, want)
+	}
+}
