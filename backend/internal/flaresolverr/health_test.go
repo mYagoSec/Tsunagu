@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -138,6 +139,60 @@ func TestManagedWaitReusesVerifiedExistingLocalFlareSolverr(t *testing.T) {
 	manager.Shutdown()
 	if !reachable(context.Background(), server.URL) {
 		t.Fatal("manager shutdown stopped or interfered with the externally owned service")
+	}
+}
+
+func TestAlwaysReadyManagedStartupReusesExternalLocalFlareSolverr(t *testing.T) {
+	var healthHits atomic.Int32
+	var rootHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			healthHits.Add(1)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/":
+			rootHits.Add(1)
+			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v3.4.1"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := NewManager(t.TempDir())
+	prepareInstalledManagedManager(t, manager)
+	manager.mu.Lock()
+	manager.port = mustPort(t, server.URL)
+	manager.mu.Unlock()
+	manager.ApplyConfigWithAlwaysReady(ModeManaged, "", true)
+	defer manager.Shutdown()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (healthHits.Load() == 0 || rootHits.Load() == 0) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if healthHits.Load() == 0 || rootHits.Load() == 0 {
+		t.Fatal("always-ready supervisor did not preflight the existing local FlareSolverr")
+	}
+	if manager.downloading.Load() {
+		t.Fatal("manager downloaded a bundled copy despite a verified external local service")
+	}
+	if manager.Running() {
+		t.Fatal("manager adopted the external FlareSolverr process as its own child")
+	}
+
+	status := manager.Status(context.Background())
+	if status.State != "RUNNING" || !status.Reachable {
+		t.Fatalf("managed status = %q reachable=%v, want RUNNING and healthy", status.State, status.Reachable)
+	}
+	if status.Version == nil || *status.Version != "v3.4.1" {
+		t.Fatalf("managed status version = %v, want actual external version v3.4.1", status.Version)
+	}
+
+	manager.Shutdown()
+	if !reachable(context.Background(), server.URL) {
+		t.Fatal("manager shutdown stopped or interfered with the externally owned FlareSolverr")
 	}
 }
 

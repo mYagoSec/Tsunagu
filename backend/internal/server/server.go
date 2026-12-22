@@ -188,10 +188,11 @@ func Start(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("syncing config: %w", err)
 	}
 	log.Printf("startup: settings synchronized")
-	// Moku Desktop opts into a managed solver that starts only when a
-	// Cloudflare challenge needs it. Promote legacy "disabled" settings,
-	// preserve an explicit External endpoint, and leave standalone defaults unchanged.
-	if (os.Getenv("MOKU_AUTO_FLARESOLVERR") == "1" || os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1") &&
+	// Moku Desktop opts into an always-ready managed FlareSolverr service.
+	// Preserve both historical opt-in environment flags for compatibility.
+	// Installation and server startup run in the background.
+	keepFlareSolverrReady := os.Getenv("MOKU_AUTO_FLARESOLVERR") == "1" || os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1"
+	if keepFlareSolverrReady &&
 		flaresolverr.SupportedOnPlatform() &&
 		store.Config().CloudflareSolverMode == flaresolverr.ModeDisabled {
 		if _, err := store.Set(context.Background(), "cloudflare_solver_mode", flaresolverr.ModeManaged); err != nil {
@@ -199,7 +200,7 @@ func Start(opts Options) (*Server, error) {
 		}
 		log.Print("moku desktop: FlareSolverr set to managed mode for this session")
 	}
-	fsMgr.ApplyConfig(store.Config().CloudflareSolverMode, store.Config().CloudflareSolverURL)
+	fsMgr.ApplyConfigWithAlwaysReady(store.Config().CloudflareSolverMode, store.Config().CloudflareSolverURL, keepFlareSolverrReady)
 
 	cfg := store.Config()
 	if opts.APIToken != "" {
@@ -275,7 +276,7 @@ func Start(opts Options) (*Server, error) {
 
 	applyCloudflare := func(ctx context.Context) {
 		c := store.Config()
-		fsMgr.ApplyConfig(c.CloudflareSolverMode, c.CloudflareSolverURL)
+		fsMgr.ApplyConfigWithAlwaysReady(c.CloudflareSolverMode, c.CloudflareSolverURL, keepFlareSolverrReady)
 		// sandbox only reads SANDBOX_FLARESOLVERR_URL at spawn, so kick it
 		supervised.Restart()
 	}

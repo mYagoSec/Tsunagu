@@ -44,6 +44,9 @@ const (
 type Manager struct {
 	dir string
 
+	// keepReady keeps the managed solver HTTP service healthy for the desktop session.
+	keepReady atomic.Bool
+
 	mu          sync.Mutex
 	startMu     sync.Mutex
 	installMu   sync.Mutex
@@ -116,6 +119,13 @@ func (m *Manager) withLifecycle(ctx context.Context) (context.Context, func()) {
 }
 
 func (m *Manager) ApplyConfig(mode, externalURL string) {
+	m.ApplyConfigWithAlwaysReady(mode, externalURL, false)
+}
+
+// ApplyConfigWithAlwaysReady configures the solver and optionally starts the
+// managed HTTP service in the background for the full desktop session. The
+// ordinary ApplyConfig path remains demand-driven for standalone servers.
+func (m *Manager) ApplyConfigWithAlwaysReady(mode, externalURL string, keepReady bool) {
 	if m.closed.Load() {
 		return
 	}
@@ -130,6 +140,7 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 	m.mode = mode
 	m.externalURL = strings.TrimRight(strings.TrimSpace(externalURL), "/")
 	m.mu.Unlock()
+	m.keepReady.Store(keepReady && mode == ModeManaged)
 	if mode != ModeManaged {
 		m.stop()
 		m.wakeSupervisor()
@@ -141,8 +152,11 @@ func (m *Manager) ApplyConfig(mode, externalURL string) {
 		return
 	}
 	m.setErr("")
-	// Do not spawn or install a browser on app startup. The first actual
-	// Cloudflare challenge starts the managed service through waitManagedReady.
+	if m.keepReady.Load() {
+		// Installation and process startup run asynchronously; server startup
+		// and UI readiness never wait for downloads or the health-check cycle.
+		m.startManagedSupervisor()
+	}
 	m.wakeSupervisor()
 }
 
@@ -189,9 +203,9 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 			continue
 		}
 
-		// A configured solver is not a reason to keep a browser resident. Wait
-		// without polling until a real challenge arrives, or stop after the idle grace.
-		if !m.hasManagedDemand() {
+		// Standalone Managed mode remains demand-driven. Desktop always-ready
+		// mode keeps the HTTP service available between solve requests.
+		if !m.keepReady.Load() && !m.hasManagedDemand() {
 			if m.stopIfManagedIdle() {
 				retryDelay = initialRetry
 			}
@@ -199,6 +213,41 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 				return
 			}
 			continue
+		}
+
+		// Prefer a verified FlareSolverr already listening on localhost. Its
+		// process remains externally owned: never download over it, adopt its PID,
+		// or terminate it during shutdown.
+		if !m.Running() {
+			probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+			existingHealthy := m.healthyExistingLocalFlareSolverr(probeCtx)
+			probeCancel()
+			if existingHealthy {
+				m.setErr("")
+				retryDelay = initialRetry
+				if !m.waitManagedRunning(ctx) {
+					return
+				}
+				continue
+			}
+			if ctx.Err() == nil {
+				conflictCtx, conflictCancel := context.WithTimeout(ctx, 2*time.Second)
+				occupied := m.pingLocal(conflictCtx)
+				conflictCancel()
+				if occupied {
+					m.setErr("another service is using the managed FlareSolverr port but could not be verified; close it or switch to External mode")
+					if !m.waitSupervisor(ctx, retryDelay) {
+						return
+					}
+					if retryDelay < maxRetry {
+						retryDelay *= 2
+						if retryDelay > maxRetry {
+							retryDelay = maxRetry
+						}
+					}
+					continue
+				}
+			}
 		}
 
 		if !m.Installed() {
@@ -344,8 +393,9 @@ func (m *Manager) stopIfManagedIdle() bool {
 	return true
 }
 
-// waitManagedRunning sleeps until demand changes, the managed process exits, or
-// its idle deadline arrives. Health checks are only needed while a request is active.
+// waitManagedRunning sleeps until demand changes or the managed service exits.
+// In desktop always-ready mode it checks the HTTP service periodically even
+// without active challenges. Externally owned services are never terminated.
 func (m *Manager) waitManagedRunning(ctx context.Context) bool {
 	for {
 		if ctx.Err() != nil {
@@ -354,18 +404,26 @@ func (m *Manager) waitManagedRunning(ctx context.Context) bool {
 		if m.currentMode() != ModeManaged {
 			return true
 		}
-		if !m.Running() {
-			if m.currentMode() == ModeManaged {
-				m.setErr("FlareSolverr stopped unexpectedly")
+
+		owned := m.Running()
+		externalOwned := false
+		if !owned {
+			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			externalOwned = m.healthyExistingLocalFlareSolverr(checkCtx)
+			cancel()
+			if !externalOwned {
+				m.setErr("FlareSolverr stopped unexpectedly or the existing local service is no longer healthy")
+				return true
 			}
-			return true
 		}
 
 		active := m.hasManagedDemand()
+		keepReady := m.keepReady.Load()
 		wait := m.idleRemaining()
-		if active {
+		if active || keepReady {
 			wait = 10 * time.Second
 		} else if wait == 0 {
+			// stopIfManagedIdle only terminates a child owned by this manager.
 			m.stopIfManagedIdle()
 			return true
 		}
@@ -397,16 +455,24 @@ func (m *Manager) waitManagedRunning(ctx context.Context) bool {
 			m.setErr("FlareSolverr stopped unexpectedly")
 			return true
 		case <-timerC:
-			if active {
-				checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				healthy := m.pingLocal(checkCtx)
-				cancel()
-				if !healthy {
+			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			var healthy bool
+			if externalOwned {
+				healthy = m.healthyExistingLocalFlareSolverr(checkCtx)
+			} else {
+				healthy = m.pingLocal(checkCtx)
+			}
+			cancel()
+			if !healthy {
+				if externalOwned {
+					m.setErr("existing external FlareSolverr stopped responding")
+				} else {
 					m.setErr("FlareSolverr stopped responding")
 					m.stop()
-					return true
 				}
-			} else if m.stopIfManagedIdle() {
+				return true
+			}
+			if !active && !keepReady && m.stopIfManagedIdle() {
 				return true
 			}
 		}
@@ -625,18 +691,27 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 	if m.currentMode() != ModeManaged {
 		return fmt.Errorf("managed solver not enabled")
 	}
-	if !m.Installed() {
-		return fmt.Errorf("FlareSolverr is not installed")
-	}
-	// Never adopt a process that happens to answer on the managed port. Only
-	// the child process created by this manager counts as Managed.
+	// A verified local FlareSolverr may satisfy Managed mode even when this
+	// profile has no bundled copy. Do not take ownership of the external process.
 	m.mu.Lock()
 	alreadyRunning := m.cmd != nil
 	m.mu.Unlock()
-	if !alreadyRunning && m.pingLocal(ctx) {
-		err := fmt.Errorf("another service is using the managed FlareSolverr port but could not be verified; close it or switch to External mode")
-		m.setErr(err.Error())
-		return err
+	if !alreadyRunning {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+		existingHealthy := m.healthyExistingLocalFlareSolverr(probeCtx)
+		probeCancel()
+		if existingHealthy {
+			m.setErr("")
+			return nil
+		}
+		if m.pingLocal(ctx) {
+			err := fmt.Errorf("another service is using the managed FlareSolverr port but could not be verified; close it or switch to External mode")
+			m.setErr(err.Error())
+			return err
+		}
+	}
+	if !m.Installed() {
+		return fmt.Errorf("FlareSolverr is not installed")
 	}
 
 	// Serialize child creation with Shutdown. If shutdown wins this lock,
@@ -940,7 +1015,7 @@ func (m *Manager) Status(ctx context.Context) Status {
 	default:
 		s.State = "NOT_INSTALLED"
 	}
-	if s.Mode == ModeManaged && m.Installed() {
+	if s.Mode == ModeManaged && m.Running() && m.Installed() {
 		v := PinnedVersion
 		s.Version = &v
 	}

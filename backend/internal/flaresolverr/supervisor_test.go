@@ -159,6 +159,81 @@ func TestWaitManagedRunningDoesNotReportUnexpectedExitAfterDisable(t *testing.T)
 	}
 }
 
+func TestAlwaysReadyManagedSupervisorStartsAtStartupAndStaysReadyWithoutDemand(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a small executable Python HTTP fixture on Linux")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not available for the process fixture")
+	}
+	asset, ok := platformAsset()
+	if !ok {
+		t.Skip("managed FlareSolverr is not supported on this platform")
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, asset.binRel)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(filepath.Dir(bin), "health_fixture.py")
+	pythonSource := `from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/health":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def log_message(self, *_):
+        pass
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+`
+	if err := os.WriteFile(fixture, []byte(pythonSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nexec %q %q\n", python, fixture)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(PinnedVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewManager(dir)
+	manager.port = port
+	manager.idleTimeout = 100 * time.Millisecond
+	defer manager.Shutdown()
+	manager.ApplyConfigWithAlwaysReady(ModeManaged, "", true)
+
+	waitForHealthyManagedPID(t, manager, 0)
+	// The idle timeout is intentionally much shorter than this observation
+	// window: desktop always-ready mode must not shut the service down.
+	time.Sleep(250 * time.Millisecond)
+	if !manager.Running() {
+		t.Fatal("always-ready managed FlareSolverr stopped while the app session was idle")
+	}
+	status := manager.Status(context.Background())
+	if status.State != "RUNNING" || !status.Reachable {
+		t.Fatalf("always-ready status = %q reachable=%v, want RUNNING and healthy", status.State, status.Reachable)
+	}
+}
+
 func TestApplyConfigManagedStaysDormantWithoutRequests(t *testing.T) {
 	manager := NewManager(t.TempDir())
 	defer manager.Shutdown()
