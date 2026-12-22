@@ -64,8 +64,10 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	if err := dbtest.AttachMissingSources(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	// The test helper mirrors production's initial source attachment: media ID is the active source ID.
-	activeSourceID := mediaID
+	var activeSourceID int64
+	if err := conn.QueryRowContext(ctx, `SELECT id FROM media_sources WHERE media_id = ? AND priority = 0`, mediaID).Scan(&activeSourceID); err != nil {
+		t.Fatalf("find active source for media %d: %v", mediaID, err)
+	}
 	alternateSourceID := insertSource(mediaID, "alternate", 1)
 
 	insertChapter(mediaID, activeSourceID, "active-1a", 1.0, false)
