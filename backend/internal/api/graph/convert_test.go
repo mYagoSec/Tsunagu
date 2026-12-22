@@ -1,6 +1,12 @@
 package graph
 
-import "testing"
+import (
+	"database/sql"
+	"testing"
+	"time"
+
+	"tsunagu/backend/internal/db/sqlcgen"
+)
 
 func TestParseSourceLabel(t *testing.T) {
 	cases := []struct{ in, kind, server string }{
@@ -18,16 +24,6 @@ func TestParseSourceLabel(t *testing.T) {
 		}
 	}
 }
-
-package graph
-
-import (
-	"database/sql"
-	"testing"
-	"time"
-
-	"tsunagu/backend/internal/db/sqlcgen"
-)
 
 func TestToMediaIncludesChaptersSyncedAt(t *testing.T) {
 	want := time.Date(2026, time.December, 22, 10, 30, 0, 0, time.UTC)
