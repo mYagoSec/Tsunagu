@@ -90,6 +90,22 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 		}
 	}
 
+	var directChapterRows, directSourceRows, directActiveRows int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM chapters WHERE media_id = ?`, mediaID).Scan(&directChapterRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM chapters WHERE media_id = ? AND source_id = ?`, mediaID, activeSourceID).Scan(&directSourceRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM chapters c
+		WHERE c.media_id = ? AND c.source_id IN (SELECT source_id FROM active_sources)`, mediaID).Scan(&directActiveRows); err != nil {
+		t.Fatal(err)
+	}
+	if directChapterRows != 5 || directSourceRows != 5 || directActiveRows != 5 {
+		t.Fatalf("fixture chapter rows: media=%d source=%d active-source=%d (mediaID=%d activeSourceID=%d), want 5/5/5",
+			directChapterRows, directSourceRows, directActiveRows, mediaID, activeSourceID)
+	}
+
 	q := sqlcgen.New(conn)
 	keys := []int64{mediaID, emptyMediaID, mediaID + 999999}
 	metrics, errs := libraryChapterMetricsByMediaFn(q)(ctx, keys)
