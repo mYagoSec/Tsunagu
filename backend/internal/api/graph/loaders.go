@@ -49,7 +49,6 @@ func NewLoaders(q *sqlcgen.Queries) *Loaders {
 	return &Loaders{
 		ChapterMetricsByMedia:    dataloadgen.NewLoader(libraryChapterMetricsByMediaFn(q)),
 		DownloadedCountByMedia:   dataloadgen.NewLoader(downloadedCountByMediaFn(q)),
-		BookmarkedCountByMedia:   dataloadgen.NewLoader(bookmarkedCountByMediaFn(q)),
 		TagsByMedia:              dataloadgen.NewLoader(tagsByMediaFn(q)),
 		GenresByMedia:            dataloadgen.NewLoader(genresByMediaFn(q)),
 		ProgressByMedia:          dataloadgen.NewLoader(progressByMediaFn(q)),
@@ -133,33 +132,33 @@ func groupByKey[T any](keys []int64, rows []T, keyOf func(T) int64) [][]T {
 }
 
 type LibraryChapterMetrics struct {
-    ChapterCount int32
-    UnreadCount int32
-    BookmarkedCount int32
+	ChapterCount    int32
+	UnreadCount     int32
+	BookmarkedCount int32
 }
 
 func libraryChapterMetricsByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]LibraryChapterMetrics, []error) {
-    return func(ctx context.Context, keys []int64) ([]LibraryChapterMetrics, []error) {
-        started := time.Now()
-        rows, err := q.LibraryChapterMetricsByMediaIDs(ctx, keys)
-        logProfiledLoaderQuery(ctx, "LibraryChapterMetricsByMedia", len(keys), started, err)
-        if err != nil {
-            return make([]LibraryChapterMetrics, len(keys)), repeatErr(err, len(keys))
-        }
-        byID := make(map[int64]LibraryChapterMetrics, len(rows))
-        for _, row := range rows {
-            byID[row.MediaID] = LibraryChapterMetrics{
-                ChapterCount: int32(row.ChapterCount),
-                UnreadCount: int32(row.UnreadCount),
-                BookmarkedCount: int32(row.BookmarkCount),
-            }
-        }
-        out := make([]LibraryChapterMetrics, len(keys))
-        for i, key := range keys {
-            out[i] = byID[key]
-        }
-        return out, nil
-    }
+	return func(ctx context.Context, keys []int64) ([]LibraryChapterMetrics, []error) {
+		started := time.Now()
+		rows, err := q.LibraryChapterMetricsByMediaIDs(ctx, keys)
+		logProfiledLoaderQuery(ctx, "LibraryChapterMetricsByMedia", len(keys), started, err)
+		if err != nil {
+			return make([]LibraryChapterMetrics, len(keys)), repeatErr(err, len(keys))
+		}
+		byID := make(map[int64]LibraryChapterMetrics, len(rows))
+		for _, row := range rows {
+			byID[row.MediaID] = LibraryChapterMetrics{
+				ChapterCount:    int32(row.ChapterCount),
+				UnreadCount:     int32(row.UnreadCount),
+				BookmarkedCount: int32(row.BookmarkCount),
+			}
+		}
+		out := make([]LibraryChapterMetrics, len(keys))
+		for i, key := range keys {
+			out[i] = byID[key]
+		}
+		return out, nil
+	}
 }
 
 func downloadedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
@@ -173,26 +172,6 @@ func downloadedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64)
 		m := make(map[int64]int32, len(rows))
 		for _, r := range rows {
 			m[r.MediaID] = int32(r.DownloadCount)
-		}
-		out := make([]int32, len(keys))
-		for i, k := range keys {
-			out[i] = m[k]
-		}
-		return out, nil
-	}
-}
-
-func bookmarkedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
-	return func(ctx context.Context, keys []int64) ([]int32, []error) {
-		started := time.Now()
-		rows, err := q.CountBookmarkedChaptersByMediaIDs(ctx, keys)
-		logProfiledLoaderQuery(ctx, "BookmarkedCountByMedia", len(keys), started, err)
-		if err != nil {
-			return make([]int32, len(keys)), repeatErr(err, len(keys))
-		}
-		m := make(map[int64]int32, len(rows))
-		for _, r := range rows {
-			m[r.MediaID] = int32(r.BookmarkCount)
 		}
 		out := make([]int32, len(keys))
 		for i, k := range keys {
