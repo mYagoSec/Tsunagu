@@ -9,6 +9,7 @@ on:
       - 'proto/**'
       - 'flake.nix'
       - 'flake.lock'
+      - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'backend/**'
@@ -16,6 +17,7 @@ on:
       - 'proto/**'
       - 'flake.nix'
       - 'flake.lock'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 jobs:
@@ -32,6 +34,13 @@ jobs:
             go build ./...
             go vet ./...
             go test ./...
+          '
+      - name: Library path benchmarks (diagnostic commit only)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[library-benchmark]')
+        run: |
+          nix develop -c bash -c '
+            cd backend
+            go test -run "^$" -bench "BenchmarkLibraryChapterMetrics|BenchmarkQueryLibraryPage" -benchmem -count=3 -benchtime=300ms ./internal/api/graph ./internal/sync
           '
       - name: cross-compile
         run: |
