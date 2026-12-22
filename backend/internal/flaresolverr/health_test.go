@@ -161,7 +161,9 @@ func TestAlwaysReadyManagedStartupReusesExternalLocalFlareSolverr(t *testing.T) 
 	defer server.Close()
 
 	manager := NewManager(t.TempDir())
-	prepareInstalledManagedManager(t, manager)
+	if manager.Installed() {
+		t.Fatal("test requires no bundled FlareSolverr installation")
+	}
 	manager.mu.Lock()
 	manager.port = mustPort(t, server.URL)
 	manager.mu.Unlock()
@@ -176,7 +178,13 @@ func TestAlwaysReadyManagedStartupReusesExternalLocalFlareSolverr(t *testing.T) 
 		t.Fatal("always-ready supervisor did not preflight the existing local FlareSolverr")
 	}
 	if manager.downloading.Load() {
-		t.Fatal("manager downloaded a bundled copy despite a verified external local service")
+		t.Fatal("manager started downloading despite a verified external local service")
+	}
+	if manager.Installed() {
+		t.Fatal("manager installed a bundled copy despite a verified external local service")
+	}
+	if got := manager.errStr(); got != "" {
+		t.Fatalf("unexpected managed error while reusing external service: %q", got)
 	}
 	if manager.Running() {
 		t.Fatal("manager adopted the external FlareSolverr process as its own child")
@@ -203,7 +211,7 @@ func TestManagedStatusRecognizesVerifiedExistingLocalFlareSolverr(t *testing.T) 
 		case "/health":
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		case "/":
-			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v3.5.2"}`))
+			_, _ = w.Write([]byte(`{"msg":"FlareSolverr is ready!","version":"v9.8.7"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -211,6 +219,7 @@ func TestManagedStatusRecognizesVerifiedExistingLocalFlareSolverr(t *testing.T) 
 	defer server.Close()
 
 	manager := NewManager(t.TempDir())
+	prepareInstalledManagedManager(t, manager)
 	manager.mu.Lock()
 	manager.mode = ModeManaged
 	manager.port = mustPort(t, server.URL)
@@ -220,8 +229,8 @@ func TestManagedStatusRecognizesVerifiedExistingLocalFlareSolverr(t *testing.T) 
 	if status.State != "RUNNING" || !status.Reachable {
 		t.Fatalf("managed status = state %q reachable %v, want RUNNING and reachable", status.State, status.Reachable)
 	}
-	if status.Version == nil || *status.Version != "v3.5.2" {
-		t.Fatalf("version = %v, want v3.5.2", status.Version)
+	if status.Version == nil || *status.Version != "v9.8.7" {
+		t.Fatalf("version = %v, want external v9.8.7 rather than pinned bundled version", status.Version)
 	}
 	if manager.Running() {
 		t.Fatal("status check must not claim ownership of an external process")

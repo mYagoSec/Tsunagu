@@ -37,7 +37,7 @@ const (
 	managedSupervisorStartupWindow = managedStartupHealthTimeout + 5*time.Second
 	// A source request must not remain blocked for the full background startup/retry cycle.
 	managedRequestReadyTimeout = 45 * time.Second
-	// Keep the browser solver warm briefly between Cloudflare requests, then release its memory.
+	// Demand-driven Managed mode keeps the service briefly after the last challenge request.
 	managedIdleTimeout = 2 * time.Minute
 )
 
@@ -66,8 +66,8 @@ type Manager struct {
 	supervisorStarted bool
 	closed          atomic.Bool
 
-	// The managed browser is demand-driven: it exists only while a challenged request is active
-	// or within the short idle grace period after the last request.
+	// Request leases track active solves. Desktop always-ready mode may keep the
+	// HTTP service healthy between requests without keeping a browser session open.
 	useMu       sync.Mutex
 	activeUses  int
 	lastUseAt   time.Time
@@ -262,7 +262,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 				if message != lastInstallError {
 					lastInstallError = message
 					installRetryAt = time.Now().Add(retryDelay)
-					log.Printf("flaresolverr: install failed; retrying on demand in %s: %s", retryDelay, message)
+					log.Printf("flaresolverr: install failed; retrying in %s: %s", retryDelay, message)
 					if retryDelay < maxRetry {
 						retryDelay *= 2
 						if retryDelay > maxRetry {
@@ -306,7 +306,7 @@ func (m *Manager) superviseManaged(ctx context.Context) {
 		}
 		if err != nil {
 			m.setErr(err.Error())
-			log.Printf("flaresolverr: managed service is not healthy; retrying while requested in %s: %v", retryDelay, err)
+			log.Printf("flaresolverr: managed service is not healthy; retrying in %s: %v", retryDelay, err)
 			if !m.waitSupervisor(ctx, retryDelay) {
 				return
 			}
@@ -385,7 +385,7 @@ func (m *Manager) stopIfManagedIdle() bool {
 		return false
 	}
 	if m.Running() {
-		log.Printf("flaresolverr: stopping managed browser after %s idle", m.idleTimeout)
+		log.Printf("flaresolverr: stopping managed service after %s idle", m.idleTimeout)
 		m.stop()
 	}
 	// Clear the deadline once handled; otherwise a zero-duration wait would spin.
@@ -601,8 +601,8 @@ func (m *Manager) Install(ctx context.Context) error {
 			_ = os.RemoveAll(m.dir)
 			return
 		}
-		// The demand supervisor starts FlareSolverr only if a challenged
-		// request is still waiting when installation completes.
+		// The supervisor observes installation completion and starts/keeps the
+		// service according to active demand or the desktop always-ready policy.
 	})
 	if !started {
 		m.downloading.Store(false)
