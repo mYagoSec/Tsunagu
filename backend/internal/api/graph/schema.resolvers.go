@@ -207,7 +207,8 @@ func (r *mediaResolver) DownloadedCount(ctx context.Context, obj *model.Media) (
 	if err != nil {
 		return 0, err
 	}
-	return LoadersFromContext(ctx).DownloadedCountByMedia.Load(ctx, id)
+	metrics, err := LoadersFromContext(ctx).ChapterMetricsByMedia.Load(ctx, id)
+	return metrics.DownloadedCount, err
 }
 
 func (r *mediaResolver) BookmarkedCount(ctx context.Context, obj *model.Media) (int32, error) {

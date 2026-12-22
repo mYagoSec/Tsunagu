@@ -78,7 +78,7 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 
 	insertChapter(mediaID, activeSourceID, "active-1a", 1.0, false)
 	readDuplicateID := insertChapter(mediaID, activeSourceID, "active-1b", 1.0, true)
-	insertChapter(mediaID, activeSourceID, "active-2", 2.0, false)
+	unreadActiveID := insertChapter(mediaID, activeSourceID, "active-2", 2.0, false)
 	insertChapter(mediaID, activeSourceID, "active-unnumbered-null", nil, false)
 	insertChapter(mediaID, activeSourceID, "active-unnumbered-zero", 0.0, false)
 
@@ -88,6 +88,22 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 			VALUES (?, ?, 1.0, TRUE)`, mediaID, chapterID); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// Download counts include actual files from alternate sources, count a
+	// chapter once even with duplicate download rows, and ignore missing files.
+	for _, chapterID := range []int64{readDuplicateID, readDuplicateID, alternateReadID, unreadActiveID} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO downloads (chapter_id, status) VALUES (?, 'done')`, chapterID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO manga_pages (chapter_id, page_number, local_path)
+		VALUES (?, 1, ?)`, readDuplicateID, filepath.Join(t.TempDir(), "page.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO novel_chapter_content (chapter_id, local_path)
+		VALUES (?, ?)`, alternateReadID, filepath.Join(t.TempDir(), "chapter.txt")); err != nil {
+		t.Fatal(err)
 	}
 
 	var directChapterRows, directSourceRows, directActiveRows int
@@ -127,9 +143,13 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	downloadCounts, err := q.CountDownloadedChaptersByMediaIDs(ctx, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	expected := map[int64]LibraryChapterMetrics{
-		mediaID:      {ChapterCount: 5, UnreadCount: 3, BookmarkedCount: 1},
+		mediaID:      {ChapterCount: 5, UnreadCount: 3, BookmarkedCount: 1, DownloadedCount: 2},
 		emptyMediaID: {},
 	}
 	for i, key := range keys {
@@ -150,6 +170,10 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	for _, row := range bookmarkCounts {
 		bookmarksByID[row.MediaID] = int32(row.BookmarkCount)
 	}
+	downloadsByID := make(map[int64]int32, len(downloadCounts))
+	for _, row := range downloadCounts {
+		downloadsByID[row.MediaID] = int32(row.DownloadCount)
+	}
 
 	for i, key := range keys {
 		if metrics[i].ChapterCount != chapterByID[key] {
@@ -160,6 +184,9 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 		}
 		if metrics[i].BookmarkedCount != bookmarksByID[key] {
 			t.Errorf("bookmark count for media %d = %d, want %d", key, metrics[i].BookmarkedCount, bookmarksByID[key])
+		}
+		if metrics[i].DownloadedCount != downloadsByID[key] {
+			t.Errorf("download count for media %d = %d, want %d", key, metrics[i].DownloadedCount, downloadsByID[key])
 		}
 	}
 }

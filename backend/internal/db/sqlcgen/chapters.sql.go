@@ -78,30 +78,62 @@ func (q *Queries) CountBookmarkedChaptersByMediaIDs(ctx context.Context, mediaId
 }
 
 const libraryChapterMetricsByMediaIDs = `-- name: LibraryChapterMetricsByMediaIDs :many
--- Batch active-source chapter, unread and bookmark counts in one scan.
+-- Batch chapter metrics and file-backed download counts in one database read.
+WITH target_media AS (
+    SELECT id FROM media WHERE id IN (/*SLICE:media_ids*/?)
+),
+active_chapter_metrics AS (
+    SELECT
+        c.media_id,
+        COUNT(*) AS chapter_count,
+        COUNT(DISTINCT CASE
+            WHEN NOT EXISTS (
+                SELECT 1 FROM chapters r
+                JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
+                WHERE r.media_id = c.media_id AND r.source_id = c.source_id
+                  AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
+            )
+            THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
+        END) AS unread_count,
+        SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
+    FROM chapters c
+    JOIN target_media tm ON tm.id = c.media_id
+    WHERE c.source_id IN (SELECT source_id FROM active_sources)
+    GROUP BY c.media_id
+),
+download_metrics AS (
+    -- Preserve DownloadedCount semantics: active and alternate sources count,
+    -- but a completed download without a local content file does not.
+    SELECT c.media_id, COUNT(DISTINCT c.id) AS downloaded_count
+    FROM target_media tm
+    JOIN chapters c ON c.media_id = tm.id
+    JOIN downloads d ON d.chapter_id = c.id AND d.status = 'done'
+    WHERE
+        EXISTS (SELECT 1 FROM manga_pages mp
+                WHERE mp.chapter_id = c.id AND mp.local_path IS NOT NULL AND mp.local_path != '')
+        OR EXISTS (SELECT 1 FROM novel_chapter_content nc
+                   WHERE nc.chapter_id = c.id AND nc.local_path IS NOT NULL AND nc.local_path != '')
+        OR EXISTS (SELECT 1 FROM anime_episode_streams a
+                   WHERE a.chapter_id = c.id AND a.local_path IS NOT NULL AND a.local_path != '')
+    GROUP BY c.media_id
+)
 SELECT
-    c.media_id,
-    COUNT(*) AS chapter_count,
-    COUNT(DISTINCT CASE
-        WHEN NOT EXISTS (
-            SELECT 1 FROM chapters r
-            JOIN reading_progress rp ON rp.chapter_id = r.id AND rp.completed = TRUE
-            WHERE r.media_id = c.media_id AND r.source_id = c.source_id
-              AND (r.id = c.id OR (c.number > 0 AND r.number = c.number))
-        )
-        THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
-    END) AS unread_count,
-    SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
-FROM chapters c
-WHERE c.media_id IN (/*SLICE:media_ids*/?) AND c.source_id IN (SELECT source_id FROM active_sources)
-GROUP BY c.media_id
+    tm.id AS media_id,
+    COALESCE(acm.chapter_count, 0) AS chapter_count,
+    COALESCE(acm.unread_count, 0) AS unread_count,
+    COALESCE(acm.bookmark_count, 0) AS bookmark_count,
+    COALESCE(dm.downloaded_count, 0) AS downloaded_count
+FROM target_media tm
+LEFT JOIN active_chapter_metrics acm ON acm.media_id = tm.id
+LEFT JOIN download_metrics dm ON dm.media_id = tm.id
 `
 
 type LibraryChapterMetricsByMediaIDsRow struct {
-	MediaID       int64 `json:"media_id"`
-	ChapterCount  int64 `json:"chapter_count"`
-	UnreadCount   int64 `json:"unread_count"`
-	BookmarkCount int64 `json:"bookmark_count"`
+	MediaID        int64 `json:"media_id"`
+	ChapterCount   int64 `json:"chapter_count"`
+	UnreadCount    int64 `json:"unread_count"`
+	BookmarkCount  int64 `json:"bookmark_count"`
+	DownloadedCount int64 `json:"downloaded_count"`
 }
 
 func (q *Queries) LibraryChapterMetricsByMediaIDs(ctx context.Context, mediaIds []int64) ([]LibraryChapterMetricsByMediaIDsRow, error) {
@@ -123,7 +155,7 @@ func (q *Queries) LibraryChapterMetricsByMediaIDs(ctx context.Context, mediaIds 
 	items := []LibraryChapterMetricsByMediaIDsRow{}
 	for rows.Next() {
 		var i LibraryChapterMetricsByMediaIDsRow
-		if err := rows.Scan(&i.MediaID, &i.ChapterCount, &i.UnreadCount, &i.BookmarkCount); err != nil {
+		if err := rows.Scan(&i.MediaID, &i.ChapterCount, &i.UnreadCount, &i.BookmarkCount, &i.DownloadedCount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

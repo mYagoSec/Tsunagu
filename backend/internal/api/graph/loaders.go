@@ -18,7 +18,6 @@ import (
 
 type Loaders struct {
 	ChapterMetricsByMedia  *dataloadgen.Loader[int64, LibraryChapterMetrics]
-	DownloadedCountByMedia *dataloadgen.Loader[int64, int32]
 	TagsByMedia            *dataloadgen.Loader[int64, []string]
 	GenresByMedia          *dataloadgen.Loader[int64, []string]
 	ProgressByMedia        *dataloadgen.Loader[int64, []sqlcgen.ReadingProgress]
@@ -48,7 +47,6 @@ type loadersCtxKey struct{}
 func NewLoaders(q *sqlcgen.Queries) *Loaders {
 	return &Loaders{
 		ChapterMetricsByMedia:    dataloadgen.NewLoader(libraryChapterMetricsByMediaFn(q)),
-		DownloadedCountByMedia:   dataloadgen.NewLoader(downloadedCountByMediaFn(q)),
 		TagsByMedia:              dataloadgen.NewLoader(tagsByMediaFn(q)),
 		GenresByMedia:            dataloadgen.NewLoader(genresByMediaFn(q)),
 		ProgressByMedia:          dataloadgen.NewLoader(progressByMediaFn(q)),
@@ -135,6 +133,7 @@ type LibraryChapterMetrics struct {
 	ChapterCount    int32
 	UnreadCount     int32
 	BookmarkedCount int32
+	DownloadedCount int32
 }
 
 func libraryChapterMetricsByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]LibraryChapterMetrics, []error) {
@@ -151,31 +150,12 @@ func libraryChapterMetricsByMediaFn(q *sqlcgen.Queries) func(context.Context, []
 				ChapterCount:    int32(row.ChapterCount),
 				UnreadCount:     int32(row.UnreadCount),
 				BookmarkedCount: int32(row.BookmarkCount),
+				DownloadedCount: int32(row.DownloadedCount),
 			}
 		}
 		out := make([]LibraryChapterMetrics, len(keys))
 		for i, key := range keys {
 			out[i] = byID[key]
-		}
-		return out, nil
-	}
-}
-
-func downloadedCountByMediaFn(q *sqlcgen.Queries) func(context.Context, []int64) ([]int32, []error) {
-	return func(ctx context.Context, keys []int64) ([]int32, []error) {
-		started := time.Now()
-		rows, err := q.CountDownloadedChaptersByMediaIDs(ctx, keys)
-		logProfiledLoaderQuery(ctx, "DownloadedCountByMedia", len(keys), started, err)
-		if err != nil {
-			return make([]int32, len(keys)), repeatErr(err, len(keys))
-		}
-		m := make(map[int64]int32, len(rows))
-		for _, r := range rows {
-			m[r.MediaID] = int32(r.DownloadCount)
-		}
-		out := make([]int32, len(keys))
-		for i, k := range keys {
-			out[i] = m[k]
 		}
 		return out, nil
 	}
