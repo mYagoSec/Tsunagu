@@ -93,7 +93,7 @@ SELECT
     END) AS unread_count,
     SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
 FROM chapters c
-WHERE c.media_id IN (/*SLICE:media_ids*/) AND c.source_id IN (SELECT source_id FROM active_sources)
+WHERE c.media_id IN (/*SLICE:media_ids*/?) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id
 `
 
