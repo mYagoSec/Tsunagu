@@ -30,6 +30,10 @@ func TestImportDBInBatches(t *testing.T) {
 	if _, err := q.MarkExtensionUninstalled(ctx, disabled.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Two repositories can expose the same numeric Mihon Source ID.
+	// A .tachibk entry with that ID alone must not be assigned to either one.
+	mustCreateExtension(t, q, "com.example.candidate.one", 999)
+	mustCreateExtension(t, q, "com.example.candidate.two", 999)
 
 	b := &mihonpb.Backup{
 		Categories: []*mihonpb.BackupCategory{
