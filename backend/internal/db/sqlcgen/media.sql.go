@@ -245,7 +245,7 @@ func (q *Queries) GetMedia(ctx context.Context, id int64) (Medium, error) {
 	return i, err
 }
 
-const getMediaBySource = `-- name: GetMediaBySource :one
+const getMediaByExtensionID = `-- name: GetMediaByExtensionID :one
 SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
 WHERE s.kind = 'extension' AND s.extension_id = ? AND s.external_id = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
@@ -254,43 +254,53 @@ ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
          s.priority, s.id
 LIMIT 1`
 
-type GetMediaBySourceParams struct {
+type GetMediaByExtensionIDParams struct {
 	ExtensionID    int64  `json:"extension_id"`
 	ExternalID     string `json:"external_id"`
 	LegacySourceID int64  `json:"legacy_source_id"`
 }
 
-// The title a source's entry belongs to, whether or not it is the title's active source.
-func (q *Queries) GetMediaBySource(ctx context.Context, arg GetMediaBySourceParams) (Medium, error) {
-	row := q.db.QueryRowContext(ctx, getMediaBySource, arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
+func (q *Queries) GetMediaByExtensionID(ctx context.Context, arg GetMediaByExtensionIDParams) (Medium, error) {
+	row := q.db.QueryRowContext(ctx, getMediaByExtensionID, arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
 	var i Medium
 	err := row.Scan(
-		&i.ID,
-		&i.ExtensionID,
-		&i.ExtensionName,
-		&i.ExternalID,
-		&i.ContentType,
-		&i.Title,
-		&i.CoverPath,
-		&i.CoverLocalPath,
-		&i.Description,
-		&i.Status,
-		&i.Author,
-		&i.Artist,
-		&i.ExtensionRemovedAt,
-		&i.AddedAt,
-		&i.LastViewedAt,
-		&i.DetailsFetchedAt,
-		&i.UpdatedAt,
-		&i.ChaptersSyncedAt,
-		&i.CoverOverride,
-		&i.ContentBlockRank,
-		&i.MetadataSearchFailedAt,
-		&i.ChaptersCheckedAt,
-		&i.SyncKey,
+		&i.ID, &i.ExtensionID, &i.ExtensionName, &i.ExternalID, &i.ContentType, &i.Title,
+		&i.CoverPath, &i.CoverLocalPath, &i.Description, &i.Status, &i.Author, &i.Artist,
+		&i.ExtensionRemovedAt, &i.AddedAt, &i.LastViewedAt, &i.DetailsFetchedAt, &i.UpdatedAt,
+		&i.ChaptersSyncedAt, &i.CoverOverride, &i.ContentBlockRank, &i.MetadataSearchFailedAt,
+		&i.ChaptersCheckedAt, &i.SyncKey,
 	)
 	return i, err
 }
+
+const getMediaBySource = `-- name: GetMediaBySource :one
+SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
+
+type GetMediaBySourceParams struct {
+	PackageName    string `json:"package_name"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaBySource(ctx context.Context, arg GetMediaBySourceParams) (Medium, error) {
+	row := q.db.QueryRowContext(ctx, getMediaBySource, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
+	var i Medium
+	err := row.Scan(
+		&i.ID, &i.ExtensionID, &i.ExtensionName, &i.ExternalID, &i.ContentType, &i.Title,
+		&i.CoverPath, &i.CoverLocalPath, &i.Description, &i.Status, &i.Author, &i.Artist,
+		&i.ExtensionRemovedAt, &i.AddedAt, &i.LastViewedAt, &i.DetailsFetchedAt, &i.UpdatedAt,
+		&i.ChaptersSyncedAt, &i.CoverOverride, &i.ContentBlockRank, &i.MetadataSearchFailedAt,
+		&i.ChaptersCheckedAt, &i.SyncKey,
+	)
+	return i, err
+}
+
 
 const insertSourceMedia = `-- name: InsertSourceMedia :one
 INSERT INTO media (
