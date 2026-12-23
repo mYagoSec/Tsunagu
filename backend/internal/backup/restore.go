@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"tsunagu/backend/internal/repository"
-
 	tdb "tsunagu/backend/internal/db"
 )
 
