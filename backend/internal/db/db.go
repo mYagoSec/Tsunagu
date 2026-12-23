@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"tsunagu/backend/internal/repository"
 )
 
 //go:embed migrations/*.sql
@@ -106,6 +108,13 @@ func migrate(conn *sql.DB) error {
 			log.Printf("database: applied migration %s in %s", m.name, time.Since(migrationStarted).Round(time.Millisecond))
 			continue
 		}
+		if m.name == "0041_repository_identity_foundation.sql" {
+			if err := migrateRepositoryIdentityFoundation(conn, m.name, m.sql); err != nil {
+				return err
+			}
+			log.Printf("database: applied migration %s in %s", m.name, time.Since(migrationStarted).Round(time.Millisecond))
+			continue
+		}
 		tx, err := conn.Begin()
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", m.name, err)
@@ -124,6 +133,71 @@ func migrate(conn *sql.DB) error {
 		log.Printf("database: applied migration %s in %s", m.name, time.Since(migrationStarted).Round(time.Millisecond))
 	}
 
+	return nil
+}
+
+// migrateRepositoryIdentityFoundation adds the stable repository key and archive
+// timestamp. Keys are calculated in Go so canonicalization remains identical to the
+// runtime resolver. A unique-index collision rolls the entire schema change back.
+func migrateRepositoryIdentityFoundation(conn *sql.DB, name, script string) error {
+	ctx := context.Background()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", name, err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, script); err != nil {
+		return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+
+	type repositoryRow struct {
+		id       int64
+		indexURL string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, index_url FROM repositories ORDER BY id`)
+	if err != nil {
+		return fmt.Errorf("read repository URLs for %s: %w", name, err)
+	}
+	var repositories []repositoryRow
+	for rows.Next() {
+		var row repositoryRow
+		if err := rows.Scan(&row.id, &row.indexURL); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan repository URL for %s: %w", name, err)
+		}
+		repositories = append(repositories, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate repository URLs for %s: %w", name, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close repository URLs for %s: %w", name, err)
+	}
+
+	for _, row := range repositories {
+		key := repository.SideloadRepositoryKey
+		if row.indexURL != "local:sideload" {
+			key, err = repository.RepositoryIdentityKey(row.indexURL)
+			if err != nil {
+				return fmt.Errorf("repository %d has invalid identity URL during %s: %w", row.id, name, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET repository_key = ? WHERE id = ?`, key, row.id); err != nil {
+			return fmt.Errorf("backfill repository key for row %d during %s: %w", row.id, name, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX idx_repositories_repository_key ON repositories(repository_key)`); err != nil {
+		return fmt.Errorf("create unique repository identity index for %s (canonical collision?): %w", name, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (name) VALUES (?)`, name); err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration %s: %w", name, err)
+	}
 	return nil
 }
 
