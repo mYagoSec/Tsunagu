@@ -130,6 +130,35 @@ func TestSourceIdentityV2RejectsIncompleteIdentity(t *testing.T) {
 	}
 }
 
+func TestRepositoryAwareOperationsAreDetectedByCapabilityGate(t *testing.T) {
+	sourceKey, err := encodeSourceIdentityV2(SourceIdentityV2{
+		RepositoryKey: testRepositoryKey(),
+		PackageName:   "eu.example.shared",
+		SourceID:      42,
+		ExternalID:    "/series/one",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapterKey, err := encodeChapterIdentityV2(sourceKey, "/series/one/chapter-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []Op{
+		{Kind: KindTitleSource, Field: sourceKey, Type: OpAdd},
+		{Kind: KindChapter, Key: chapterKey, Field: "position", Type: OpSet},
+		{Kind: KindTitleOrder, Key: "legacy-title-key", Field: "order", Type: OpSet,
+			Value: mustJSONForIdentityTest(t, []string{sourceKey})},
+	} {
+		if !operationUsesRepositorySourceV2(operation) {
+			t.Errorf("operation %+v was not recognized as repository-aware", operation)
+		}
+	}
+	if operationUsesRepositorySourceV2(Op{Kind: KindChapter, Key: "eu.example.shared\x1f/series/one\x1f/chapter-1"}) {
+		t.Fatal("legacy v1 chapter key was incorrectly recognized as v2")
+	}
+}
+
 func mustJSONForIdentityTest(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)
