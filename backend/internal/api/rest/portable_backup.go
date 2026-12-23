@@ -269,7 +269,7 @@ func exportPortableSourceProvenance(ctx context.Context, db *sql.DB, library *mi
 	identities := make(map[string]int, len(library.Manga))
 	for _, manga := range library.Manga {
 		if manga != nil && manga.Source > 0 && manga.Url != "" {
-			identities[fmt.Sprintf("%d\\x1f%s", manga.Source, manga.Url)]++
+			identities[fmt.Sprintf("%d\x1f%s", manga.Source, manga.Url)]++
 		}
 	}
 	rows, err := db.QueryContext(ctx, `
@@ -278,7 +278,7 @@ SELECT COALESCE(s.legacy_source_id, e.source_id, 0), m.external_id,
        COALESCE(s.repository_key,
            CASE WHEN e.id IS NOT NULL AND r.repository_key IS NOT NULL
                      AND (r.index_url != 'local:sideload' OR e.apk_url = '')
-                THEN r.repository_key END),
+                THEN r.repository_key END, ''),
        COALESCE(NULLIF(s.repository_name, ''),
                 NULLIF(snapshot_repo.name, ''), snapshot_repo.index_url,
                 NULLIF(r.name, ''), r.index_url, ''),
@@ -298,7 +298,6 @@ ORDER BY s.id`)
 	}
 	defer rows.Close()
 	result := make([]backup.MokuArchiveSourceProvenance, 0)
-	seen := make(map[string]struct{})
 	for rows.Next() {
 		var item backup.MokuArchiveSourceProvenance
 		if err := rows.Scan(
@@ -307,15 +306,11 @@ ORDER BY s.id`)
 		); err != nil {
 			return nil, err
 		}
-		identity := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		identity := fmt.Sprintf("%d\x1f%s", item.SourceID, item.URL)
 		if identities[identity] != 1 || !validPortableRepositoryKey(item.RepositoryKey) ||
 			!validPortablePackageName(item.PackageName) {
 			continue
 		}
-		if _, duplicate := seen[identity]; duplicate {
-			continue
-		}
-		seen[identity] = struct{}{}
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -325,12 +320,12 @@ ORDER BY s.id`)
 	// allowing iteration order to decide which repository wins.
 	counts := make(map[string]int, len(result))
 	for _, item := range result {
-		key := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		key := fmt.Sprintf("%d\x1f%s", item.SourceID, item.URL)
 		counts[key]++
 	}
 	filtered := result[:0]
 	for _, item := range result {
-		key := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		key := fmt.Sprintf("%d\x1f%s", item.SourceID, item.URL)
 		if counts[key] == 1 {
 			filtered = append(filtered, item)
 		}
@@ -912,6 +907,7 @@ ORDER BY s.id`, item.URL, item.SourceID, item.SourceID)
 			warnings = append(warnings, fmt.Sprintf("source %d %s provenance conflicts with its stored repository; left unchanged", item.SourceID, item.URL))
 			continue
 		}
+		detachExtension := false
 		if row.extensionID.Valid {
 			var ownerPackage, ownerKey, ownerURL, ownerAPK string
 			err := db.QueryRowContext(ctx, `
@@ -937,13 +933,19 @@ WHERE e.id = ?`, row.extensionID.Int64).Scan(&ownerPackage, &ownerKey, &ownerURL
 				}
 			}
 			if ownerKey != item.RepositoryKey {
-				warnings = append(warnings, fmt.Sprintf("source %d %s currently points to another repository; its link was not changed", item.SourceID, item.URL))
-				continue
+				// Preserve the backed-up origin but detach the package row now
+				// owned by another repository.
+				detachExtension = true
 			}
+		}
+		var extensionIDArg any
+		if row.extensionID.Valid {
+			extensionIDArg = row.extensionID.Int64
 		}
 		result, err := db.ExecContext(ctx, `
 UPDATE media_sources
 SET package_name = ?,
+    extension_id = CASE WHEN ? THEN NULL ELSE extension_id END,
     repository_key = COALESCE(repository_key, ?),
     repository_name = CASE WHEN COALESCE(repository_name, '') = '' THEN ? ELSE repository_name END,
     extension_name = CASE WHEN COALESCE(extension_name, '') = '' THEN ? ELSE extension_name END
@@ -952,9 +954,10 @@ WHERE id = ?
   AND external_id = ?
   AND (legacy_source_id = ? OR legacy_source_id IS NULL)
   AND (package_name = '' OR package_name = ?)
-  AND (repository_key IS NULL OR repository_key = ?)`,
-			item.PackageName, item.RepositoryKey, nullablePortableName(item.RepositoryName),
-			item.ExtensionName, row.id, item.URL, item.SourceID, item.PackageName, item.RepositoryKey)
+  AND (repository_key IS NULL OR repository_key = ?)
+  AND extension_id IS ?`,
+			item.PackageName, detachExtension, item.RepositoryKey, nullablePortableName(item.RepositoryName),
+			item.ExtensionName, row.id, item.URL, item.SourceID, item.PackageName, item.RepositoryKey, extensionIDArg)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("source %d %s provenance could not be saved: %v", item.SourceID, item.URL, err))
 			continue
@@ -1037,8 +1040,15 @@ WHERE e.id = ? AND e.package_name = ?`, existingExtensionID.Int64, item.PackageN
 				}
 			}
 			if currentOwnerKey != item.RepositoryKey {
-				warnings = append(warnings, fmt.Sprintf("source variant %s/%d is already linked to another repository; left unchanged", item.PackageName, item.SourceID))
-				continue
+				if existingKey == item.RepositoryKey {
+					// Its stored snapshot proves the historical owner; detach
+					// this variant from the extension row that has moved away.
+					extensionID = nil
+					exactOwner = false
+				} else {
+					warnings = append(warnings, fmt.Sprintf("source variant %s/%d is already linked to another repository; left unchanged", item.PackageName, item.SourceID))
+					continue
+				}
 			}
 		}
 
