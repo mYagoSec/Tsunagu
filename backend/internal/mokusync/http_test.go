@@ -182,10 +182,8 @@ func TestServeRejectsV2OperationsFromPeerWithoutCapability(t *testing.T) {
 	if !errors.Is(err, ErrPeerUpgradeRequired) {
 		t.Fatalf("Serve() error = %v, want ErrPeerUpgradeRequired", err)
 	}
-	for _, origin := range hub.strings("SELECT origin FROM sync_vv") {
-		if origin == "legacy-peer" {
-			t.Fatalf("rejected v2 exchange advanced the legacy peer version vector: %v", origin)
-		}
+	for _, origin := range hub.strings("SELECT origin FROM sync_ops WHERE origin = 'legacy-peer'") {
+		t.Fatalf("rejected v2 exchange persisted an operation from the legacy peer: %v", origin)
 	}
 }
 
@@ -261,8 +259,8 @@ func TestServeRejectsV2OperationsUntilLocalCapabilityIsImplemented(t *testing.T)
 	if !errors.Is(err, ErrPeerUpgradeRequired) {
 		t.Fatalf("Serve() error = %v, want local implementation guard", err)
 	}
-	if got := local.strings("SELECT origin FROM sync_vv"); len(got) != 0 {
-		t.Fatalf("unsupported local v2 exchange changed the vector: %v", got)
+	if got := local.strings("SELECT node FROM sync_peers WHERE node = 'capable-peer'"); len(got) != 0 {
+		t.Fatalf("unsupported local v2 exchange saved peer progress: %v", got)
 	}
 }
 
