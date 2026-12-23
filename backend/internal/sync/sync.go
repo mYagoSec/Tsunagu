@@ -371,39 +371,71 @@ func (s *Syncer) lockFor(packageName string) *sync.Mutex {
 	return l
 }
 
-var ErrAmbiguousRepositoryIdentity = errors.New("multiple repositories share the same canonical identity")
-
-// findRepositoryByIdentity matches a remote index URL using the stable repository
-// identity helper. Local namespaces such as Sideloaded are deliberately excluded.
-func findRepositoryByIdentity(indexURL string, repositories []sqlcgen.Repository) (sqlcgen.Repository, bool, error) {
-	key, err := repository.RepositoryIdentityKey(indexURL)
-	if err != nil {
-		return sqlcgen.Repository{}, false, fmt.Errorf("canonicalize repository URL: %w", err)
-	}
-	var match sqlcgen.Repository
-	found := false
-	for _, candidate := range repositories {
-		if strings.HasPrefix(candidate.IndexUrl, "local:") {
-			continue
-		}
-		candidateKey, err := repository.RepositoryIdentityKey(candidate.IndexUrl)
+// ensureRepository creates or reactivates a repository by its stable identity.
+// It serializes check/create/archive transitions and never moves extension ownership.
+func (s *Syncer) ensureRepository(ctx context.Context, indexURL, name, contentType string) (sqlcgen.Repository, error) {
+	key := repository.SideloadRepositoryKey
+	if indexURL != sideloadRepoURL {
+		var err error
+		key, err = repository.RepositoryIdentityKey(indexURL)
 		if err != nil {
-			return sqlcgen.Repository{}, false, fmt.Errorf("canonicalize saved repository %d URL: %w", candidate.ID, err)
+			return sqlcgen.Repository{}, fmt.Errorf("canonicalize repository URL: %w", err)
 		}
-		if candidateKey != key {
-			continue
-		}
-		if found {
-			return sqlcgen.Repository{}, false, fmt.Errorf("%w: %q", ErrAmbiguousRepositoryIdentity, indexURL)
-		}
-		match = candidate
-		found = true
 	}
-	return match, found, nil
+	if name == "" {
+		if indexURL == sideloadRepoURL {
+			name = "Sideloaded"
+		} else {
+			name = repository.DeriveRepoName(indexURL)
+		}
+	}
+	if contentType == "" {
+		contentType = "manga"
+	}
+
+	s.repositoryAddMu.Lock()
+	defer s.repositoryAddMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlcgen.Repository{}, fmt.Errorf("begin repository identity transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var repo sqlcgen.Repository
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, index_url, name, content_type, added_at, last_synced_at
+		FROM repositories
+		WHERE repository_key = ?
+	`, key).Scan(&repo.ID, &repo.IndexUrl, &repo.Name, &repo.ContentType, &repo.AddedAt, &repo.LastSyncedAt)
+	switch {
+	case err == nil:
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE repositories SET archived_at = NULL WHERE id = ?
+		`, repo.ID); err != nil {
+			return sqlcgen.Repository{}, fmt.Errorf("reactivate repository %d: %w", repo.ID, err)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO repositories (index_url, name, content_type, repository_key)
+			VALUES (?, ?, ?, ?)
+			RETURNING id, index_url, name, content_type, added_at, last_synced_at
+		`, indexURL, nullString(name), contentType, key).Scan(
+			&repo.ID, &repo.IndexUrl, &repo.Name, &repo.ContentType, &repo.AddedAt, &repo.LastSyncedAt,
+		)
+		if err != nil {
+			return sqlcgen.Repository{}, fmt.Errorf("create repository with stable identity: %w", err)
+		}
+	default:
+		return sqlcgen.Repository{}, fmt.Errorf("find repository by stable identity: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return sqlcgen.Repository{}, fmt.Errorf("commit repository identity transaction: %w", err)
+	}
+	return repo, nil
 }
 
 func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string) (sqlcgen.Repository, error) {
-	// Validate the URL before spending time fetching its index.
 	if _, err := repository.RepositoryIdentityKey(indexURL); err != nil {
 		return sqlcgen.Repository{}, fmt.Errorf("invalid repository URL: %w", err)
 	}
@@ -420,35 +452,14 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 			repoContentType = repository.ClassifyContentType(parsed[0].PackageName)
 		}
 	}
-
 	if name == "" {
 		name = repository.DeriveRepoName(indexURL)
 	}
 
-	// Serialize the check-and-create sequence inside this server process so two
-	// simultaneous adds of URL aliases cannot create duplicate repository rows.
-	s.repositoryAddMu.Lock()
-	defer s.repositoryAddMu.Unlock()
-
-	repositories, err := s.q.ListRepositories(ctx)
-	if err != nil {
-		return sqlcgen.Repository{}, fmt.Errorf("list repositories before add: %w", err)
-	}
-	repo, found, err := findRepositoryByIdentity(indexURL, repositories)
+	repo, err := s.ensureRepository(ctx, indexURL, name, repoContentType)
 	if err != nil {
 		return sqlcgen.Repository{}, err
 	}
-	if !found {
-		repo, err = s.q.CreateRepository(ctx, sqlcgen.CreateRepositoryParams{
-			IndexUrl:    indexURL,
-			Name:        nullString(name),
-			ContentType: repoContentType,
-		})
-		if err != nil {
-			return sqlcgen.Repository{}, fmt.Errorf("create repository: %w", err)
-		}
-	}
-
 	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
 		return sqlcgen.Repository{}, err
 	}
@@ -672,15 +683,7 @@ func (s *Syncer) SyncAllRepositories(ctx context.Context) ([]sqlcgen.Repository,
 const sideloadRepoURL = "local:sideload"
 
 func (s *Syncer) getOrCreateSideloadRepo(ctx context.Context) (sqlcgen.Repository, error) {
-	repo, err := s.q.GetRepositoryByURL(ctx, sideloadRepoURL)
-	if err == nil {
-		return repo, nil
-	}
-	return s.q.CreateRepository(ctx, sqlcgen.CreateRepositoryParams{
-		IndexUrl:    sideloadRepoURL,
-		Name:        sql.NullString{String: "Sideloaded", Valid: true},
-		ContentType: "manga",
-	})
+	return s.ensureRepository(ctx, sideloadRepoURL, "Sideloaded", "manga")
 }
 
 func (s *Syncer) InstallExternalExtension(ctx context.Context, c *sandbox.Client, url string) (sqlcgen.Extension, error) {
@@ -784,25 +787,23 @@ func (s *Syncer) RenameRepository(ctx context.Context, id int64, name string) (s
 }
 
 func (s *Syncer) DeleteRepository(ctx context.Context, id int64) error {
-	// Installed extensions stay as sideloads.
-	if sideload, err := s.getOrCreateSideloadRepo(ctx); err != nil {
-		return fmt.Errorf("getting sideload repository: %w", err)
-	} else if sideload.ID != id {
-		if err := s.q.MoveInstalledExtensions(ctx, sqlcgen.MoveInstalledExtensionsParams{FromRepo: id, ToRepo: sideload.ID}); err != nil {
-			return fmt.Errorf("keep installed extensions of repository %d: %w", id, err)
-		}
-	}
-	exts, err := s.q.ListExtensionsByRepository(ctx, id)
-	if err != nil {
-		return fmt.Errorf("list extensions for repository %d: %w", id, err)
-	}
+	s.repositoryAddMu.Lock()
+	defer s.repositoryAddMu.Unlock()
 
-	for _, ext := range exts {
-		if err := s.q.MarkSourcesExtensionRemoved(ctx, sql.NullInt64{Int64: ext.ID, Valid: true}); err != nil {
-			return fmt.Errorf("mark media for extension %s: %w", ext.PackageName, err)
-		}
+	var indexURL string
+	if err := s.db.QueryRowContext(ctx, `SELECT index_url FROM repositories WHERE id = ?`, id).Scan(&indexURL); err != nil {
+		return fmt.Errorf("find repository %d before archive: %w", id, err)
 	}
-	return s.q.DeleteRepository(ctx, id)
+	if indexURL == sideloadRepoURL {
+		return errors.New("the Sideloaded namespace cannot be archived")
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE repositories SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP)
+		WHERE id = ?
+	`, id); err != nil {
+		return fmt.Errorf("archive repository %d: %w", id, err)
+	}
+	return nil
 }
 
 func (s *Syncer) ListAvailableExtensions(ctx context.Context, repositoryID int64) ([]sqlcgen.Extension, error) {
