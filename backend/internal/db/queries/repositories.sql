@@ -1,13 +1,13 @@
 -- name: CreateRepository :one
 INSERT INTO repositories (index_url, name, content_type)
 VALUES (?, ?, ?)
-RETURNING *;
+RETURNING id, index_url, name, content_type, added_at, last_synced_at;
 
 -- name: GetRepository :one
 SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE id = ? AND archived_at IS NULL;
 
 -- name: GetRepositoryByURL :one
-SELECT * FROM repositories WHERE index_url = ?;
+SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE index_url = ?;
 
 -- name: ListRepositories :many
 SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE archived_at IS NULL ORDER BY added_at;
