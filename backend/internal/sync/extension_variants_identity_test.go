@@ -3,7 +3,6 @@ package sync
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"testing"
 
