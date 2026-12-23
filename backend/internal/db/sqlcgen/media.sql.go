@@ -277,6 +277,7 @@ const getMediaBySource = `-- name: GetMediaBySource :one
 SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
 WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
               WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
          s.priority, s.id
