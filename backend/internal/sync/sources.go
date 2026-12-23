@@ -30,7 +30,7 @@ func isActiveSource(m sqlcgen.Medium, src sqlcgen.MediaSource) bool {
 
 // AttachSource keeps the package-name API for older callers.
 func (s *Syncer) AttachSource(ctx context.Context, c *sandbox.Client, mediaID int64, packageName, externalID string, makeActive, force bool) (sqlcgen.Medium, error) {
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
