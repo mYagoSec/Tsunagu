@@ -671,8 +671,12 @@ func (r *mutationResolver) SetSourcePreference(ctx context.Context, extensionID 
 }
 
 func (r *mutationResolver) InstallExtension(ctx context.Context, packageName string) (*model.Extension, error) {
+	target, err := r.resolveExtension(ctx, packageName)
+	if err != nil {
+		return nil, err
+	}
 	stageStarted := time.Now()
-	ext, err := r.Sy.InstallExtension(ctx, packageName)
+	ext, err := r.Sy.InstallExtension(ctx, target.PackageName)
 	logExtensionPerf("install", "download_and_register", stageStarted, err)
 	if err != nil {
 		return nil, err
@@ -687,7 +691,7 @@ func (r *mutationResolver) InstallExtension(ctx context.Context, packageName str
 
 	stageStarted = time.Now()
 	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
-		ExtensionId: ext.PackageName,
+		ExtensionId: runtimeExtensionBaseID(ext),
 		JarPath:     ext.JarPath.String,
 		ContentType: sandbox.ContentTypeToProto(ext.ContentType),
 		Lang:        ext.Lang,
@@ -726,6 +730,10 @@ func (r *mutationResolver) InstallExternalExtension(ctx context.Context, url str
 }
 
 func (r *mutationResolver) UninstallExtension(ctx context.Context, packageName string) (*model.Extension, error) {
+	target, err := r.resolveExtension(ctx, packageName)
+	if err != nil {
+		return nil, err
+	}
 	stageStarted := time.Now()
 	c, err := r.Sc.Ensure(ctx)
 	logExtensionPerf("uninstall", "sandbox_ensure", stageStarted, err)
@@ -733,13 +741,13 @@ func (r *mutationResolver) UninstallExtension(ctx context.Context, packageName s
 		return nil, err
 	}
 	stageStarted = time.Now()
-	_, err = c.UnloadExtension(ctx, packageName)
+	_, err = c.UnloadExtension(ctx, runtimeExtensionBaseID(target))
 	logExtensionPerf("uninstall", "sandbox_unload", stageStarted, err)
 	if err != nil {
 		return nil, err
 	}
 	stageStarted = time.Now()
-	ext, err := r.Sy.UninstallExtension(ctx, packageName)
+	ext, err := r.Sy.UninstallExtension(ctx, target.PackageName)
 	logExtensionPerf("uninstall", "database_uninstall", stageStarted, err)
 	if err != nil {
 		return nil, err
@@ -748,6 +756,10 @@ func (r *mutationResolver) UninstallExtension(ctx context.Context, packageName s
 }
 
 func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName string) (*model.Extension, error) {
+	target, err := r.resolveExtension(ctx, packageName)
+	if err != nil {
+		return nil, err
+	}
 	stageStarted := time.Now()
 	c, err := r.Sc.Ensure(ctx)
 	logExtensionPerf("update", "sandbox_ensure", stageStarted, err)
@@ -756,14 +768,14 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 	}
 	// Download first so a failure leaves the working version loaded.
 	stageStarted = time.Now()
-	ext, err := r.Sy.UpdateExtension(ctx, packageName)
+	ext, err := r.Sy.UpdateExtension(ctx, target.PackageName)
 	logExtensionPerf("update", "download_and_register", stageStarted, err)
 	if err != nil {
 		return nil, err
 	}
 
 	stageStarted = time.Now()
-	_, err = c.UnloadExtension(ctx, packageName)
+	_, err = c.UnloadExtension(ctx, runtimeExtensionBaseID(ext))
 	logExtensionPerf("update", "sandbox_unload", stageStarted, err)
 	if err != nil {
 		return nil, err
