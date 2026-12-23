@@ -159,8 +159,8 @@ func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
 		source   sqlcgen.MediaSource
 		wantRoute string
 	}{
-		{name: "English", media: mEnglish, source: srcEnglish, wantRoute: "src.a@11001"},
-		{name: "Portuguese", media: mPortuguese, source: srcPortuguese, wantRoute: "src.a@22002"},
+		{name: "English", media: mEnglish, source: srcEnglish, wantRoute: "ext-1@11001"},
+		{name: "Portuguese", media: mPortuguese, source: srcPortuguese, wantRoute: "ext-1@22002"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, chapterNumber := range []float64{1, 2} {
@@ -492,7 +492,7 @@ func TestReadingFallsBackToAnotherSource(t *testing.T) {
 	tried := []string{}
 	pages, used, err := titles.Try(f.ctx, sv, own, func(x titles.Fetch) (int, error) {
 		tried = append(tried, x.ExtensionPackageName)
-		if x.ExtensionPackageName == "src.a" {
+		if x.ExtensionPackageName == "ext-1" {
 			return 0, errors.New("source down")
 		}
 		return 12, nil
@@ -500,15 +500,15 @@ func TestReadingFallsBackToAnotherSource(t *testing.T) {
 	if err != nil || pages != 12 {
 		t.Fatalf("fallback: %d pages, %v", pages, err)
 	}
-	if used.ChapterID != own || used.ExtensionPackageName != "src.b" || used.SourceEntryID != "/b" {
+	if used.ChapterID != own || used.ExtensionPackageName != "ext-2" || used.SourceEntryID != "/b" {
 		t.Fatalf("served as %+v", used)
 	}
-	if len(tried) != 2 || tried[0] != "src.a" {
+	if len(tried) != 2 || tried[0] != "ext-1" {
 		t.Fatalf("tried %v", tried)
 	}
 	// The next fetch of the chapter goes straight to the source that worked.
 	c, err := sv.Candidates(f.ctx, own)
-	if err != nil || c[0].ExtensionPackageName != "src.b" {
+	if err != nil || c[0].ExtensionPackageName != "ext-2" {
 		t.Fatalf("candidates after fallback: %+v %v", c, err)
 	}
 }
