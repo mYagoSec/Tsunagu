@@ -154,18 +154,33 @@ func migrateRepositoryIdentityFoundation(conn *sql.DB, name, script string) erro
 	type repositoryRow struct {
 		id       int64
 		indexURL string
+		key      string
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, index_url FROM repositories ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read repository URLs for %s: %w", name, err)
 	}
 	var repositories []repositoryRow
+	seenKeys := make(map[string]int64)
 	for rows.Next() {
 		var row repositoryRow
 		if err := rows.Scan(&row.id, &row.indexURL); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan repository URL for %s: %w", name, err)
 		}
+		row.key = repository.SideloadRepositoryKey
+		if row.indexURL != "local:sideload" {
+			row.key, err = repository.RepositoryIdentityKey(row.indexURL)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("repository %d has invalid identity URL during %s: %w", row.id, name, err)
+			}
+		}
+		if previousID, exists := seenKeys[row.key]; exists {
+			rows.Close()
+			return fmt.Errorf("repository identity collision during %s: rows %d and %d canonicalize to the same key; no repository rows were changed", name, previousID, row.id)
+		}
+		seenKeys[row.key] = row.id
 		repositories = append(repositories, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -177,14 +192,7 @@ func migrateRepositoryIdentityFoundation(conn *sql.DB, name, script string) erro
 	}
 
 	for _, row := range repositories {
-		key := repository.SideloadRepositoryKey
-		if row.indexURL != "local:sideload" {
-			key, err = repository.RepositoryIdentityKey(row.indexURL)
-			if err != nil {
-				return fmt.Errorf("repository %d has invalid identity URL during %s: %w", row.id, name, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET repository_key = ? WHERE id = ?`, key, row.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET repository_key = ? WHERE id = ?`, row.key, row.id); err != nil {
 			return fmt.Errorf("backfill repository key for row %d during %s: %w", row.id, name, err)
 		}
 	}
