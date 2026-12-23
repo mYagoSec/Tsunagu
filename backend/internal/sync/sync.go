@@ -972,7 +972,7 @@ func (s *Syncer) PersistExtensionVariants(ctx context.Context, ext sqlcgen.Exten
 	}
 	defer tx.Rollback()
 	qtx := s.q.WithTx(tx)
-	if err := qtx.MarkExtensionSourceVariantsUnavailable(ctx, ext.PackageName); err != nil {
+	if err := qtx.MarkExtensionSourceVariantsUnavailableByExtensionID(ctx, ext.ID); err != nil {
 		log.Printf("sync: marking previous source variants unavailable for %s failed: %v", ext.PackageName, err)
 		return ext
 	}
@@ -1167,7 +1167,7 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 	}
 	ext.SourceID = sourceID
 	if sourceID != 0 {
-		variant, vErr := s.q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		variant, vErr := s.q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, sourceID)
 		if vErr == nil {
 			ext.SourceID = variant.SourceID
 			ext.Lang = variant.Lang
@@ -1316,7 +1316,7 @@ func (s *Syncer) extensionForMediaSource(ctx context.Context, src sqlcgen.MediaS
 	}
 	ext.SourceID = sourceID
 	if sourceID != 0 {
-		variant, variantErr := s.q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		variant, variantErr := s.q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, sourceID)
 		if variantErr == nil {
 			if !variant.ExtensionID.Valid {
 				return sqlcgen.Extension{}, 0, fmt.Errorf("source variant %s/%d is not registered by the installed extension", ext.PackageName, sourceID)
