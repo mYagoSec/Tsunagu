@@ -79,6 +79,73 @@ func New(db *sql.DB, q *sqlcgen.Queries, cacheDir, mediaDir string) *Syncer {
 	return &Syncer{db: db, q: q, titles: titles.New(db), cacheDir: cacheDir, mediaDir: mediaDir, locks: make(map[string]*sync.Mutex)}
 }
 
+var ErrAmbiguousExtensionPackageName = errors.New("extension package name matches multiple repositories; use extension ID")
+
+// uniqueExtensionIDForPackageName is deliberately strict: packageName is APK metadata,
+// not a globally unique extension identity once repositories can publish duplicates.
+func uniqueExtensionIDForPackageName(packageName string, ids []int64) (int64, error) {
+	switch len(ids) {
+	case 0:
+		return 0, sql.ErrNoRows
+	case 1:
+		if ids[0] <= 0 {
+			return 0, fmt.Errorf("extension package %q returned invalid local ID %d", packageName, ids[0])
+		}
+		return ids[0], nil
+	default:
+		return 0, fmt.Errorf("%w: %q has %d matches", ErrAmbiguousExtensionPackageName, packageName, len(ids))
+	}
+}
+
+// GetExtensionByPackageName is a legacy compatibility lookup. It succeeds only
+// when the package identifies exactly one local extension row. New callers should
+// address extensions by ID so duplicate package names across repositories remain safe.
+func (s *Syncer) GetExtensionByPackageName(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("begin extension package lookup: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM extensions
+		WHERE package_name = ?
+		ORDER BY id
+		LIMIT 2
+	`, packageName)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("find extension package %q: %w", packageName, err)
+	}
+	ids := make([]int64, 0, 2)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return sqlcgen.Extension{}, fmt.Errorf("scan extension package %q: %w", packageName, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return sqlcgen.Extension{}, fmt.Errorf("read extension package %q: %w", packageName, err)
+	}
+	if err := rows.Close(); err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("close extension package lookup %q: %w", packageName, err)
+	}
+	id, err := uniqueExtensionIDForPackageName(packageName, ids)
+	if err != nil {
+		return sqlcgen.Extension{}, err
+	}
+	ext, err := s.q.WithTx(tx).GetExtension(ctx, id)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("load extension %d for package %q: %w", id, packageName, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("commit extension package lookup %q: %w", packageName, err)
+	}
+	return ext, nil
+}
+
 type LibraryUpdateProgress struct {
 	Running      bool
 	Total        int
@@ -801,7 +868,7 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
@@ -861,7 +928,7 @@ func (s *Syncer) UninstallExtension(ctx context.Context, packageName string) (sq
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
@@ -1029,7 +1096,7 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
@@ -1144,7 +1211,7 @@ func sandboxExtensionID(extensionRowID int64, sourceID int64) string {
 // ResolveMedia preserves compatibility for callers that still address the default language.
 // ResolveMedia remains as a compatibility wrapper for legacy package-name callers.
 func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageName, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
@@ -1153,7 +1220,7 @@ func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageNam
 
 // ResolveMediaForSource remains for legacy package-name callers.
 func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, packageName string, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
-	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
+	ext, err := s.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
