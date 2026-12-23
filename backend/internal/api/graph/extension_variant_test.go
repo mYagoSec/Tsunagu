@@ -51,31 +51,35 @@ func TestGraphExtensionVariantID(t *testing.T) {
 }
 
 func TestRuntimeExtensionID(t *testing.T) {
-	ext := sqlcgen.Extension{PackageName: "eu.example.reader", SourceID: 123}
-	if got := runtimeExtensionID(ext); got != "eu.example.reader@123" {
-		t.Fatalf("runtimeExtensionID = %q", got)
+	ext := sqlcgen.Extension{ID: 42, PackageName: "eu.example.reader", SourceID: 123}
+	if got := runtimeExtensionID(ext); got != "ext-42@123" {
+		t.Fatalf("runtimeExtensionID = %q, want ext-42@123", got)
 	}
 	ext.SourceID = 0
-	if got := runtimeExtensionID(ext); got != "eu.example.reader" {
-		t.Fatalf("runtimeExtensionID compatibility value = %q", got)
+	if got := runtimeExtensionID(ext); got != "ext-42" {
+		t.Fatalf("runtimeExtensionID base value = %q, want ext-42", got)
+	}
+	other := sqlcgen.Extension{ID: 91, PackageName: ext.PackageName, SourceID: 123}
+	if got := runtimeExtensionID(other); got != "ext-91@123" {
+		t.Fatalf("same package from another local row = %q, want ext-91@123", got)
 	}
 }
 
-func TestGroupLoadedExtensionsByPackage(t *testing.T) {
+func TestGroupLoadedExtensionsByRuntimeID(t *testing.T) {
 	loaded := []*sandboxv1.Extension{
-		{Id: "reader", SourceId: 123, Lang: "en"},
-		{Id: "reader", SourceId: 456, Lang: "pt"},
-		{Id: "other", SourceId: 789, Lang: "en"},
-		{Id: "reader", SourceId: 0, Lang: "all"},
+		{Id: "ext-42", SourceId: 123, Lang: "en"},
+		{Id: "ext-42", SourceId: 456, Lang: "pt"},
+		{Id: "ext-91", SourceId: 789, Lang: "en"},
+		{Id: "ext-42", SourceId: 0, Lang: "all"},
 		nil,
 		{Id: "", SourceId: 222, Lang: "fr"},
 	}
-	grouped := groupLoadedExtensionsByPackage(loaded)
-	if got := len(grouped["reader"]); got != 2 {
-		t.Fatalf("reader variants = %d, want 2", got)
+	grouped := groupLoadedExtensionsByRuntimeID(loaded)
+	if got := len(grouped["ext-42"]); got != 2 {
+		t.Fatalf("ext-42 variants = %d, want 2", got)
 	}
-	if got := len(grouped["other"]); got != 1 {
-		t.Fatalf("other variants = %d, want 1", got)
+	if got := len(grouped["ext-91"]); got != 1 {
+		t.Fatalf("ext-91 variants = %d, want 1", got)
 	}
 	if _, ok := grouped[""]; ok {
 		t.Fatal("empty package must not be grouped")
