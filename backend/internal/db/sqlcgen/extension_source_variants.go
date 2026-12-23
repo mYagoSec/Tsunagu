@@ -13,7 +13,7 @@ func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName
 func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, packageName string) error {
 	_, err := q.db.ExecContext(ctx, `
 		UPDATE extension_source_variants
-		SET extension_id = NULL, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		SET available = FALSE, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
 		WHERE package_name = ?
 	`, packageName)
 	return err
@@ -22,7 +22,7 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, pa
 func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx context.Context, extensionID int64) error {
 	_, err := q.db.ExecContext(ctx, `
 		UPDATE extension_source_variants
-		SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		SET available = FALSE, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
 		WHERE extension_id = ?
 	`, extensionID)
 	return err
@@ -31,8 +31,8 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx contex
 func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
     _, err := q.db.ExecContext(ctx, `
         INSERT INTO extension_source_variants
-            (package_name, source_id, extension_id, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            (package_name, source_id, extension_id, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, available, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP)
         ON CONFLICT(package_name, source_id) DO UPDATE SET
             extension_id = excluded.extension_id,
             name = excluded.name,
@@ -42,6 +42,7 @@ func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionS
             supports_latest = excluded.supports_latest,
             base_url = excluded.base_url,
             is_preferred = excluded.is_preferred,
+            available = TRUE,
             updated_at = CURRENT_TIMESTAMP
     `, v.PackageName, v.SourceID, v.ExtensionID, v.Name, v.Lang, v.IconUrl, v.ContentType, v.SupportsLatest, v.BaseUrl, v.IsPreferred)
     return err
