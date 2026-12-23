@@ -1142,26 +1142,32 @@ func sandboxExtensionID(extensionRowID int64, sourceID int64) string {
 }
 
 // ResolveMedia preserves compatibility for callers that still address the default language.
+// ResolveMedia remains as a compatibility wrapper for legacy package-name callers.
 func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageName, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
-	return s.ResolveMediaForSource(ctx, c, packageName, ext.SourceID, sourceEntryID, syncChapters)
+	return s.ResolveMediaForExtension(ctx, c, ext, ext.SourceID, sourceEntryID, syncChapters)
 }
 
-// ResolveMediaForSource resolves an entry using the exact language-specific source ID.
+// ResolveMediaForSource remains for legacy package-name callers.
 func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, packageName string, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
+	return s.ResolveMediaForExtension(ctx, c, ext, sourceID, sourceEntryID, syncChapters)
+}
+
+// ResolveMediaForExtension resolves an entry using a previously selected local extension row.
+func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client, ext sqlcgen.Extension, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
 	if sourceID == 0 {
 		sourceID = ext.SourceID
 	}
 	ext.SourceID = sourceID
 	if sourceID != 0 {
-		variant, vErr := s.q.GetExtensionSourceVariant(ctx, packageName, sourceID)
+		variant, vErr := s.q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
 		if vErr == nil {
 			ext.SourceID = variant.SourceID
 			ext.Lang = variant.Lang
@@ -1171,7 +1177,7 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 	}
 
 	existing, err := s.q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
-		PackageName: packageName, ExternalID: sourceEntryID, LegacySourceID: sourceID,
+		PackageName: ext.PackageName, ExternalID: sourceEntryID, LegacySourceID: sourceID,
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
 		if syncChapters {
@@ -1185,7 +1191,7 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 
 	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), sourceEntryID)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", packageName, sourceEntryID, sourceID, err)
+		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", ext.PackageName, sourceEntryID, sourceID, err)
 	}
 	entry, err := s.upsertEntryFromDetails(ctx, c, ext, details)
 	if err != nil {
@@ -1216,7 +1222,7 @@ func (s *Syncer) SetInLibrary(ctx context.Context, c *sandbox.Client, mediaID in
 			if err != nil {
 				return sqlcgen.Medium{}, err
 			}
-			if _, err := s.ResolveMediaForSource(ctx, c, ext.PackageName, sourceID, sources[0].ExternalID, true); err != nil {
+			if _, err := s.ResolveMediaForExtension(ctx, c, ext, sourceID, sources[0].ExternalID, true); err != nil {
 				return sqlcgen.Medium{}, err
 			}
 		}
