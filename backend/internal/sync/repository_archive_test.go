@@ -64,10 +64,13 @@ func TestEnsureRepositoryReusesCanonicalKeyAndReactivatesArchivedRow(t *testing.
 	if reactivated.ID != first.ID {
 		t.Fatalf("reactivation created row %d, want original row %d", reactivated.ID, first.ID)
 	}
+	if got := repositoryScalar[string](t, conn, "SELECT index_url FROM repositories WHERE id = ?", first.ID); got != "https://example.COM/index.min.json" {
+		t.Fatalf("reactivation did not refresh the stored URL: %q", got)
+	}
 	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 1 {
 		t.Fatalf("canonical re-add created %d repository rows, want 1", count)
 	}
-	if archived := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", first.ID); archived != 0 {
+	if archived := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", first.ID); archived != 0 {
 		t.Fatalf("reactivated repository still has archived_at set")
 	}
 	if rows, err := s.q.ListRepositories(ctx); err != nil || len(rows) != 1 || rows[0].ID != first.ID {
@@ -94,9 +97,9 @@ func TestDeleteRepositoryArchivesWithoutMovingInstalledExtensionsOrSources(t *te
 		(id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, installed_version)
 		VALUES (42, ?, 'org.example.reader', 'Reader', '2.0', 'manga', 'en',
 		        'https://repo.example/reader.apk', '/cache/reader-2.0.apk', TRUE, '2.0')`, repo.ID)
-	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+	mustRepositoryExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (7, 'Reader', '/title/7', 'manga', 'Saved title')`)
-	mustExec(t, conn, `INSERT INTO media_sources
+	mustRepositoryExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority)
 		VALUES (77, 7, 'extension', 42, 'Reader', 'org.example.reader', '/title/7', 'Saved title', 0)`)
 
@@ -106,7 +109,7 @@ func TestDeleteRepositoryArchivesWithoutMovingInstalledExtensionsOrSources(t *te
 	if err := s.DeleteRepository(ctx, repo.ID); err != nil {
 		t.Fatalf("archive repository: %v", err)
 	}
-	if archived := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 1 {
+	if archived := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 1 {
 		t.Fatal("repository row was not archived")
 	}
 	var owner int64
@@ -158,7 +161,7 @@ func TestDeleteRepositoryRefusesToArchiveSideloadNamespace(t *testing.T) {
 	if err := s.DeleteRepository(ctx, repo.ID); err == nil {
 		t.Fatal("Sideloaded namespace was archived")
 	}
-	if archived := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 0 {
+	if archived := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 0 {
 		t.Fatal("rejected sideload archive changed archived_at")
 	}
 }
