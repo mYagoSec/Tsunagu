@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/repository"
 )
 
 func TestUnavailableImportedVariantRelinksByRetainedIdentity(t *testing.T) {
@@ -26,7 +27,12 @@ func TestUnavailableImportedVariantRelinksByRetainedIdentity(t *testing.T) {
 			ctx := context.Background()
 			q := sqlcgen.New(conn)
 
-			if _, err := conn.ExecContext(ctx, `INSERT INTO repositories (id, index_url) VALUES (1, 'https://repo.example/index.min.json')`); err != nil {
+			repoURL := "https://repo.example/index.min.json"
+			repoKey, err := repository.RepositoryIdentityKey(repoURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(ctx, `INSERT INTO repositories (id, index_url, repository_key) VALUES (1, ?, ?)`, repoURL, repoKey); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := conn.ExecContext(ctx, `
@@ -126,7 +132,12 @@ func TestUnavailableImportedVariantWithoutPackageIsNotGuessed(t *testing.T) {
 	ctx := context.Background()
 	q := sqlcgen.New(conn)
 
-	if _, err := conn.ExecContext(ctx, `INSERT INTO repositories (id, index_url) VALUES (1, 'https://repo.example/index.min.json')`); err != nil {
+	repoURL := "https://repo.example/index.min.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO repositories (id, index_url, repository_key) VALUES (1, ?, ?)`, repoURL, repoKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.ExecContext(ctx, `
