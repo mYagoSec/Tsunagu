@@ -421,9 +421,27 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		VALUES (6, 'extension', 21, 'Shared A', 'org.example.shared', '/same-title', 'Duplicate source title', 0, 101, ?, 'Repository A')`, wantA); err == nil {
 		t.Fatal("same repository accepted a duplicate source identity")
 	}
+	// Archiving is not deletion or a move to the sideload namespace. Installed
+	// artifacts, repository ownership, source links, and variants must remain intact.
+	mustExec(t, conn, "UPDATE extensions SET installed = TRUE, jar_path = '/synthetic/cache/shared-a.apk' WHERE id = 21")
 	mustExec(t, conn, "UPDATE repositories SET archived_at = CURRENT_TIMESTAMP WHERE id = 1")
 	if got := scalar[string](t, conn, "SELECT repository_key FROM repositories WHERE id = 1"); got != wantA {
 		t.Errorf("archiving a repository changed its stable identity: %q", got)
+	}
+	if got := scalar[int64](t, conn, "SELECT repository_id FROM extensions WHERE id = 21"); got != 1 {
+		t.Errorf("archiving moved the installed extension to repository %d, want original repository 1", got)
+	}
+	if !scalar[bool](t, conn, "SELECT installed FROM extensions WHERE id = 21") {
+		t.Fatal("archiving made the installed extension unavailable")
+	}
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); !got.Valid || got.Int64 != 21 {
+		t.Fatalf("archiving detached the source provenance: %+v", got)
+	}
+	if variants := scalar[int](t, conn, "SELECT COUNT(*) FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 202", wantA); variants != 1 {
+		t.Fatalf("archiving removed retained source variants: got %d, want 1", variants)
+	}
+	if repositories := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = 1 AND archived_at IS NOT NULL"); repositories != 1 {
+		t.Fatalf("archiving physically removed the repository row: got %d", repositories)
 	}
 
 	fkViolations := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_foreign_key_check")
