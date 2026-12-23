@@ -188,47 +188,56 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 		media = m
 	} else {
 		var err error
-		ext, ok := extBySourceID[bm.Source]
-		if ok {
-			// An entry that is already a source of a title (even a fallback one) lands on that title.
-			m, src, err := titles.ForSource(ctx, q, titles.Listing{
-				Extension:   ext,
-				ExternalID:  bm.Url,
-				Title:       bm.Title,
-				CoverURL:    derefOr(bm.ThumbnailUrl, ""),
-				Description: derefOr(bm.Description, ""),
-				Status:      mangaStatusFromInt[bm.Status],
-				Author:      derefOr(bm.Author, ""),
-				Artist:      derefOr(bm.Artist, ""),
-				WithDetails: true,
-			})
+		sourceName := sourceNameByID[bm.Source]
+		if sourceName == "" {
+			sourceName = fmt.Sprintf("Unavailable source #%d", bm.Source)
+		}
+
+		// A prior .tachibk import has only the numeric Mihon Source ID, not
+		// repository/package provenance. Preserve that orphan even if an
+		// extension with the same number is installed later; attaching it by
+		// number alone can silently move a title to another repository.
+		existingSourceID, existingMediaID, lookupErr := q.GetImportedUnavailableSource(ctx,
+			sqlcgen.GetImportedUnavailableSourceParams{LegacySourceID: bm.Source, ExternalID: bm.Url})
+		switch {
+		case lookupErr == nil:
+			media, err = q.GetMedia(ctx, existingMediaID)
 			if err != nil {
 				return err
 			}
-			media, source = m, src
-			restoreAddedDate = !m.AddedAt.Valid
-		} else {
-			// Keep the library entry even when the backup's extension is absent.
-			// Its legacy source ID can be linked to the extension if it is installed later.
-			sourceName := sourceNameByID[bm.Source]
-			if sourceName == "" {
-				sourceName = fmt.Sprintf("Unavailable source #%d", bm.Source)
+			source = sqlcgen.MediaSource{
+				ID: existingSourceID, MediaID: existingMediaID, Kind: "extension",
+				ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
 			}
-
-			existingSourceID, existingMediaID, lookupErr := q.GetImportedUnavailableSource(ctx,
-				sqlcgen.GetImportedUnavailableSourceParams{LegacySourceID: bm.Source, ExternalID: bm.Url})
-			switch {
-			case lookupErr == nil:
-				media, err = q.GetMedia(ctx, existingMediaID)
+			restoreAddedDate = !media.AddedAt.Valid
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"preserved %q with source %q (legacy source ID %d); repository origin is not recorded in the backup, so it remains unassigned",
+				bm.Title, sourceName, bm.Source,
+			))
+		case lookupErr != sql.ErrNoRows:
+			return fmt.Errorf("look up preserved Mihon source %d/%s: %w", bm.Source, bm.Url, lookupErr)
+		default:
+			if ext, ok := extBySourceID[bm.Source]; ok {
+				// No prior package-less row exists. A known extension can still
+				// receive a fresh import; collisions are excluded in importSetup.
+				m, src, err := titles.ForSource(ctx, q, titles.Listing{
+					Extension:   ext,
+					ExternalID:  bm.Url,
+					Title:       bm.Title,
+					CoverURL:    derefOr(bm.ThumbnailUrl, ""),
+					Description: derefOr(bm.Description, ""),
+					Status:      mangaStatusFromInt[bm.Status],
+					Author:      derefOr(bm.Author, ""),
+					Artist:      derefOr(bm.Artist, ""),
+					WithDetails: true,
+				})
 				if err != nil {
 					return err
 				}
-				source = sqlcgen.MediaSource{
-					ID: existingSourceID, MediaID: existingMediaID, Kind: "extension",
-					ExtensionName: sourceName, ExternalID: bm.Url, Title: bm.Title,
-				}
-				restoreAddedDate = !media.AddedAt.Valid
-			case lookupErr == sql.ErrNoRows:
+				media, source = m, src
+				restoreAddedDate = !m.AddedAt.Valid
+			} else {
+				// Keep the library entry even when no unambiguous extension is known.
 				syncKey := sql.NullString{}
 				if bm.Url != "" {
 					syncKey = nullString(fmt.Sprintf("mihon-source:%d\x1f%s", bm.Source, bm.Url))
@@ -277,16 +286,13 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 						return err
 					}
 				}
-			default:
-				return fmt.Errorf("look up preserved Mihon source %d/%s: %w", bm.Source, bm.Url, lookupErr)
 			}
-
 			res.Warnings = append(res.Warnings, fmt.Sprintf(
-				"preserved %q with unavailable source %q (legacy source ID %d); it can be relinked when that source returns",
+				"preserved %q with unavailable source %q (legacy source ID %d); repository origin is not recorded in the backup, so it remains unassigned",
 				bm.Title, sourceName, bm.Source,
 			))
 		}
-	}
+	}}
 	if _, err := q.AddMediaToLibrary(ctx, media.ID); err != nil {
 		return err
 	}
