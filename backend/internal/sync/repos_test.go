@@ -16,54 +16,64 @@ import (
 	"tsunagu/backend/internal/repository"
 )
 
-func TestMirroredPackageKeepsItsRepo(t *testing.T) {
+func TestArchivedRepositoryKeepsInstalledExtensionOwnership(t *testing.T) {
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url) VALUES (1, 'https://a/index.min.json'), (2, 'https://b/index.min.json')`); err != nil {
-		t.Fatal(err)
-	}
 	q := sqlcgen.New(conn)
 	s := New(conn, q, dir, dir)
 	ctx := context.Background()
+	repoA, err := s.ensureRepository(ctx, "https://a/index.min.json", "A", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB, err := s.ensureRepository(ctx, "https://b/index.min.json", "B", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
 	pkg := "eu.kanade.tachiyomi.extension.en.x"
 	index := func(apk string) []repository.ParsedExtension {
 		return []repository.ParsedExtension{{PackageName: pkg, Name: "X", VersionName: "1", Lang: "en", ApkURL: apk}}
 	}
 
-	if err := s.applyRepoIndex(ctx, 1, index("https://a/x.apk")); err != nil {
+	if err := s.applyRepoIndex(ctx, repoA.ID, index("https://a/x.apk")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.applyRepoIndex(ctx, 2, index("https://b/x.apk")); err != nil {
+	if err := s.applyRepoIndex(ctx, repoB.ID, index("https://b/x.apk")); err != nil {
 		t.Fatal(err)
 	}
 	ext, err := q.GetExtensionByPackageName(ctx, pkg)
-	if err != nil || ext.RepositoryID != 1 || ext.ApkUrl != "https://a/x.apk" {
+	if err != nil || ext.RepositoryID != repoA.ID || ext.ApkUrl != "https://a/x.apk" {
 		t.Fatalf("mirror overwrote the owning repo's row: %+v %v", ext, err)
 	}
 
-	if _, err := conn.Exec(`UPDATE extensions SET installed = TRUE, installed_version = '1'`); err != nil {
+	if _, err := conn.Exec(`UPDATE extensions SET installed = TRUE, installed_version = '1' WHERE id = ?`, ext.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteRepository(ctx, 1); err != nil {
+	if err := s.DeleteRepository(ctx, repoA.ID); err != nil {
 		t.Fatal(err)
 	}
 	ext, err = q.GetExtensionByPackageName(ctx, pkg)
-	if err != nil || !ext.Installed {
-		t.Fatalf("installed extension lost with its repo: %+v %v", ext, err)
+	if err != nil || ext.RepositoryID != repoA.ID || !ext.Installed {
+		t.Fatalf("archiving changed installed extension ownership/state: %+v %v", ext, err)
 	}
-	// The mirror can now provide updates for it.
-	if err := s.applyRepoIndex(ctx, 2, index("https://b/x.apk")); err != nil {
+
+	// A still-active mirror must not silently take over an extension whose source
+	// repository was archived. Re-link/reinstall belongs to a later explicit step.
+	if err := s.applyRepoIndex(ctx, repoB.ID, index("https://b/updated.apk")); err != nil {
 		t.Fatal(err)
 	}
-	if ext, _ = q.GetExtensionByPackageName(ctx, pkg); ext.RepositoryID != 2 || !ext.Installed {
-		t.Fatalf("mirror did not take over: %+v", ext)
+	ext, err = q.GetExtensionByPackageName(ctx, pkg)
+	if err != nil || ext.RepositoryID != repoA.ID || ext.ApkUrl != "https://a/x.apk" || !ext.Installed {
+		t.Fatalf("active mirror silently took over an archived repository's extension: %+v %v", ext, err)
+	}
+	if active, err := q.ListExtensionsByRepository(ctx, repoA.ID); err != nil || len(active) != 0 {
+		t.Fatalf("archived repository still exposed catalog entries: %d, %v", len(active), err)
 	}
 }
-
 
 func TestSyncAllRepositoriesFetchesIndexesConcurrentlyAndPreservesOrder(t *testing.T) {
 	const repoCount = repositoryIndexConcurrency * 2
@@ -95,25 +105,18 @@ func TestSyncAllRepositoriesFetchesIndexesConcurrentlyAndPreservesOrder(t *testi
 	}))
 	defer srv.Close()
 
-	for i := 0; i < repoCount; i++ {
-		url := fmt.Sprintf("%s/repo-%d/index.pb", srv.URL, i)
-		if _, err := conn.Exec(
-			"INSERT INTO repositories (id, index_url, name) VALUES (?, ?, ?)",
-			i+1, url, fmt.Sprintf("Repo %d", i),
-		); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := conn.Exec(
-		"INSERT INTO repositories (id, index_url, name) VALUES (?, ?, ?)",
-		100, "local:test", "Local",
-	); err != nil {
-		t.Fatal(err)
-	}
-
 	q := sqlcgen.New(conn)
 	s := New(conn, q, dir, dir)
 	ctx := context.Background()
+	for i := 0; i < repoCount; i++ {
+		url := fmt.Sprintf("%s/repo-%d/index.pb", srv.URL, i)
+		if _, err := s.ensureRepository(ctx, url, fmt.Sprintf("Repo %d", i), "manga"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.getOrCreateSideloadRepo(ctx); err != nil {
+		t.Fatal(err)
+	}
 	before, err := q.ListRepositories(ctx)
 	if err != nil {
 		t.Fatal(err)
