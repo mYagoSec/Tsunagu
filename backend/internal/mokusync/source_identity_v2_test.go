@@ -52,8 +52,8 @@ func TestSourceIdentityV2DoesNotGuessPackageLessImportedSource(t *testing.T) {
 	n := newNode(t, "local", []int{0})
 	mediaID := n.mediaID(0)
 	n.exec(`INSERT INTO media_sources
-		(media_id, kind, extension_name, package_name, external_id, legacy_source_id, extension_removed_at)
-		VALUES (?, 'extension', 'Unavailable old source', '', '/old/entry', 4242, CURRENT_TIMESTAMP)`,
+		(media_id, kind, extension_name, package_name, external_id, legacy_source_id, priority, extension_removed_at)
+		VALUES (?, 'extension', 'Unavailable old source', '', '/old/entry', 4242, 1, CURRENT_TIMESTAMP)`,
 		mediaID)
 
 	var sourceRowID int64
@@ -110,8 +110,8 @@ func TestSourceIdentityV2DoesNotInferRepositoryFromDetachedPackageAndSourceID(t 
 	n := newNode(t, "local", []int{0})
 	mediaID := n.mediaID(0)
 	n.exec(`INSERT INTO media_sources
-		(media_id, kind, extension_name, package_name, external_id, legacy_source_id, extension_removed_at)
-		VALUES (?, 'extension', 'Known package but detached', 'example.source', '/detached/entry', 4242, CURRENT_TIMESTAMP)`,
+		(media_id, kind, extension_name, package_name, external_id, legacy_source_id, priority, extension_removed_at)
+		VALUES (?, 'extension', 'Known package but detached', 'example.source', '/detached/entry', 4242, 1, CURRENT_TIMESTAMP)`,
 		mediaID)
 
 	var sourceRowID int64
