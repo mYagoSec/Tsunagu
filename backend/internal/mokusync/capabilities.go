@@ -81,6 +81,13 @@ func operationsUseRepositorySourceV2(operations []Op) bool {
 	return false
 }
 
+func requireLocalSyncCapabilities(operations ...[]Op) error {
+	if err := requireSyncCapabilities(supportedSyncCapabilities(), operations...); err != nil {
+		return fmt.Errorf("local implementation: %w", err)
+	}
+	return nil
+}
+
 func requireSyncCapabilities(capabilities []string, operations ...[]Op) error {
 	for _, batch := range operations {
 		if operationsUseRepositorySourceV2(batch) &&
