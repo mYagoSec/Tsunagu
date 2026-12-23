@@ -676,7 +676,7 @@ func (r *mutationResolver) InstallExtension(ctx context.Context, packageName str
 		return nil, err
 	}
 	stageStarted := time.Now()
-	ext, err := r.Sy.InstallExtension(ctx, target.PackageName)
+	ext, err := r.Sy.InstallExtensionByID(ctx, target.ID)
 	logExtensionPerf("install", "download_and_register", stageStarted, err)
 	if err != nil {
 		return nil, err
@@ -747,7 +747,7 @@ func (r *mutationResolver) UninstallExtension(ctx context.Context, packageName s
 		return nil, err
 	}
 	stageStarted = time.Now()
-	ext, err := r.Sy.UninstallExtension(ctx, target.PackageName)
+	ext, err := r.Sy.UninstallExtensionByID(ctx, target.ID)
 	logExtensionPerf("uninstall", "database_uninstall", stageStarted, err)
 	if err != nil {
 		return nil, err
@@ -768,7 +768,7 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 	}
 	// Download first so a failure leaves the working version loaded.
 	stageStarted = time.Now()
-	ext, err := r.Sy.UpdateExtension(ctx, target.PackageName)
+	ext, err := r.Sy.UpdateExtensionByID(ctx, target.ID)
 	logExtensionPerf("update", "download_and_register", stageStarted, err)
 	if err != nil {
 		return nil, err
