@@ -7,7 +7,7 @@ RETURNING id, index_url, name, content_type, added_at, last_synced_at;
 SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE id = ? AND archived_at IS NULL;
 
 -- name: GetRepositoryByURL :one
-SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE index_url = ?;
+SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE index_url = ? AND archived_at IS NULL;
 
 -- name: ListRepositories :many
 SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE archived_at IS NULL ORDER BY added_at;
