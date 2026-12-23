@@ -123,7 +123,16 @@ func importSetup(ctx context.Context, q *sqlcgen.Queries, b *mihonpb.Backup, res
 		return nil, nil, nil, err
 	}
 	extBySourceID := make(map[int64]sqlcgen.Extension, len(extensions))
+	ambiguousSourceIDs := make(map[int64]struct{})
 	for _, e := range extensions {
+		if _, ambiguous := ambiguousSourceIDs[e.SourceID]; ambiguous {
+			continue
+		}
+		if _, duplicate := extBySourceID[e.SourceID]; duplicate {
+			delete(extBySourceID, e.SourceID)
+			ambiguousSourceIDs[e.SourceID] = struct{}{}
+			continue
+		}
 		extBySourceID[e.SourceID] = e
 	}
 
@@ -292,7 +301,7 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 				bm.Title, sourceName, bm.Source,
 			))
 		}
-	}}
+	}
 	if _, err := q.AddMediaToLibrary(ctx, media.ID); err != nil {
 		return err
 	}
