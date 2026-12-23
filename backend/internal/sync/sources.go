@@ -28,17 +28,27 @@ func isActiveSource(m sqlcgen.Medium, src sqlcgen.MediaSource) bool {
 	return m.ExtensionID == src.ExtensionID && m.ExternalID == src.ExternalID
 }
 
+// AttachSource keeps the package-name API for older callers.
 func (s *Syncer) AttachSource(ctx context.Context, c *sandbox.Client, mediaID int64, packageName, externalID string, makeActive, force bool) (sqlcgen.Medium, error) {
-	if _, err := s.q.GetMedia(ctx, mediaID); err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get media %d: %w", mediaID, err)
-	}
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
+	return s.AttachSourceByID(ctx, c, mediaID, ext.ID, externalID, makeActive, force)
+}
+
+// AttachSourceByID resolves, attaches, and syncs a source by its local extension row.
+func (s *Syncer) AttachSourceByID(ctx context.Context, c *sandbox.Client, mediaID, extensionID int64, externalID string, makeActive, force bool) (sqlcgen.Medium, error) {
+	if _, err := s.q.GetMedia(ctx, mediaID); err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("get media %d: %w", mediaID, err)
+	}
+	ext, err := s.q.GetExtension(ctx, extensionID)
+	if err != nil {
+		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+	}
 	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, ext.SourceID), externalID)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s: %w", packageName, externalID, err)
+		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s: %w", ext.PackageName, externalID, err)
 	}
 	listing := listingFromDetails(ext, details)
 	if listing.ExternalID == "" {
