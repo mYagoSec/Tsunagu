@@ -195,3 +195,39 @@ func TestSyncFetchedRepositorySkipsIndexAfterRepositoryIsArchived(t *testing.T) 
 		t.Fatal("stale index apply changed archive state")
 	}
 }
+
+func TestSyncFetchedRepositorySkipsOldCredentialsAfterCanonicalReactivation(t *testing.T) {
+	s, conn := newRepositoryTestSyncer(t)
+	ctx := context.Background()
+	oldURL := "https://old-user:old-secret@repo.example/index.min.json#old"
+	newURL := "https://new-user:new-secret@REPO.example:443/index.min.json#new"
+	first, err := s.ensureRepository(ctx, oldURL, "Repository", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.ensureRepository(ctx, newURL, "Repository", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ID != first.ID {
+		t.Fatalf("canonical reactivation changed local row from %d to %d", first.ID, current.ID)
+	}
+	if current.IndexUrl != newURL {
+		t.Fatalf("current URL = %q, want refreshed credential URL %q", current.IndexUrl, newURL)
+	}
+
+	stale := []repository.ParsedExtension{{
+		PackageName: "org.example.stale.credentials",
+		Name:        "Stale credential extension",
+		VersionName: "1.0",
+		ContentType: "manga",
+		Lang:        "en",
+		ApkURL:      "https://repo.example/stale.apk",
+	}}
+	if _, err := s.syncFetchedRepository(ctx, first, stale); err == nil {
+		t.Fatal("stale index result fetched with old credentials was applied")
+	}
+	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM extensions WHERE repository_id = ?", first.ID); count != 0 {
+		t.Fatalf("stale credential fetch inserted %d extension rows", count)
+	}
+}

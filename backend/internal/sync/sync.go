@@ -554,6 +554,9 @@ func (s *Syncer) syncFetchedRepository(ctx context.Context, repo sqlcgen.Reposit
 	if err != nil {
 		return sqlcgen.Repository{}, fmt.Errorf("repository %d is no longer active; skip stale index apply: %w", repo.ID, err)
 	}
+	if active.IndexUrl != repo.IndexUrl {
+		return sqlcgen.Repository{}, fmt.Errorf("repository %d index URL changed while the index was being fetched; skip stale result", repo.ID)
+	}
 	if err := s.applyRepoIndex(ctx, active.ID, parsed); err != nil {
 		return sqlcgen.Repository{}, err
 	}
