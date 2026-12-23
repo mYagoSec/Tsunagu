@@ -92,7 +92,7 @@ func (r *Resolver) persistSupportsLatest(ctx context.Context, ext sqlcgen.Extens
 	return r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 }
 
-func groupLoadedExtensionsByPackage(loaded []*sandboxv1.Extension) map[string][]*sandboxv1.Extension {
+func groupLoadedExtensionsByRuntimeID(loaded []*sandboxv1.Extension) map[string][]*sandboxv1.Extension {
 	grouped := make(map[string][]*sandboxv1.Extension)
 	for _, item := range loaded {
 		if item == nil || item.GetId() == "" || item.GetSourceId() == 0 {
@@ -156,7 +156,7 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 		}
 		loadable = append(loadable, ext)
 		requests = append(requests, &sandboxv1.ExtensionToLoad{
-			ExtensionId: ext.PackageName,
+			ExtensionId: runtimeExtensionBaseID(ext),
 			JarPath:     ext.JarPath.String,
 			ContentType: sandbox.ContentTypeToProto(ext.ContentType),
 			Lang:        ext.Lang,
@@ -178,9 +178,9 @@ func (r *Resolver) loadInstalledExtensionVariants(ctx context.Context, client *s
 		r.ClearExtensionVariantsAttempted(ids)
 		return err
 	}
-	byPackage := groupLoadedExtensionsByPackage(loaded.GetExtensions())
+	byRuntimeID := groupLoadedExtensionsByRuntimeID(loaded.GetExtensions())
 	for _, ext := range loadable {
-		items := byPackage[ext.PackageName]
+		items := byRuntimeID[runtimeExtensionBaseID(ext)]
 		if len(items) == 0 {
 			continue
 		}
