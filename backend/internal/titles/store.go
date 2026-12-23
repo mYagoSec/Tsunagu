@@ -168,11 +168,38 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 		existing, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
 			ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 		})
+		if errors.Is(err, sql.ErrNoRows) {
+			existing, err = q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
+				PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+			})
+		}
 		switch {
 		case err == nil && existing.MediaID == mediaID:
+			if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != l.Extension.ID {
+				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
+					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+					Title: l.Title, CoverUrl: nullString(l.CoverURL), Description: nullString(l.Description),
+					Status: nullString(l.Status), Author: nullString(l.Author), Artist: nullString(l.Artist),
+					LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+					ID: existing.ID,
+				})
+				if err != nil { return err }
+			}
 			src = existing
 			return nil
 		case err == nil:
+			if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != l.Extension.ID {
+				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
+					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+					Title: l.Title, CoverUrl: nullString(l.CoverURL), Description: nullString(l.Description),
+					Status: nullString(l.Status), Author: nullString(l.Author), Artist: nullString(l.Artist),
+					LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+					ID: existing.ID,
+				})
+				if err != nil { return err }
+			}
 			if err := merge(ctx, tx, mediaID, existing.MediaID, force); err != nil {
 				return err
 			}
