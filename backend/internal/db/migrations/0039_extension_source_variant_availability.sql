@@ -37,3 +37,21 @@ BEGIN
         available = TRUE,
         updated_at = CURRENT_TIMESTAMP;
 END;
+
+
+-- An upsert of a previously known variant is an UPDATE, not an INSERT. Re-link
+-- retained media sources when the repository/extension publishes that variant again.
+CREATE TRIGGER extension_source_variant_relink_update
+AFTER UPDATE OF extension_id, available ON extension_source_variants
+WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE
+BEGIN
+    UPDATE media_sources
+    SET extension_id = NEW.extension_id,
+        extension_name = NEW.name,
+        package_name = NEW.package_name,
+        extension_removed_at = NULL
+    WHERE kind = 'extension'
+      AND package_name = NEW.package_name
+      AND legacy_source_id = NEW.source_id
+      AND (extension_id IS NULL OR extension_id = NEW.extension_id);
+END;
