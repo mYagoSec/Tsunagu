@@ -44,10 +44,20 @@ RETURNING *;
 
 SELECT * FROM media WHERE id = ?;
 
--- name: GetMediaBySource :one
+-- name: GetMediaByExtensionID :one
 -- Resolve through the selected local extension row, not its APK-declared package name.
 SELECT m.* FROM media m JOIN media_sources s ON s.media_id = m.id
 WHERE s.kind = 'extension' AND s.extension_id = ? AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1;
+
+-- name: GetMediaBySource :one
+-- Legacy package/source lookup retained for imports and old backup callers.
+SELECT m.* FROM media m JOIN media_sources s ON s.media_id = m.id
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
               WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
