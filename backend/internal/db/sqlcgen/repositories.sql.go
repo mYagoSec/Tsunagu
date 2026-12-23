@@ -37,7 +37,7 @@ func (q *Queries) CreateRepository(ctx context.Context, arg CreateRepositoryPara
 }
 
 const deleteRepository = `-- name: DeleteRepository :exec
-DELETE FROM repositories WHERE id = ?
+UPDATE repositories SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP) WHERE id = ? AND index_url != 'local:sideload'
 `
 
 func (q *Queries) DeleteRepository(ctx context.Context, id int64) error {
@@ -46,7 +46,7 @@ func (q *Queries) DeleteRepository(ctx context.Context, id int64) error {
 }
 
 const getRepository = `-- name: GetRepository :one
-SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE id = ?
+SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE id = ? AND archived_at IS NULL
 `
 
 func (q *Queries) GetRepository(ctx context.Context, id int64) (Repository, error) {
@@ -82,7 +82,7 @@ func (q *Queries) GetRepositoryByURL(ctx context.Context, indexUrl string) (Repo
 }
 
 const listRepositories = `-- name: ListRepositories :many
-SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories ORDER BY added_at
+SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE archived_at IS NULL ORDER BY added_at
 `
 
 func (q *Queries) ListRepositories(ctx context.Context) ([]Repository, error) {
@@ -125,7 +125,7 @@ func (q *Queries) TouchRepositorySync(ctx context.Context, id int64) error {
 }
 
 const updateRepositoryName = `-- name: UpdateRepositoryName :one
-UPDATE repositories SET name = ? WHERE id = ?
+UPDATE repositories SET name = ? WHERE id = ? AND archived_at IS NULL
 RETURNING id, index_url, name, content_type, added_at, last_synced_at
 `
 
