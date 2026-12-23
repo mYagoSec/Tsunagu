@@ -387,6 +387,18 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatalf("reinserting repository A variant did not restore its source: %+v", got)
 	}
 
+	// Updating the default Source ID changes preference only inside its owning repository.
+	mustExec(t, conn, "UPDATE extensions SET source_id = 202 WHERE id = 21")
+	if scalar[bool](t, conn, "SELECT is_preferred FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101", wantA) {
+		t.Fatal("previous default variant in repository A stayed preferred")
+	}
+	if !scalar[bool](t, conn, "SELECT is_preferred FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 202", wantA) {
+		t.Fatal("new default variant in repository A was not preferred")
+	}
+	if !scalar[bool](t, conn, "SELECT is_preferred FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101", wantB) {
+		t.Fatal("changing repository A preference changed repository B")
+	}
+
 	// The composite identity permits the same package and Source ID in another repo,
 	// while still rejecting duplicates inside one repo.
 	if _, err := conn.Exec(`INSERT INTO extensions
