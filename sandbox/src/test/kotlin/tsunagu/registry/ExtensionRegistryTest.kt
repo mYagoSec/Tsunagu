@@ -49,15 +49,15 @@ class ExtensionRegistryTest {
 
             var firstSource: FakeSource? = null
             var secondSource: FakeSource? = null
-            registry.acquire("runtime-first").use { lease ->
-                assertNotNull(lease)
+            val firstLease = assertNotNull(registry.acquire("runtime-first"))
+            firstLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
                 assertEquals("runtime-first", lease.extension.runtimeId)
                 firstSource = lease.extension.source as FakeSource
                 assertEquals("first", firstSource!!.marker)
             }
-            registry.acquire("runtime-second").use { lease ->
-                assertNotNull(lease)
+            val secondLease = assertNotNull(registry.acquire("runtime-second"))
+            secondLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
                 assertEquals("runtime-second", lease.extension.runtimeId)
                 secondSource = lease.extension.source as FakeSource
@@ -69,8 +69,8 @@ class ExtensionRegistryTest {
             assertTrue(firstSource!!.closed, "uninstall should close only the selected runtime")
             assertFalse(secondSource!!.closed, "the other runtime sharing its package must stay alive")
             assertNull(registry.acquire("runtime-first"))
-            registry.acquire("runtime-second").use { lease ->
-                assertNotNull(lease)
+            val remainingLease = assertNotNull(registry.acquire("runtime-second"))
+            remainingLease.use { lease ->
                 assertEquals("second", (lease.extension.source as FakeSource).marker)
             }
         } finally {
@@ -88,13 +88,13 @@ class ExtensionRegistryTest {
 
         try {
             registry.loadAll()
-            registry.acquire("runtime-first").use { lease ->
-                assertNotNull(lease)
+            val firstLease = assertNotNull(registry.acquire("runtime-first"))
+            firstLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
                 assertEquals("first", (lease.extension.source as FakeSource).marker)
             }
-            registry.acquire("runtime-second").use { lease ->
-                assertNotNull(lease)
+            val secondLease = assertNotNull(registry.acquire("runtime-second"))
+            secondLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
                 assertEquals("second", (lease.extension.source as FakeSource).marker)
             }
