@@ -78,7 +78,6 @@ func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionS
 			available = TRUE,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE extension_source_variants.repository_key IS NULL
-		   OR excluded.repository_key IS NULL
 		   OR extension_source_variants.repository_key = excluded.repository_key
 	`, v.PackageName, v.SourceID, v.ExtensionID, v.ExtensionID, v.PackageName,
 		v.Name, v.Lang, v.IconUrl, v.ContentType, v.SupportsLatest, v.BaseUrl, v.IsPreferred,

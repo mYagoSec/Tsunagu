@@ -49,7 +49,6 @@ WHERE s.kind = 'extension'
       FROM extensions candidate
       JOIN repositories r ON r.id = candidate.repository_id
       WHERE candidate.package_name = s.package_name
-        AND r.repository_key IS NOT NULL
         AND (r.index_url != 'local:sideload' OR candidate.apk_url = '')
   )
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0

@@ -79,7 +79,8 @@ BEGIN
             JOIN repositories r ON r.id = e.repository_id
             WHERE e.id = NEW.extension_id
               AND e.package_name = NEW.package_name
-              AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+              AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
         )),
         repository_name = COALESCE(repository_name, (
             SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
@@ -87,7 +88,8 @@ BEGIN
             JOIN repositories r ON r.id = e.repository_id
             WHERE e.id = NEW.extension_id
               AND e.package_name = NEW.package_name
-              AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+              AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
         ))
     WHERE id = NEW.id
       AND EXISTS (
@@ -96,7 +98,8 @@ BEGIN
           JOIN repositories r ON r.id = e.repository_id
           WHERE e.id = NEW.extension_id
             AND e.package_name = NEW.package_name
-            AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+            AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
       );
 END;
 
@@ -114,7 +117,8 @@ BEGIN
             JOIN repositories r ON r.id = e.repository_id
             WHERE e.id = NEW.extension_id
               AND e.package_name = NEW.package_name
-              AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+              AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
         )),
         repository_name = COALESCE(repository_name, (
             SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
@@ -122,7 +126,8 @@ BEGIN
             JOIN repositories r ON r.id = e.repository_id
             WHERE e.id = NEW.extension_id
               AND e.package_name = NEW.package_name
-              AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+              AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
         ))
     WHERE id = NEW.id
       AND EXISTS (
@@ -131,7 +136,8 @@ BEGIN
           JOIN repositories r ON r.id = e.repository_id
           WHERE e.id = NEW.extension_id
             AND e.package_name = NEW.package_name
-            AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+            AND r.repository_key IS NOT NULL
+AND (r.index_url != 'local:sideload' OR e.apk_url = '')
       );
 END;
 
@@ -145,7 +151,7 @@ WHEN NEW.extension_id IS NOT NULL AND NEW.package_name != ''
      JOIN repositories r ON r.id = owner.repository_id
      WHERE owner.id = NEW.extension_id
        AND owner.package_name = NEW.package_name
-       AND r.repository_key = NEW.repository_key
+       AND r.repository_key IS NEW.repository_key
        AND (r.index_url != 'local:sideload' OR owner.apk_url = '')
  )
 BEGIN
@@ -192,7 +198,7 @@ WHEN NEW.extension_id IS NOT NULL
      JOIN repositories r ON r.id = owner.repository_id
      WHERE owner.id = NEW.extension_id
        AND owner.package_name = NEW.package_name
-       AND r.repository_key = NEW.repository_key
+       AND r.repository_key IS NEW.repository_key
        AND (r.index_url != 'local:sideload' OR owner.apk_url = '')
  )
 BEGIN
@@ -261,7 +267,6 @@ BEGIN
         is_preferred = TRUE,
         updated_at = CURRENT_TIMESTAMP
     WHERE extension_source_variants.repository_key IS NULL
-       OR excluded.repository_key IS NULL
        OR extension_source_variants.repository_key = excluded.repository_key;
 END;
 
@@ -297,7 +302,6 @@ BEGIN
         is_preferred = TRUE,
         updated_at = CURRENT_TIMESTAMP
     WHERE extension_source_variants.repository_key IS NULL
-       OR excluded.repository_key IS NULL
        OR extension_source_variants.repository_key = excluded.repository_key;
 END;
 
@@ -331,7 +335,6 @@ BEGIN
           SELECT 1
           FROM repositories owner_repo
           WHERE owner_repo.id = NEW.repository_id
-            AND owner_repo.repository_key IS NOT NULL
             AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
       )
       AND (
@@ -386,7 +389,6 @@ BEGIN
           SELECT 1
           FROM repositories owner_repo
           WHERE owner_repo.id = NEW.repository_id
-            AND owner_repo.repository_key IS NOT NULL
             AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
       )
       AND (
