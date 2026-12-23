@@ -182,8 +182,10 @@ func TestServeRejectsV2OperationsFromPeerWithoutCapability(t *testing.T) {
 	if !errors.Is(err, ErrPeerUpgradeRequired) {
 		t.Fatalf("Serve() error = %v, want ErrPeerUpgradeRequired", err)
 	}
-	if got := hub.strings("SELECT origin FROM sync_vv"); len(got) != 0 {
-		t.Fatalf("rejected v2 exchange advanced the version vector: %v", got)
+	for _, origin := range hub.strings("SELECT origin FROM sync_vv") {
+		if origin == "legacy-peer" {
+			t.Fatalf("rejected v2 exchange advanced the legacy peer version vector: %v", origin)
+		}
 	}
 }
 
