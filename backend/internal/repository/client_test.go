@@ -273,3 +273,27 @@ func TestNovelToParsedExtensionsNormalizesPortugueseLanguage(t *testing.T) {
 		t.Errorf("Portuguese plugin metadata was not preserved: %+v", parsed[0])
 	}
 }
+
+
+func TestDownloadExtensionFileUsesDistinctLocalArtifactKeys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("jar"))
+	}))
+	defer srv.Close()
+
+	cache := t.TempDir()
+	first, err := DownloadExtensionFile(cache, "ext-42", "1.0", srv.URL, "jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := DownloadExtensionFile(cache, "ext-91", "1.0", srv.URL, "jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("two local extension rows shared one artifact path: %q", first)
+	}
+	if filepath.Base(first) != "ext-42-1.0.jar" || filepath.Base(second) != "ext-91-1.0.jar" {
+		t.Fatalf("unexpected artifact paths: %q, %q", first, second)
+	}
+}
