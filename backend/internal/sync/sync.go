@@ -34,7 +34,8 @@ type Syncer struct {
 	cacheDir string
 	mediaDir string
 
-	installMu sync.Mutex
+	installMu       sync.Mutex
+	repositoryAddMu sync.Mutex
 	locks     map[string]*sync.Mutex // one per local extension row
 	fetches   singleflight.Group
 	// chapterFetches coalesces the background ensure started by Media with an
@@ -370,7 +371,42 @@ func (s *Syncer) lockFor(packageName string) *sync.Mutex {
 	return l
 }
 
+var ErrAmbiguousRepositoryIdentity = errors.New("multiple repositories share the same canonical identity")
+
+// findRepositoryByIdentity matches a remote index URL using the stable repository
+// identity helper. Local namespaces such as Sideloaded are deliberately excluded.
+func findRepositoryByIdentity(indexURL string, repositories []sqlcgen.Repository) (sqlcgen.Repository, bool, error) {
+	key, err := repository.RepositoryIdentityKey(indexURL)
+	if err != nil {
+		return sqlcgen.Repository{}, false, fmt.Errorf("canonicalize repository URL: %w", err)
+	}
+	var match sqlcgen.Repository
+	found := false
+	for _, candidate := range repositories {
+		if strings.HasPrefix(candidate.IndexUrl, "local:") {
+			continue
+		}
+		candidateKey, err := repository.RepositoryIdentityKey(candidate.IndexUrl)
+		if err != nil {
+			return sqlcgen.Repository{}, false, fmt.Errorf("canonicalize saved repository %d URL: %w", candidate.ID, err)
+		}
+		if candidateKey != key {
+			continue
+		}
+		if found {
+			return sqlcgen.Repository{}, false, fmt.Errorf("%w: %q", ErrAmbiguousRepositoryIdentity, indexURL)
+		}
+		match = candidate
+		found = true
+	}
+	return match, found, nil
+}
+
 func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string) (sqlcgen.Repository, error) {
+	// Validate the URL before spending time fetching its index.
+	if _, err := repository.RepositoryIdentityKey(indexURL); err != nil {
+		return sqlcgen.Repository{}, fmt.Errorf("invalid repository URL: %w", err)
+	}
 	parsed, err := repository.FetchIndex(indexURL)
 	if err != nil {
 		return sqlcgen.Repository{}, err
@@ -389,8 +425,20 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 		name = repository.DeriveRepoName(indexURL)
 	}
 
-	repo, err := s.q.GetRepositoryByURL(ctx, indexURL)
+	// Serialize the check-and-create sequence inside this server process so two
+	// simultaneous adds of URL aliases cannot create duplicate repository rows.
+	s.repositoryAddMu.Lock()
+	defer s.repositoryAddMu.Unlock()
+
+	repositories, err := s.q.ListRepositories(ctx)
 	if err != nil {
+		return sqlcgen.Repository{}, fmt.Errorf("list repositories before add: %w", err)
+	}
+	repo, found, err := findRepositoryByIdentity(indexURL, repositories)
+	if err != nil {
+		return sqlcgen.Repository{}, err
+	}
+	if !found {
 		repo, err = s.q.CreateRepository(ctx, sqlcgen.CreateRepositoryParams{
 			IndexUrl:    indexURL,
 			Name:        nullString(name),
