@@ -100,8 +100,14 @@ func uniqueExtensionIDForPackageName(packageName string, ids []int64) (int64, er
 // GetExtensionByPackageName is a legacy compatibility lookup. It succeeds only
 // when the package identifies exactly one local extension row. New callers should
 // address extensions by ID so duplicate package names across repositories remain safe.
-func (s *Syncer) GetExtensionByPackageName(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+// ResolveUniqueExtensionByPackageName is the shared, ambiguity-safe compatibility
+// lookup for APIs that still accept packageName. New callers should use the local
+// extension ID. The ID probe and row load share one SQLite transaction snapshot.
+func ResolveUniqueExtensionByPackageName(ctx context.Context, database *sql.DB, queries *sqlcgen.Queries, packageName string) (sqlcgen.Extension, error) {
+	if database == nil || queries == nil {
+		return sqlcgen.Extension{}, errors.New("extension package lookup requires a database and query set")
+	}
+	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("begin extension package lookup: %w", err)
 	}
@@ -136,7 +142,7 @@ func (s *Syncer) GetExtensionByPackageName(ctx context.Context, packageName stri
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
-	ext, err := s.q.WithTx(tx).GetExtension(ctx, id)
+	ext, err := queries.WithTx(tx).GetExtension(ctx, id)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("load extension %d for package %q: %w", id, packageName, err)
 	}
@@ -144,6 +150,12 @@ func (s *Syncer) GetExtensionByPackageName(ctx context.Context, packageName stri
 		return sqlcgen.Extension{}, fmt.Errorf("commit extension package lookup %q: %w", packageName, err)
 	}
 	return ext, nil
+}
+
+// GetExtensionByPackageName preserves the legacy Syncer API while refusing
+// to choose an arbitrary owner once two repositories expose the same package.
+func (s *Syncer) GetExtensionByPackageName(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
+	return ResolveUniqueExtensionByPackageName(ctx, s.db, s.q, packageName)
 }
 
 type LibraryUpdateProgress struct {
