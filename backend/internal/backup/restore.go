@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"tsunagu/backend/internal/repository"
+
 	tdb "tsunagu/backend/internal/db"
 )
 
@@ -183,9 +185,14 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		}
 	}
 
-	// Titles point at extensions by row ID, which differ between devices; remember them by package.
+	// Titles point at extensions by row ID, which differ between devices. Preserve the
+	// repository identity too, so restore never reattaches a title to another index that
+	// happens to publish the same APK package name.
 	exec(`CREATE TEMP TABLE restore_media_ext AS
-		SELECT m.id AS media_id, e.package_name FROM media m JOIN extensions e ON e.id = m.extension_id`)
+		SELECT m.id AS media_id, e.package_name, r.repository_key
+		FROM media m
+		JOIN extensions e ON e.id = m.extension_id
+		JOIN repositories r ON r.id = e.repository_id`)
 	// SELECT * would include generated columns such as extensions.needs_update, which can't be inserted.
 	copyTable := func(table string) {
 		if err != nil {
@@ -218,20 +225,31 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		exec(`DELETE FROM repositories`)
 		copyTable("repositories")
 		copyTable("extensions")
-		exec(`INSERT INTO repositories (index_url, name, content_type, added_at, last_synced_at)
-			SELECT index_url, name, content_type, added_at, last_synced_at FROM restore_repos s
-			WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.index_url = s.index_url)
-			  AND s.id IN (SELECT repository_id FROM restore_exts
-			               WHERE package_name IN (SELECT package_name FROM restore_media_ext))`)
+		exec(`INSERT INTO repositories
+			(index_url, name, content_type, added_at, last_synced_at, repository_key, archived_at)
+			SELECT s.index_url, s.name, s.content_type, s.added_at, s.last_synced_at, s.repository_key, s.archived_at
+			FROM restore_repos s
+			WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.repository_key = s.repository_key)
+			  AND EXISTS (
+				SELECT 1 FROM restore_exts e
+				JOIN restore_media_ext m ON m.repository_key = s.repository_key AND m.package_name = e.package_name
+				WHERE e.repository_id = s.id
+			  )`)
 		exec(`INSERT INTO extensions (repository_id, package_name, name, version, content_type, lang, icon_url,
 				apk_url, jar_url, installed, enabled, discovered_at, is_nsfw, supports_latest, source_id, base_url)
 			SELECT r.id, s.package_name, s.name, s.version, s.content_type, s.lang, s.icon_url,
 				s.apk_url, s.jar_url, FALSE, s.enabled, s.discovered_at, s.is_nsfw, s.supports_latest, s.source_id, s.base_url
 			FROM restore_exts s
 			JOIN restore_repos sr ON sr.id = s.repository_id
-			JOIN repositories r ON r.index_url = sr.index_url
-			WHERE s.package_name IN (SELECT package_name FROM restore_media_ext)
-			  AND NOT EXISTS (SELECT 1 FROM extensions e WHERE e.package_name = s.package_name)`)
+			JOIN repositories r ON r.repository_key = sr.repository_key
+			WHERE EXISTS (
+				SELECT 1 FROM restore_media_ext m
+				WHERE m.repository_key = sr.repository_key AND m.package_name = s.package_name
+			)
+			  AND NOT EXISTS (
+				SELECT 1 FROM extensions e
+				WHERE e.repository_id = r.id AND e.package_name = s.package_name
+			  )`)
 		exec(`DROP TABLE restore_repos`)
 		exec(`DROP TABLE restore_exts`)
 	} else {
@@ -240,7 +258,12 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		exec(`UPDATE extensions SET installed = FALSE, installed_at = NULL, jar_path = NULL, icon_local_path = NULL`)
 	}
 	exec(`UPDATE media SET extension_id = (
-			SELECT e.id FROM extensions e JOIN restore_media_ext r ON r.package_name = e.package_name
+			SELECT e.id
+			FROM extensions e
+			JOIN repositories repo ON repo.id = e.repository_id
+			JOIN restore_media_ext r
+			  ON r.repository_key = repo.repository_key
+			 AND r.package_name = e.package_name
 			WHERE r.media_id = media.id)
 		WHERE id IN (SELECT media_id FROM restore_media_ext)`)
 	exec(`DROP TABLE restore_media_ext`)
