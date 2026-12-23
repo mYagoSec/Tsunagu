@@ -253,7 +253,7 @@ func TestImportDBInBatches(t *testing.T) {
 	var relinkedPackage string
 	var relinkedExtensionID, relinkedLegacyID sql.NullInt64
 	var relinkedRemoved sql.NullTime
-	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id, extension_relinkedRemoved_at
+	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id, extension_removed_at
 		FROM media_sources WHERE media_id = ?`, mediaID).
 		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID, &relinkedRemoved); err != nil {
 		t.Fatal(err)
