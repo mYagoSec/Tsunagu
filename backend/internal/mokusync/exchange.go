@@ -23,7 +23,8 @@ type ExchangeRequest struct {
 	WaitMillis int64 `json:"wait,omitempty"`
 	// Port is the caller's own sync port, so the receiver can dial it back at its current address.
 	Port int             `json:"port,omitempty"`
-	Seen map[string]Seen `json:"seen,omitempty"`
+	Seen         map[string]Seen `json:"seen,omitempty"`
+	Capabilities []string       `json:"capabilities,omitempty"`
 }
 
 // Seen is what a device last said it holds, and when.
@@ -79,13 +80,24 @@ func (e *Engine) Serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	resp := ExchangeResponse{Node: e.node, Name: e.Name()}
 	err := e.write(ctx, "serve_exchange", func(tx *sql.Tx) error {
+		// Capture first so capability checks include local changes waiting in sync_dirty.
+		if _, err := e.capture(ctx, tx); err != nil {
+			return err
+		}
+		outgoing, _, err := opsSince(ctx, tx, req.VV, batchLimit)
+		if err != nil {
+			return err
+		}
+		if err := requireSyncCapabilities(req.Capabilities, req.Ops, outgoing); err != nil {
+			return err
+		}
 		mine, err := versionVector(ctx, tx)
 		if err != nil {
 			return err
 		}
 		// The caller's ops are a complete delta only if nothing it assumed we had has gone missing.
 		complete := req.Complete && !mine.Lacks(req.Base)
-		if err := e.apply(ctx, tx, req.Ops); err != nil {
+		if err := e.applyCaptured(ctx, tx, req.Ops); err != nil {
 			return err
 		}
 		if err := e.mergeSeen(ctx, tx, req.Node, req.VV, req.Seen); err != nil {
@@ -138,12 +150,15 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if err != nil {
 			return err
 		}
+		if err := requirePeerCapabilities(ctx, peer, ops); err != nil {
+			return err
+		}
 		seen, err := e.seenMatrix(ctx, e.db)
 		if err != nil {
 			return err
 		}
 		req := ExchangeRequest{Node: e.node, Name: e.Name(), VV: mine, Base: known, Ops: ops, Complete: !more,
-			Port: int(e.syncPort.Load()), Seen: seen}
+			Port: int(e.syncPort.Load()), Seen: seen, Capabilities: supportedSyncCapabilities()}
 		if round == 0 {
 			req.WaitMillis = wait.Milliseconds()
 		}
@@ -214,6 +229,8 @@ func savePeer(ctx context.Context, tx *sql.Tx, node, name string, vv VersionVect
 
 // LocalPeer connects two engines in one process; tests and same-host setups use it.
 type LocalPeer struct{ E *Engine }
+
+func (p LocalPeer) Hello(context.Context) (PeerHello, error) { return p.E.Hello(), nil }
 
 func (p LocalPeer) Exchange(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	// A JSON round trip keeps in-process syncs honest about what crosses the wire.
