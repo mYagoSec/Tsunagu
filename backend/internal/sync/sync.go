@@ -410,11 +410,17 @@ func (s *Syncer) ensureRepository(ctx context.Context, indexURL, name, contentTy
 	`, key).Scan(&repo.ID, &repo.IndexUrl, &repo.Name, &repo.ContentType, &repo.AddedAt, &repo.LastSyncedAt)
 	switch {
 	case err == nil:
+		// Userinfo is intentionally excluded from identity, so refresh the stored
+		// URL to retain updated credentials while preserving the same repository key.
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE repositories SET archived_at = NULL WHERE id = ?
-		`, repo.ID); err != nil {
+			UPDATE repositories
+			SET index_url = ?, content_type = ?, archived_at = NULL
+			WHERE id = ?
+		`, indexURL, contentType, repo.ID); err != nil {
 			return sqlcgen.Repository{}, fmt.Errorf("reactivate repository %d: %w", repo.ID, err)
 		}
+		repo.IndexUrl = indexURL
+		repo.ContentType = contentType
 	case errors.Is(err, sql.ErrNoRows):
 		err = tx.QueryRowContext(ctx, `
 			INSERT INTO repositories (index_url, name, content_type, repository_key)
