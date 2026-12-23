@@ -108,6 +108,6 @@ SELECT s.id, s.media_id, s.kind, s.extension_id,
 FROM media_sources s
 LEFT JOIN extensions e ON e.id = s.extension_id
 LEFT JOIN extension_source_variants v
-  ON v.package_name = s.package_name AND v.source_id = s.legacy_source_id
+  ON v.extension_id = s.extension_id AND v.source_id = s.legacy_source_id
 WHERE s.media_id IN (sqlc.slice('media_ids'))
 ORDER BY s.media_id, s.priority;
