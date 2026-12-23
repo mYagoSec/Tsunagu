@@ -368,3 +368,16 @@ A migration 0041 só persiste a identidade dos repositórios e o archive. extens
 7. Runtime: runtimeExtensionBaseID/sandboxExtensionID continuam derivados do ID numérico SQLite ext-{id}; runtime_id UUID ainda não está no schema real. Integrar no backend, arquivo/cache/locks/RPC e ExtensionRegistry antes de remover a constraint global.
 
 **Gate:** a fundação 0041/archive está aprovada, mas duplicidade de packageName continua bloqueada. Manter supportedSyncCapabilities() vazio. Não emitir Setup nem aplicar migration composta até os contratos acima e os testes sintéticos completos passarem.
+
+
+## 19. Restore de backup alinhado à identidade canônica (23/12/2026)
+
+- restore_media_ext agora captura packageName e repository_key a partir da relação verificável media.extension_id → extensions.repository_id → repositories.
+- Ao adotar o backup, repositories do dispositivo atual são copiados com sua chave já migrada. Repositórios do backup só são reintroduzidos se a chave canônica não existir, e o insert inclui repository_key/archived_at.
+- Extensões do backup mapeiam ao registro local por repository_key, não por igualdade textual de index_url. O index_url atual (incluindo credenciais) do dispositivo não é substituído por uma URL antiga do backup.
+- media.extension_id é reconstruído priorizando a combinação repository_key + packageName. Enquanto a constraint global UNIQUE(package_name) ainda existe, um fallback legado pode usar packageName se ele identificar exatamente uma linha; se houver duplicidade sem correspondência de chave, extension_id fica sem atribuição.
+- O código de restore mantém NOT EXISTS global(package_name) para o schema 0041 atual. Ao migrar extensions para UNIQUE(repository_id, package_name), essa condição precisa ser estreitada ao repositório exato; o fallback legado deve continuar recusando packageName ambíguo.
+- Testes cobrem reuso de repositório com URL textual diferente, credenciais atuais, IDs/estado local preservados, remapeamento de títulos e repositórios com repository_key não nula.
+- CI do commit 9ca8a7de6114d9273a47c00f697c13e98f2b2dcf: push 51372554537 e PR 51372567750 concluíram success em backend build/vet/test, sandbox Gradle e cross-compile.
+
+**Limite:** o restore agora respeita a base 0041; não implementa ainda restore composto completo para múltiplas extensões de mesmo package em repositórios diferentes (depende de 0042). supportedSyncCapabilities() segue vazio.
