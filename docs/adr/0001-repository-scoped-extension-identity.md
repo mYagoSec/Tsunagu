@@ -381,3 +381,15 @@ A migration 0041 só persiste a identidade dos repositórios e o archive. extens
 - CI do commit 9ca8a7de6114d9273a47c00f697c13e98f2b2dcf: push 51372554537 e PR 51372567750 concluíram success em backend build/vet/test, sandbox Gradle e cross-compile.
 
 **Limite:** o restore agora respeita a base 0041; não implementa ainda restore composto completo para múltiplas extensões de mesmo package em repositórios diferentes (depende de 0042). supportedSyncCapabilities() segue vazio.
+
+
+## 20. Ownership consistente nas variantes e fontes projetadas (23/12/2026)
+
+- `ListSourcesOfTitles` valida que `extensions.package_name` corresponde a `media_sources.package_name`; a variante também deve ter o mesmo package. Para fonte sem `extension_id`, só é permitido o fallback quando há uma única extensão com aquele package e a variante aponta para a mesma linha. Ambiguidade ou divergência não duplica a fonte nem reutiliza idioma/ícone de outra origem.
+- `ListExtensionSourceVariants`, `GetExtensionSourceVariantByExtensionID` e `MarkExtensionSourceVariantsUnavailableByExtensionID` verificam a correspondência entre ID local e package. Uma variante inconsistente não é exibida nem modificada como se pertencesse à extensão.
+- `UpsertExtensionSourceVariant` faz o owner check em `INSERT ... SELECT`, evitando uma consulta adicional por variante. ID/package divergentes retornam `ErrExtensionSourceVariantOwnerMismatch` e não gravam.
+- Os métodos legados por package/source continuam sem selecionar ou modificar arbitrariamente variantes quando packageName é ambíguo. Os testes sintéticos cobrem package duplicado em dois repositórios, variante inconsistente, fallback sem provenance, escrita inválida e caminho válido.
+- Código no HEAD `a6212fded9244b92cdf14319cef5eee819d8879f`. Push `51405398131` e PR `51405408492`: backend build/vet/test e Gradle success; cross-compile ainda in_progress na última consulta. Não declarar CI integral verde antes da conclusão dos dois.
+- Limite: a tabela `extensions` ainda tem `UNIQUE(package_name)`; variants ainda usam PK global `(package_name, source_id)`. Nenhuma duplicidade foi liberada, nenhuma 0042 criada/aplicada, capability Sync V2 vazia, sem Setup/merge ou acesso aos dados reais do Suwayomi.
+
+Próximo passo após o CI: persistir repository_key em variants/media_sources e migrar consultas, triggers, titles/aliases, restore e runtime_id para identidade composta em um bloco integrado. Só então preparar rebuild 0042 em SQLite sintético.
