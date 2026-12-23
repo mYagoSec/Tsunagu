@@ -41,6 +41,7 @@ END;
 
 -- An upsert of a previously known variant is an UPDATE, not an INSERT. Re-link
 -- retained media sources when the repository/extension publishes that variant again.
+DROP TRIGGER IF EXISTS extension_source_variant_relink_update;
 CREATE TRIGGER extension_source_variant_relink_update
 AFTER UPDATE OF extension_id, available ON extension_source_variants
 WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE
