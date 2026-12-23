@@ -3,11 +3,13 @@ package sync
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/repository"
 	"tsunagu/backend/internal/repository"
 )
 
@@ -229,5 +231,46 @@ func TestSyncFetchedRepositorySkipsOldCredentialsAfterCanonicalReactivation(t *t
 	}
 	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM extensions WHERE repository_id = ?", first.ID); count != 0 {
 		t.Fatalf("stale credential fetch inserted %d extension rows", count)
+	}
+}
+
+
+func TestApplyRepoIndexDoesNotWriteAfterArchiveAndWorksAfterReactivation(t *testing.T) {
+	s, conn := newRepositoryTestSyncer(t)
+	ctx := context.Background()
+	repo, err := s.ensureRepository(ctx, "https://sync.example/index.min.json", "Sync", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRepository(ctx, repo.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	index := []repository.ParsedExtension{{
+		PackageName: "org.example.archived.sync",
+		Name: "Archived Sync Extension",
+		VersionName: "1.0",
+		Lang: "en",
+		ApkURL: "https://sync.example/extension.apk",
+	}}
+	if err := s.applyRepoIndex(ctx, repo.ID, index); !errors.Is(err, ErrRepositoryArchived) {
+		t.Fatalf("stale sync apply error = %v, want ErrRepositoryArchived", err)
+	}
+	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM extensions WHERE package_name = 'org.example.archived.sync'"); count != 0 {
+		t.Fatalf("stale sync wrote %d extension rows after archive", count)
+	}
+
+	reactivated, err := s.ensureRepository(ctx, "https://sync.example/index.min.json", "Sync", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reactivated.ID != repo.ID {
+		t.Fatalf("reactivation changed repository ID from %d to %d", repo.ID, reactivated.ID)
+	}
+	if err := s.applyRepoIndex(ctx, reactivated.ID, index); err != nil {
+		t.Fatalf("apply index after reactivation: %v", err)
+	}
+	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM extensions WHERE package_name = 'org.example.archived.sync' AND repository_id = ?", repo.ID); count != 1 {
+		t.Fatalf("reactivated sync wrote %d extension rows, want 1", count)
 	}
 }
