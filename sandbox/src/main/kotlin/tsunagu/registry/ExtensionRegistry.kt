@@ -58,6 +58,9 @@ class ExtensionRegistry(
     private val loadLocks = ConcurrentHashMap<String, Any>()
     private val accessGates = ConcurrentHashMap<String, ExtensionAccessGate>()
 
+    // Injectable only for deterministic registry tests; production always uses ExtensionLoader.
+    internal var extensionLoader: (File) -> LoadedExtension = ExtensionLoader::load
+
     init {
         extensionsDir.mkdirs()
     }
@@ -112,14 +115,14 @@ class ExtensionRegistry(
     internal fun acquire(extensionId: String): ExtensionLease? {
         val separator = extensionId.lastIndexOf('@')
         val requestedSourceId = if (separator > 0) extensionId.substring(separator + 1).toLongOrNull() else null
-        val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
-        if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(packageName)) return null
+        val runtimeId = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
+        if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(runtimeId)) return null
 
         // Retain an existing writer's gate even while it has evicted the old
         // entry; otherwise an acquire could split onto a second independent lock.
         val gate = retainAccessGate(
-            packageName,
-            createIfMissing = extensions.containsKey(packageName) || pendingFiles.containsKey(packageName),
+            runtimeId,
+            createIfMissing = extensions.containsKey(runtimeId) || pendingFiles.containsKey(runtimeId),
         ) ?: return null
         val access = try {
             gate.acquire()
@@ -133,7 +136,7 @@ class ExtensionRegistry(
                 try {
                     access.close()
                 } finally {
-                    releaseAccessGate(packageName, gate)
+                    releaseAccessGate(runtimeId, gate)
                 }
             }
         }
@@ -204,22 +207,20 @@ class ExtensionRegistry(
         val indexStarted = System.nanoTime()
         var indexed = 0
         var failures = 0
-        var maxPeekNanos = 0L
         packaged.forEach { file ->
-            val peekStarted = System.nanoTime()
-            runCatching { ExtensionLoader.peekPackageName(file) }
-                .onSuccess { packageName ->
-                    pendingFiles[packageName] = file
+            val runtimeId = file.nameWithoutExtension
+            runCatching { requireSafeExtensionId(runtimeId) }
+                .onSuccess {
+                    pendingFiles[runtimeId] = file
                     indexed++
                 }
                 .onFailure { failure ->
                     failures++
-                    println("FAILED to peek extension package metadata: ${failure.message}")
+                    println("FAILED to index extension artifact ${file.name}: ${failure.message}")
                 }
-            maxPeekNanos = maxOf(maxPeekNanos, System.nanoTime() - peekStarted)
         }
         println(
-            "sandbox_registry_perf stage=package_index duration_ms=${(System.nanoTime() - indexStarted) / 1_000_000} files=${packaged.size} indexed=$indexed failures=$failures max_file_ms=${maxPeekNanos / 1_000_000}",
+            "sandbox_registry_perf stage=runtime_index duration_ms=${(System.nanoTime() - indexStarted) / 1_000_000} files=${packaged.size} indexed=$indexed failures=$failures",
         )
 
         var indexedNovel = 0
@@ -254,39 +255,36 @@ class ExtensionRegistry(
         }
     }
 
-    private fun load(file: File): LoadedExtension {
-        val extension = ExtensionLoader.load(file)
-        extensions[extension.packageName] = extension
+    private fun load(file: File, runtimeId: String): LoadedExtension {
+        val extension = extensionLoader(file).copy(runtimeId = runtimeId)
+        extensions[runtimeId] = extension
         return extension
     }
 
     private fun get(extensionId: String): LoadedExtension? {
-        // RPC callers may pass packageName@sourceId to address a specific language
-        // variant. Resolve the package first; never use the composite key as a file name.
+        // RPC callers may append @sourceId to address a language variant.
+        // The base ID is always the local runtime ID, never the package declared in the APK.
         val separator = extensionId.lastIndexOf('@')
         val requestedSourceId = if (separator > 0) extensionId.substring(separator + 1).toLongOrNull() else null
-        val packageName = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
+        val runtimeId = if (requestedSourceId != null) extensionId.substring(0, separator) else extensionId
 
-        val loaded = extensions[packageName] ?: run {
-            val pendingFile = pendingFiles[packageName] ?: return null
-            val lock = loadLocks.computeIfAbsent(packageName) { Any() }
+        val loaded = extensions[runtimeId] ?: run {
+            val pendingFile = pendingFiles[runtimeId] ?: return null
+            val lock = loadLocks.computeIfAbsent(runtimeId) { Any() }
             synchronized(lock) {
-                extensions[packageName]?.let { return@synchronized it }
-                if (!pendingFiles.containsKey(packageName)) {
-                    return@synchronized extensions.values.firstOrNull { it.packageName == packageName }
+                extensions[runtimeId]?.let { return@synchronized it }
+                if (!pendingFiles.containsKey(runtimeId)) {
+                    return@synchronized extensions[runtimeId]
                 }
-                val result = runCatching { load(pendingFile) }.getOrElse { e ->
-                    println("FAILED to lazily load extension $packageName: ${e.stackTraceToString()}")
-                    pendingFiles.remove(packageName)
+                val result = runCatching { load(pendingFile, runtimeId) }.getOrElse { e ->
+                    println("FAILED to lazily load runtime extension $runtimeId: ${e.stackTraceToString()}")
+                    pendingFiles.remove(runtimeId)
                     // No pending file remains for this ID, so queued callers can
                     // finish on this lock and future callers must not retain it.
-                    loadLocks.remove(packageName, lock)
+                    loadLocks.remove(runtimeId, lock)
                     return@synchronized null
                 }
-                pendingFiles.remove(packageName)
-                if (result.packageName != packageName) {
-                    println("WARNING: extension file '${pendingFile.name}' declares id '${result.packageName}' (key mismatch, was cataloged as '$packageName')")
-                }
+                pendingFiles.remove(runtimeId)
                 result
             }
         } ?: return null
@@ -319,7 +317,7 @@ class ExtensionRegistry(
             if (!upToDate) {
                 retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
             }
-            block(load(target))
+            block(load(target, extensionId))
         }
     }
 
