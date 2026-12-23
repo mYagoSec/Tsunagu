@@ -178,3 +178,56 @@ func TestUnavailableImportedVariantWithoutPackageIsNotGuessed(t *testing.T) {
 			extensionID, packageName, removedAt)
 	}
 }
+
+func TestExtensionInstallDoesNotGuessPackageLessImportedSource(t *testing.T) {
+	conn, err := Open(filepath.Join(t.TempDir(), "late-extension.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+
+	if _, err := conn.ExecContext(ctx, `INSERT INTO repositories (id, index_url) VALUES (1, 'https://repo.example/index.min.json')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (1, 'Unavailable Source #22002', '/same-entry', 'manga', 'Saved Portuguese work')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO media_sources
+			(id, media_id, kind, extension_id, extension_name, package_name, external_id, title,
+			 priority, extension_removed_at, legacy_source_id)
+		VALUES (10, 1, 'extension', NULL, 'Unavailable Source #22002', '', '/same-entry',
+		        'Saved Portuguese work', 0, CURRENT_TIMESTAMP, 22002)
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Installing an extension with the same numeric source ID is not enough to
+	// recover repository provenance for a package-less imported row.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extensions
+			(id, repository_id, package_name, name, version, content_type, lang, apk_url, installed, source_id)
+		VALUES (1, 1, 'org.example.multilang', 'Example Multi-language', '1', 'manga', 'en',
+		        'https://repo.example/extension.apk', TRUE, 22002)
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	var extensionID sql.NullInt64
+	var packageName string
+	var removedAt sql.NullTime
+	if err := conn.QueryRowContext(ctx, `
+		SELECT extension_id, package_name, extension_removed_at
+		FROM media_sources WHERE id = 10
+	`).Scan(&extensionID, &packageName, &removedAt); err != nil {
+		t.Fatal(err)
+	}
+	if extensionID.Valid || packageName != "" || !removedAt.Valid {
+		t.Fatalf("package-less imported source was guessed during extension install: extension=%+v package=%q removedAt=%+v",
+			extensionID, packageName, removedAt)
+	}
+}
