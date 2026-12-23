@@ -782,7 +782,7 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 	}
 	stageStarted = time.Now()
 	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
-		ExtensionId: ext.PackageName,
+		ExtensionId: runtimeExtensionBaseID(ext),
 		JarPath:     ext.JarPath.String,
 		ContentType: sandbox.ContentTypeToProto(ext.ContentType),
 		Lang:        ext.Lang,
