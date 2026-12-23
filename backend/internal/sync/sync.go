@@ -466,10 +466,7 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 	if err != nil {
 		return sqlcgen.Repository{}, err
 	}
-	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
-		return sqlcgen.Repository{}, err
-	}
-	return s.q.GetRepository(ctx, repo.ID)
+	return s.syncFetchedRepository(ctx, repo, parsed)
 }
 
 func (s *Syncer) applyRepoIndex(ctx context.Context, repoID int64, parsed []repository.ParsedExtension) error {
@@ -547,10 +544,20 @@ func logRepositorySyncPerf(stage string, startedAt time.Time, count, failures in
 }
 
 func (s *Syncer) syncFetchedRepository(ctx context.Context, repo sqlcgen.Repository, parsed []repository.ParsedExtension) (sqlcgen.Repository, error) {
-	if err := s.applyRepoIndex(ctx, repo.ID, parsed); err != nil {
+	// A repository may be archived while its network index is being fetched.
+	// Serialize the final active-state check and SQLite writes with archive/re-add
+	// so a stale fetch can never repopulate a repository after the user removed it.
+	s.repositoryAddMu.Lock()
+	defer s.repositoryAddMu.Unlock()
+
+	active, err := s.q.GetRepository(ctx, repo.ID)
+	if err != nil {
+		return sqlcgen.Repository{}, fmt.Errorf("repository %d is no longer active; skip stale index apply: %w", repo.ID, err)
+	}
+	if err := s.applyRepoIndex(ctx, active.ID, parsed); err != nil {
 		return sqlcgen.Repository{}, err
 	}
-	return s.q.GetRepository(ctx, repo.ID)
+	return s.q.GetRepository(ctx, active.ID)
 }
 
 func (s *Syncer) SyncRepository(ctx context.Context, id int64) (sqlcgen.Repository, error) {
