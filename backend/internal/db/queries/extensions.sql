@@ -41,7 +41,10 @@ UPDATE extensions SET repository_id = sqlc.arg(to_repo) WHERE repository_id = sq
 SELECT * FROM extensions WHERE id = ?;
 
 -- name: GetExtensionByPackageName :one
-SELECT * FROM extensions WHERE package_name = ?;
+-- Legacy direct SQLC callers must never pick an arbitrary owner when repositories share a package.
+SELECT * FROM extensions
+WHERE package_name = ?
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extensions.package_name) = 1;
 
 -- name: ListExtensionsByRepository :many
 SELECT extensions.* FROM extensions
