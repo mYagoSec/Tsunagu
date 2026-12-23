@@ -2,6 +2,7 @@ package db
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"tsunagu/backend/internal/repository"
@@ -54,6 +55,8 @@ func TestRepositoryIdentityFoundationMigrationRollsBackCanonicalCollision(t *tes
 
 	if err := migrate(db); err == nil {
 		t.Fatal("canonical duplicate repository URLs unexpectedly passed migration")
+	} else if !strings.Contains(err.Error(), "repository identity collision") {
+		t.Fatalf("canonical collision diagnostic = %v, want both conflicting row identities", err)
 	}
 	if column := scalar[int](t, db, `SELECT COUNT(*) FROM pragma_table_info('repositories') WHERE name = 'repository_key'`); column != 0 {
 		t.Fatal("failed repository identity migration left repository_key column behind")
