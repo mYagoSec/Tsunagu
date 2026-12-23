@@ -647,14 +647,14 @@ func TestForSourceRelinksImportedUnavailableVariantAfterExtensionInstall(t *test
 	ext := f.exts["src.a"]
 	ext.SourceID = 42002
 
-	// This is the row created by Mihon backup import when the extension was missing:
-	// it retains the original source ID, but has no extension row or package name.
+	// This is the row created by an import after the extension became unavailable.
+	// The package name and source ID survived, so the original source is identifiable.
 	f.exec(`INSERT INTO media (id, extension_name, external_id, content_type, title, added_at)
 		VALUES (9000, 'Unavailable Source #42002', '/same-work', 'manga', 'Saved Work', CURRENT_TIMESTAMP)`)
 	f.exec(`INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title,
 		 priority, extension_removed_at, legacy_source_id)
-		VALUES (9001, 9000, 'extension', NULL, 'Unavailable Source #42002', '', '/same-work',
+		VALUES (9001, 9000, 'extension', NULL, 'Unavailable Source #42002', 'src.a', '/same-work',
 		        'Saved Work', 0, CURRENT_TIMESTAMP, 42002)`)
 
 	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
@@ -683,6 +683,45 @@ func TestForSourceRelinksImportedUnavailableVariantAfterExtensionInstall(t *test
 	}
 	if count := f.int(`SELECT COUNT(*) FROM media WHERE external_id = '/same-work'`); count != 1 {
 		t.Fatalf("library now has %d duplicate media rows for the imported work, want 1", count)
+	}
+}
+
+
+func TestForSourceDoesNotGuessPackageLessImportedSource(t *testing.T) {
+	f := newFixture(t)
+	ext := f.exts["src.a"]
+	ext.SourceID = 42002
+
+	f.exec(`INSERT INTO media (id, extension_name, external_id, content_type, title, added_at)
+		VALUES (9000, 'Unavailable Source #42002', '/same-work', 'manga', 'Saved Work', CURRENT_TIMESTAMP)`)
+	f.exec(`INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title,
+		 priority, extension_removed_at, legacy_source_id)
+		VALUES (9001, 9000, 'extension', NULL, 'Unavailable Source #42002', '', '/same-work',
+		        'Saved Work', 0, CURRENT_TIMESTAMP, 42002)`)
+
+	// A matching numeric source ID is not enough to determine which repository owned
+	// this imported row. Keep it detached and create a source for the selected extension.
+	m, src, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: ext, ExternalID: "/same-work", Title: "Saved Work", WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID == 9000 || src.ID == 9001 {
+		t.Fatalf("package-less imported source was guessed: media=%d source=%d", m.ID, src.ID)
+	}
+	var extensionID sql.NullInt64
+	var packageName string
+	var removedAt sql.NullTime
+	if err := f.db.QueryRowContext(f.ctx,
+		"SELECT extension_id, package_name, extension_removed_at FROM media_sources WHERE id = 9001",
+	).Scan(&extensionID, &packageName, &removedAt); err != nil {
+		t.Fatal(err)
+	}
+	if extensionID.Valid || packageName != "" || !removedAt.Valid {
+		t.Fatalf("ambiguous historical source was modified: extension=%+v package=%q removedAt=%+v",
+			extensionID, packageName, removedAt)
 	}
 }
 
