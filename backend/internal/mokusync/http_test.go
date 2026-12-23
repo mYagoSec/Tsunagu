@@ -1,6 +1,8 @@
 package mokusync
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -108,5 +110,78 @@ func TestUnknownRoutesAreNotFound(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET exchange = %d, want 404", res.StatusCode)
+	}
+}
+
+func TestHelloAnnouncesOnlyImplementedCapabilities(t *testing.T) {
+	hub := newNode(t, "desktop", nil)
+	srv := serve(t, hub)
+	res, err := srv.Client().Get(srv.URL + PeerPrefix + "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got PeerHello
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Node != hub.e.Node() || got.Name != "desktop" || got.ProtocolVersion != syncProtocolVersion {
+		t.Fatalf("hello = %+v, want the local node, name and protocol version", got)
+	}
+	if len(got.Capabilities) != 0 {
+		t.Fatalf("hello advertised capabilities that are not implemented yet: %v", got.Capabilities)
+	}
+}
+
+func TestLegacyHelloDecodesWithoutCapabilities(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"node":"legacy-node"}`))
+	}))
+	defer srv.Close()
+
+	hello, err := (HTTPPeer{Address: srv.URL, Client: srv.Client(), Node: "legacy-node"}).Hello(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hello.Node != "legacy-node" || hello.ProtocolVersion != 0 || len(hello.Capabilities) != 0 {
+		t.Fatalf("legacy hello = %+v, want node only and no capabilities", hello)
+	}
+}
+
+func TestOperationRequiresRepositoryIdentityCapability(t *testing.T) {
+	cases := []struct {
+		name string
+		op   Op
+		want bool
+	}{
+		{name: "legacy source key", op: Op{Kind: KindTitleSource, Field: "eu.example.source\x1f123"}, want: false},
+		{name: "v2 source field", op: Op{Kind: KindTitleSource, Field: syncIdentityV2Prefix + "source"}, want: true},
+		{name: "v2 chapter key", op: Op{Kind: KindChapter, Key: syncIdentityV2Prefix + "chapter"}, want: true},
+		{name: "v2 media key", op: Op{Kind: KindLibrary, Field: syncIdentityV2Prefix + "title"}, want: true},
+		{name: "v2 source order", op: Op{Kind: KindTitleOrder, Value: json.RawMessage("[\"" + syncIdentityV2Prefix + "source\"]")}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := operationUsesRepositorySourceV2(tc.op); got != tc.want {
+				t.Fatalf("operationUsesRepositorySourceV2() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServeRejectsV2OperationsFromPeerWithoutCapability(t *testing.T) {
+	hub := newNode(t, "desktop", nil)
+	_, err := hub.e.Serve(hub.ctx, ExchangeRequest{
+		Node: "legacy-peer",
+		Ops: []Op{{
+			Origin: "legacy-peer", Seq: 1, Clock: "00000000000000000001",
+			Kind: KindTitleSource, Field: syncIdentityV2Prefix + "source", Type: OpAdd,
+		}},
+	})
+	if !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("Serve() error = %v, want ErrPeerUpgradeRequired", err)
+	}
+	if got := hub.strings("SELECT origin FROM sync_vv"); len(got) != 0 {
+		t.Fatalf("rejected v2 exchange advanced the version vector: %v", got)
 	}
 }
