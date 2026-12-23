@@ -22,7 +22,8 @@ func (q *Queries) ClearExtensionIconPaths(ctx context.Context) error {
 
 const countExtensions = `-- name: CountExtensions :one
 SELECT COUNT(*) FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS TEXT) IS NULL OR lang = ?3)
   AND (CAST(?4 AS BOOLEAN) IS NULL OR installed = ?4)
@@ -184,7 +185,8 @@ func (q *Queries) GetExtensionsByIDs(ctx context.Context, ids []int64) ([]Extens
 
 const listExtensionLanguages = `-- name: ListExtensionLanguages :many
 SELECT DISTINCT lang FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS BOOLEAN) IS NULL OR installed = ?3)
   AND (CAST(?4 AS TEXT) IS NULL
@@ -230,7 +232,7 @@ func (q *Queries) ListExtensionLanguages(ctx context.Context, arg ListExtensionL
 }
 
 const listExtensionsByRepository = `-- name: ListExtensionsByRepository :many
-SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions WHERE repository_id = ? ORDER BY name
+SELECT extensions.id, extensions.repository_id, extensions.package_name, extensions.name, extensions.version, extensions.content_type, extensions.lang, extensions.icon_url, extensions.icon_local_path, extensions.apk_url, extensions.jar_url, extensions.jar_path, extensions.installed, extensions.enabled, extensions.discovered_at, extensions.installed_at, extensions.installed_version, extensions.needs_update, extensions.is_nsfw, extensions.supports_latest, extensions.source_id, extensions.base_url FROM extensions WHERE repository_id = ? AND repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL) ORDER BY extensions.name
 `
 
 func (q *Queries) ListExtensionsByRepository(ctx context.Context, repositoryID int64) ([]Extension, error) {
@@ -517,7 +519,8 @@ func (q *Queries) MoveInstalledExtensions(ctx context.Context, arg MoveInstalled
 
 const queryExtensions = `-- name: QueryExtensions :many
 SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS TEXT) IS NULL OR lang = ?3)
   AND (CAST(?4 AS BOOLEAN) IS NULL OR installed = ?4)
