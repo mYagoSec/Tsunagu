@@ -258,7 +258,7 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("second import with ambiguous source origin = %+v, %v", again, err)
 	}
 	if n := scalarCount(t, conn, `SELECT COUNT(*) FROM media WHERE sync_key = ?`,
-		"mihon-source:999\\x1f/legacy/one"); n != 1 {
+		"mihon-source:999\x1f/legacy/one"); n != 1 {
 		t.Fatalf("re-import after extension install created %d imported titles, want 1", n)
 	}
 	if got := scalarCount(t, conn, `SELECT COUNT(*) FROM media_sources
