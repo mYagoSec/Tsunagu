@@ -57,7 +57,8 @@ func TestSourceIdentityV2UsesPersistedRepositorySnapshotAfterExtensionRemoval(t 
 		t.Fatal(err)
 	}
 	n.exec(`UPDATE media_sources
-		SET repository_key = ?, extension_id = NULL, extension_removed_at = CURRENT_TIMESTAMP
+		SET repository_key = ?, legacy_source_id = 4242,
+		    extension_id = NULL, extension_removed_at = CURRENT_TIMESTAMP
 		WHERE id = ?`, repositoryKey, mediaSourceID)
 
 	identity, ok, err := sourceIdentityForMediaSourceV2(n.ctx, n.db, mediaSourceID)
