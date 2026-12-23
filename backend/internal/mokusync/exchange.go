@@ -84,7 +84,7 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 		if _, err := e.capture(ctx, tx); err != nil {
 			return err
 		}
-		outgoing, _, err := opsSince(ctx, tx, req.VV, batchLimit)
+		outgoing, outgoingMore, err := opsSince(ctx, tx, req.VV, batchLimit)
 		if err != nil {
 			return err
 		}
@@ -108,9 +108,10 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 				return err
 			}
 		}
-		if resp.Ops, resp.More, err = opsSince(ctx, tx, req.VV, batchLimit); err != nil {
-			return err
-		}
+		// Applying this request cannot add outbound operations the caller lacks: req.VV
+		// already describes every operation it sent. Reuse the preflight batch rather than
+		// querying and decoding up to batchLimit operations a second time.
+		resp.Ops, resp.More = outgoing, outgoingMore
 		if resp.VV, err = versionVector(ctx, tx); err != nil {
 			return err
 		}
