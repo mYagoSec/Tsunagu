@@ -249,23 +249,46 @@ func TestServeDoesNotSendV2OperationsToLegacyPeer(t *testing.T) {
 	}
 }
 
-func TestServeSendsV2OperationsToPeerThatAdvertisesCapability(t *testing.T) {
+func TestServeRejectsV2OperationsUntilLocalCapabilityIsImplemented(t *testing.T) {
 	local := newNode(t, "desktop", nil)
 	seedRepositoryV2Operation(t, local)
 
-	resp, err := local.e.Serve(local.ctx, ExchangeRequest{
+	_, err := local.e.Serve(local.ctx, ExchangeRequest{
 		Node:         "capable-peer",
 		VV:           VersionVector{},
 		Capabilities: []string{CapabilityRepositorySourceIdentityV2},
 	})
-	if err != nil {
-		t.Fatalf("Serve() with the required capability: %v", err)
+	if !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("Serve() error = %v, want local implementation guard", err)
 	}
-	if len(resp.Ops) != 1 || resp.Ops[0].Field != syncIdentityV2Prefix+"source-key" {
-		t.Fatalf("Serve() returned operations %+v, want the v2 source operation", resp.Ops)
+	if got := local.strings("SELECT origin FROM sync_vv"); len(got) != 0 {
+		t.Fatalf("unsupported local v2 exchange changed the vector: %v", got)
 	}
 }
 
+
+ 
+
+func TestPeerCapabilityPreflightRejectsLegacyPeer(t *testing.T) {
+	peer := &testCapabilityPeer{hello: PeerHello{Node: "legacy-peer"}}
+	op := Op{Kind: KindTitleSource, Field: syncIdentityV2Prefix + "source"}
+	if err := requirePeerCapabilities(context.Background(), peer, []Op{op}); !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("requirePeerCapabilities() = %v, want ErrPeerUpgradeRequired", err)
+	}
+	if peer.helloCalls != 1 || peer.exchangeCall != 0 {
+		t.Fatalf("legacy peer calls: hello=%d exchange=%d", peer.helloCalls, peer.exchangeCall)
+	}
+}
+
+func TestLocalCapabilityGuardDoesNotTrustPeerSupportAlone(t *testing.T) {
+	op := Op{Kind: KindTitleSource, Field: syncIdentityV2Prefix + "source"}
+	if err := requireSyncCapabilities([]string{CapabilityRepositorySourceIdentityV2}, []Op{op}); err != nil {
+		t.Fatalf("a capable peer should satisfy remote capability validation: %v", err)
+	}
+	if err := requireLocalSyncCapabilities([]Op{op}); !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("local capability guard = %v, want ErrPeerUpgradeRequired before v2 is implemented", err)
+	}
+}
 
 func TestHTTPExchangeReturnsUpgradeRequiredWhenLegacyPeerCannotReceiveV2(t *testing.T) {
 	hub := newNode(t, "desktop", nil)
