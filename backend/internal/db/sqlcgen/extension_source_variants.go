@@ -19,6 +19,15 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, pa
 	return err
 }
 
+func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx context.Context, extensionID int64) error {
+	_, err := q.db.ExecContext(ctx, `
+		UPDATE extension_source_variants
+		SET extension_id = NULL, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		WHERE extension_id = ?
+	`, extensionID)
+	return err
+}
+
 func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
     _, err := q.db.ExecContext(ctx, `
         INSERT INTO extension_source_variants
@@ -70,6 +79,18 @@ func (q *Queries) GetExtensionSourceVariant(ctx context.Context, packageName str
     `, packageName, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang,
         &v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
     return v, err
+}
+
+func (q *Queries) GetExtensionSourceVariantByExtensionID(ctx context.Context, extensionID int64, sourceID int64) (ExtensionSourceVariant, error) {
+	var v ExtensionSourceVariant
+	err := q.db.QueryRowContext(ctx, `
+		SELECT package_name, source_id, extension_id, name, lang, icon_url, content_type,
+		       supports_latest, base_url, is_preferred
+		FROM extension_source_variants
+		WHERE extension_id = ? AND source_id = ?
+	`, extensionID, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang,
+		&v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
+	return v, err
 }
 
 func nullableString(v string) sql.NullString {
