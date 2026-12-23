@@ -249,3 +249,33 @@ Nenhuma migration de produção começa antes de os helpers de identidade, o han
 3. Fazer backfill SHA-256 em Go com `repository.RepositoryIdentityKey`, dentro do fluxo especial de rebuild do migrador; não tentar calcular SHA-256 em SQL. Preservar NULL quando a relação extension→repository já foi perdida ou a extensão foi movida sem evidência recuperável.
 4. Preservar IDs locais, FKs, índices, triggers, variantes indisponíveis e dados de capítulos/progresso. Testar row counts, `PRAGMA foreign_key_check`, rollback e startup repetido usando bancos sintéticos antigos. Não executar em base real.
 5. Atualizar sqlc/serviços/GraphQL/registry/cache após a migration. Só depois integrar V2 em capture/project. Manter a capability vazia até source/chapter/title-order/media-key read/write/projection e negociação bidirecional estarem completos.
+
+## 15. Terceira auditoria: rebuild sintético, gatilhos e identidade do cache (23/12/2026)
+
+### Prova de rebuild em SQLite sintético
+
+- O teste backend/internal/db/repository_identity_v2_migration_test.go parte das migrations reais até 0040_require_source_package_provenance.sql e exercita um rebuild por migrateRebuild apenas em banco temporário de teste.
+- O fixture cobre repositories(repository_key, archived_at), extensions(runtime_id, UNIQUE(repository_id, package_name)), extension_source_variants com chave primária composta nullable, e media_sources(repository_key nullable + repository_name snapshot).
+- Os gatilhos criados dentro do teste isolam relink, remoção, reinstall e alteração de Source ID preferido por repository_key + package_name + source_id. Duas origens com packageName/Source ID iguais permanecem independentes.
+- Provenance só é backfilled quando extension_id, repository_id e package_name continuam coerentes. Orphans, package divergente e extensões remotas transferidas para Sideloaded continuam sem repository_key. Sideload explícito exige namespace local e apk_url vazio.
+- Também são testados colisão de URL canônica com rollback, row counts, foreign_key_check e rollback quando a validação de FK falha.
+- O teste não registra migration de produção, não muda sqlc/serviços/GraphQL e não acessa bancos do usuário.
+
+### CI do protótipo e do cliente
+
+- Tsunagu commit 299135499f45db10993c295baddb6e5a9ef49d0e: push Action 51351670441 e PR Action 51351680963 concluíram success em backend build/vet/test, sandbox Gradle e cross-compile.
+- Moku commit f01871439c2faa6c1ce53d38798a67234e1cdc70: Action 51352920487 concluiu success em Svelte/TypeScript, traduções, unit tests e build de produção.
+- Moku agora atualiza/remove entradas do cache instalado por ID local da extensão, não packageName. IDs de variante rowID@sourceID são agrupados pela linha base. A mutação substitui/remove só o grupo da linha selecionada; outra linha com o mesmo packageName não é afetada.
+- O fluxo Atualizar tudo deduplica por ID base e baixa no máximo uma vez por linha local, ainda que o catálogo tenha várias variantes de idioma. Testes cobrem packageName duplicado entre repositórios e múltiplas variantes de uma linha.
+
+### Bloqueios que ainda impedem uma migration real
+
+A reconstrução sintética validou o comportamento SQL proposto, mas não tornou as operações atuais compatíveis. A auditoria do código de produção encontrou:
+
+1. Wrappers legados de install/update/uninstall/attach/resolve e o resolver GraphQL ainda podem procurar apenas por packageName. Precisam exigir exatamente uma correspondência e retornar erro explícito se houver ambiguidade; os caminhos novos devem operar por Extension ID.
+2. UpsertExtension ainda usa ON CONFLICT(package_name); precisa usar a chave composta do repositório e preservar semântica de sideload sem takeover silencioso.
+3. GetMediaSourceByIdentity e PersistExtensionVariants ainda usam packageName/Source ID sem repository_key persistido; as consultas, triggers de relink e writes devem ser convertidos de forma coordenada.
+4. DeleteRepository atualmente move extensões instaladas para Sideloaded e apaga fisicamente o repositório. A operação precisa virar archive, mantendo instalações, variantes e provenance; AddRepository precisa canonicalizar/reusar a chave e reativar o registro arquivado.
+5. runtime_id ainda não foi integrado ponta a ponta aos nomes de arquivo, cache mutável, locks, RPC e registry. ID local já corrige o cache Moku, mas não substitui o runtime_id persistente.
+
+**Gate:** não criar nem registrar a migration de produção até esses contratos de API/serviço/query terem sido ajustados e testados. Depois disso, executar preflight e rebuild apenas em bancos sintéticos, com backfill/hash/UUID no migrador Go, preservação de IDs, índices, triggers, FK e row counts. supportedSyncCapabilities() continua vazio; nenhuma operação Sync V2 deve ser transmitida ainda.
