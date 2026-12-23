@@ -154,6 +154,7 @@ SELECT id, media_id
 FROM media_sources
 WHERE kind = 'extension'
   AND extension_id IS NULL
+  AND package_name = ''
   AND legacy_source_id = ?
   AND external_id = ?
 ORDER BY id
