@@ -8,7 +8,6 @@ import (
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
-	"tsunagu/backend/internal/repository"
 )
 
 
