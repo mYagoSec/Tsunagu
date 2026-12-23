@@ -320,3 +320,28 @@ O próximo rebuild deverá:
 6. repetir os testes sintéticos de IDs, row counts, FKs, archive/re-add, rollback, colisões e startup repetido.
 
 supportedSyncCapabilities() permanece vazio. Não ocorreu merge, Setup, aplicação em banco de dados do usuário ou alteração de dados Suwayomi.
+
+
+## 17. Proteção de sincronização concorrente e gates dos títulos/backup (23/12/2026)
+
+### Correção de corrida e deadlock
+
+- A primeira guarda serializava syncFetchedRepository e applyRepoIndex separadamente e introduziu aquisição duplicada do mesmo mutex. TestSyncAllRepositoriesFetchesIndexesConcurrentlyAndPreservesOrder detectou timeout após liberar os quatro fetches.
+- O commit 0d701909b4d75724296bf5322462416e26d1f9d4 centraliza a exclusão mútua em applyRepoIndexForSnapshot: uma única aquisição valida repository ativa, compara index_url com o snapshot do fetch e aplica todos os upserts/touch dentro da mesma seção crítica.
+- Chamadas diretas de applyRepoIndex também passam por applyRepoIndexForSnapshot, com validação de archive. AddRepository e SyncRepository/SyncAllRepositories passam pelo caminho snapshot-aware.
+- Resultado PR Action 51366288851: backend build/vet/test, sandbox Gradle e cross-compile success. Push Action 51366282556: backend build/vet/test e Gradle success, cross-compile in_progress na última consulta.
+- O teste canonical re-add verifica atualização das credenciais/URL persistida sem alterar repository_key nem ID local. Respostas vindas do URL anterior são descartadas.
+- O rebuild sintético agora testa a distinção entre extensão remota legada transferida para Sideloaded (APK URL preservada; repository_key permanece NULL) e sideload explícito (APK URL vazio; namespace local).
+
+### Gates que ficaram mais claros na auditoria do caminho de títulos e restore
+
+- titles.Key, SplitKey, media_sync_aliases e sync_key usam packageName + externalID no protocolo legado. A mudança para SourceKey V2 deve preservar chaves/aliases v1 já emitidos; não fazer conversão retroativa sem evidência.
+- titles.ForSource/Store.Attach fazem fallback de GetMediaSourceByIdentity por packageName + externalID + legacy_source_id. Essa busca precisa incluir repository_key quando conhecida e manter imports sem provenance em estado não atribuído quando houver duplicidade.
+- titles.remote.AttachIdentityTx ainda procura extensão por packageName para operações remotas do Moku Sync legado. O wrapper deve resolver apenas quando a correspondência for única; para V2, receber identidade composta.
+- backup/restore.go restaura a propriedade da extensão com temporárias restore_media_ext contendo somente packageName e atualiza media.extension_id por esse valor. Na nova schema, mapear por repository_key + packageName; se o snapshot antigo não tiver repository_key e o packageName for ambíguo, não atribuir extensão.
+- PersistExtensionVariants, extension_source_variants e sqlcgen/extension_source_variants.go ainda usam packageName + sourceId; todos precisam ser atualizados em conjunto com os gatilhos de relink e as queries de variantes.
+- runtimeExtensionBaseID/sandboxExtensionID ainda derivam ext-{database ID}; runtime_id UUID está apenas no protótipo sintético. A integração do UUID ao registry/JVM/artefatos/cache/RPC permanece obrigatória antes de remover a unicidade global.
+
+### Limites
+
+A migration 0041 só persiste a identidade dos repositórios e o archive. extensions.package_name continua globalmente único. O codec e handshake Sync V2 permanecem sem capability habilitada. PR #1 permanece draft, base main, sem merge.
