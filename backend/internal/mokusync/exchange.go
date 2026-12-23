@@ -80,15 +80,8 @@ func (e *Engine) Serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	resp := ExchangeResponse{Node: e.node, Name: e.Name()}
 	err := e.write(ctx, "serve_exchange", func(tx *sql.Tx) error {
-		// Capture first so capability checks include local changes waiting in sync_dirty.
-		if _, err := e.capture(ctx, tx); err != nil {
-			return err
-		}
-		outgoing, outgoingMore, err := opsSince(ctx, tx, req.VV, batchLimit)
-		if err != nil {
-			return err
-		}
-		if err := requireSyncCapabilities(req.Capabilities, req.Ops, outgoing); err != nil {
+		// Reject an incompatible incoming delta before it can change local CRDT state.
+		if err := requireSyncCapabilities(req.Capabilities, req.Ops); err != nil {
 			return err
 		}
 		mine, err := versionVector(ctx, tx)
@@ -97,7 +90,7 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 		}
 		// The caller's ops are a complete delta only if nothing it assumed we had has gone missing.
 		complete := req.Complete && !mine.Lacks(req.Base)
-		if err := e.applyCaptured(ctx, tx, req.Ops); err != nil {
+		if err := e.apply(ctx, tx, req.Ops); err != nil {
 			return err
 		}
 		if err := e.mergeSeen(ctx, tx, req.Node, req.VV, req.Seen); err != nil {
@@ -108,10 +101,15 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 				return err
 			}
 		}
-		// Applying this request cannot add outbound operations the caller lacks: req.VV
-		// already describes every operation it sent. Reuse the preflight batch rather than
-		// querying and decoding up to batchLimit operations a second time.
-		resp.Ops, resp.More = outgoing, outgoingMore
+		// Outgoing operations must be read after applying the caller's delta and merging its
+		// version vector. That ordering is part of the CRDT exchange contract.
+		if resp.Ops, resp.More, err = opsSince(ctx, tx, req.VV, batchLimit); err != nil {
+			return err
+		}
+		// Roll the whole exchange back if the caller cannot understand any operation we would send.
+		if err := requireSyncCapabilities(req.Capabilities, resp.Ops); err != nil {
+			return err
+		}
 		if resp.VV, err = versionVector(ctx, tx); err != nil {
 			return err
 		}
