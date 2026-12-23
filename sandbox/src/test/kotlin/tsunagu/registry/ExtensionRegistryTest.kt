@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import tsunagu.loader.ContentType
@@ -79,27 +80,105 @@ class ExtensionRegistryTest {
     }
 
     @Test
-    fun loadAllIndexesArtifactsByRuntimeFilenameAndKeepsDuplicatePackagesSeparate() {
+    fun loadAllKeepsByteIdenticalArtifactsWithTheSamePackageInSeparateRuntimes() {
         val root = Files.createTempDirectory("extension-registry-startup-ids").toFile()
         val extensionDirectory = File(root, "installed").apply { mkdirs() }
-        File(extensionDirectory, "runtime-first.jar").writeText("first")
-        File(extensionDirectory, "runtime-second.jar").writeText("second")
+        val identicalBytes = "same APK payload".toByteArray()
+        File(extensionDirectory, "runtime-first.jar").writeBytes(identicalBytes)
+        File(extensionDirectory, "runtime-second.jar").writeBytes(identicalBytes)
         val registry = registry(extensionDirectory)
 
         try {
             registry.loadAll()
+            var firstSource: FakeSource? = null
+            var firstClassLoader: ClassLoader? = null
             val firstLease = assertNotNull(registry.acquire("runtime-first"))
             firstLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
-                assertEquals("first", (lease.extension.source as FakeSource).marker)
+                assertEquals("runtime-first", lease.extension.runtimeId)
+                firstSource = lease.extension.source as FakeSource
+                firstClassLoader = lease.extension.classLoader
+                assertEquals("same APK payload", firstSource!!.marker)
             }
+
+            var secondSource: FakeSource? = null
+            var secondClassLoader: ClassLoader? = null
             val secondLease = assertNotNull(registry.acquire("runtime-second"))
             secondLease.use { lease ->
                 assertEquals("eu.example.sharedextension", lease.extension.packageName)
-                assertEquals("second", (lease.extension.source as FakeSource).marker)
+                assertEquals("runtime-second", lease.extension.runtimeId)
+                secondSource = lease.extension.source as FakeSource
+                secondClassLoader = lease.extension.classLoader
+                assertEquals("same APK payload", secondSource!!.marker)
+            }
+
+            assertNotSame(firstSource, secondSource, "identical artifacts must not share source instances")
+            assertNotSame(firstClassLoader, secondClassLoader, "identical artifacts must not share classloaders")
+            assertTrue(firstSource!!.closed.not())
+            assertTrue(secondSource!!.closed.not())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun updatingOneRuntimeDoesNotCloseOrReplaceAnotherWithTheSamePackage() {
+        val root = Files.createTempDirectory("extension-registry-update-isolation").toFile()
+        val extensionDirectory = File(root, "installed")
+        val firstV1 = File(root, "first-v1.jar").apply { writeText("first-v1") }
+        val firstV2 = File(root, "first-v2.jar").apply { writeText("first-v2") }
+        val secondArtifact = File(root, "second.jar").apply { writeText("second") }
+        val registry = registry(extensionDirectory)
+
+        try {
+            registry.installAndUse(firstV1, "runtime-first") { it.runtimeId }
+            registry.installAndUse(secondArtifact, "runtime-second") { it.runtimeId }
+
+            var firstSource: FakeSource? = null
+            var secondSource: FakeSource? = null
+            var secondClassLoader: ClassLoader? = null
+            registry.acquire("runtime-first")!!.use { lease ->
+                firstSource = lease.extension.source as FakeSource
+            }
+            registry.acquire("runtime-second")!!.use { lease ->
+                secondSource = lease.extension.source as FakeSource
+                secondClassLoader = lease.extension.classLoader
+            }
+
+            var updatedSource: FakeSource? = null
+            var updatedClassLoader: ClassLoader? = null
+            val updatedRuntime = registry.installAndUse(firstV2, "runtime-first") { extension ->
+                updatedSource = extension.source as FakeSource
+                updatedClassLoader = extension.classLoader
+                extension.runtimeId
+            }
+
+            assertEquals("runtime-first", updatedRuntime)
+            assertEquals("first-v2", updatedSource!!.marker)
+            assertTrue(firstSource!!.closed, "updating runtime-first should close its old source")
+            assertTrue(secondSource!!.closed.not(), "updating runtime-first must not close runtime-second")
+            assertNotSame(secondClassLoader, updatedClassLoader)
+
+            assertEquals("first-v2", File(extensionDirectory, "runtime-first.jar").readText())
+            assertEquals("second", File(extensionDirectory, "runtime-second.jar").readText())
+            registry.acquire("runtime-second")!!.use { lease ->
+                assertSameSourceMarker("second", lease.extension.source)
+                assertEquals("runtime-second", lease.extension.runtimeId)
+            }
+
+            registry.uninstall("runtime-first")
+            assertTrue(updatedSource!!.closed, "uninstall should close the updated runtime")
+            assertTrue(secondSource!!.closed.not(), "uninstall must leave the other runtime alive")
+            assertNull(registry.acquire("runtime-first"))
+            registry.acquire("runtime-second")!!.use { lease ->
+                assertSameSourceMarker("second", lease.extension.source)
             }
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    private fun assertSameSourceMarker(expected: String, source: Any) {
+        assertEquals(expected, (source as FakeSource).marker)
     }
 }
