@@ -9,6 +9,9 @@ func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName
 	_, err := q.db.ExecContext(ctx, `
 		DELETE FROM extension_source_variants
 		WHERE package_name = ?
+		  AND (extension_id IS NULL OR extension_id = (
+			SELECT candidate.id FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name
+		  ))
 		  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name) = 1
 	`, packageName)
 	return err
@@ -19,6 +22,9 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, pa
 		UPDATE extension_source_variants
 		SET available = FALSE, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
 		WHERE package_name = ?
+		  AND (extension_id IS NULL OR extension_id = (
+			SELECT candidate.id FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name
+		  ))
 		  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name) = 1
 	`, packageName)
 	return err
@@ -29,6 +35,11 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx contex
 		UPDATE extension_source_variants
 		SET available = FALSE, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
 		WHERE extension_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM extensions owner
+			WHERE owner.id = extension_source_variants.extension_id
+			  AND owner.package_name = extension_source_variants.package_name
+		  )
 	`, extensionID)
 	return err
 }
@@ -58,6 +69,9 @@ func (q *Queries) ListExtensionSourceVariants(ctx context.Context, extensionID i
 		SELECT v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url, v.content_type,
 		       v.supports_latest, v.base_url, v.is_preferred
 		FROM extension_source_variants v
+		JOIN extensions owner
+		  ON owner.id = v.extension_id
+		 AND owner.package_name = v.package_name
 		WHERE v.extension_id = ?
 		ORDER BY v.is_preferred DESC, v.lang, v.source_id
 	`, extensionID)
@@ -86,6 +100,9 @@ func (q *Queries) GetExtensionSourceVariant(ctx context.Context, packageName str
 		       supports_latest, base_url, is_preferred
 		FROM extension_source_variants
 		WHERE package_name = ? AND source_id = ?
+		  AND (extension_id IS NULL OR extension_id = (
+			SELECT candidate.id FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name
+		  ))
 		  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name) = 1
 	`, packageName, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang,
 		&v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
@@ -95,10 +112,13 @@ func (q *Queries) GetExtensionSourceVariant(ctx context.Context, packageName str
 func (q *Queries) GetExtensionSourceVariantByExtensionID(ctx context.Context, extensionID int64, sourceID int64) (ExtensionSourceVariant, error) {
 	var v ExtensionSourceVariant
 	err := q.db.QueryRowContext(ctx, `
-		SELECT package_name, source_id, extension_id, name, lang, icon_url, content_type,
-		       supports_latest, base_url, is_preferred
-		FROM extension_source_variants
-		WHERE extension_id = ? AND source_id = ?
+		SELECT v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url, v.content_type,
+		       v.supports_latest, v.base_url, v.is_preferred
+		FROM extension_source_variants v
+		JOIN extensions owner
+		  ON owner.id = v.extension_id
+		 AND owner.package_name = v.package_name
+		WHERE v.extension_id = ? AND v.source_id = ?
 	`, extensionID, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.Name, &v.Lang,
 		&v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
 	return v, err

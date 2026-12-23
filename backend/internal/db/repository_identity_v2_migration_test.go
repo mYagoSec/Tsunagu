@@ -392,6 +392,23 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			t.Fatalf("extension-ID source variant lookup returned %+v, want extension %d", variant, extensionID)
 		}
 	}
+	if _, err := queries.GetExtensionSourceVariantByExtensionID(context.Background(), 10, 999); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("mismatched package variant lookup error = %v, want sql.ErrNoRows", err)
+	}
+	ownerVariants, err := queries.ListExtensionSourceVariants(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ownerVariants) != 1 || ownerVariants[0].PackageName != "org.example.shared" {
+		t.Fatalf("extension 10 listed mismatched variant metadata: %+v", ownerVariants)
+	}
+	if err := queries.MarkExtensionSourceVariantsUnavailableByExtensionID(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if available := scalar[int](t, conn, "SELECT available FROM extension_source_variants WHERE package_name = 'org.example.foreign' AND source_id = 999"); available != 1 {
+		t.Fatal("refresh for extension 10 changed the mismatched package's variant")
+	}
+	mustExec(t, conn, "UPDATE extension_source_variants SET available = TRUE WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101", wantA)
 	if err := queries.MarkExtensionSourceVariantsUnavailable(context.Background(), "org.example.shared"); err != nil {
 		t.Fatal(err)
 	}
