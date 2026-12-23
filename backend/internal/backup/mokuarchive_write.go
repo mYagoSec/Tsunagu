@@ -9,9 +9,19 @@ import (
 	"strings"
 )
 
-// WriteMokuArchive creates the portable v2 archive. File names are generated
-// from validated package names; import-side validation remains authoritative.
+// WriteMokuArchive retains the v2 writer for callers and fixtures that need to
+// create a legacy archive. New portable exports should use WriteMokuArchiveV3.
 func WriteMokuArchive(backupBytes []byte, covers []MokuArchiveCover, repositories []MokuArchiveRepositoryInfo, extensions []MokuArchiveExtension, settings []byte) ([]byte, error) {
+	return writeMokuArchive(backupBytes, covers, repositories, extensions, nil, nil, settings, mokuArchiveV2Version)
+}
+
+// WriteMokuArchiveV3 writes an archive with explicit repository provenance for
+// installed extensions, source variants and library sources.
+func WriteMokuArchiveV3(backupBytes []byte, covers []MokuArchiveCover, repositories []MokuArchiveRepositoryInfo, extensions []MokuArchiveExtension, variants []MokuArchiveSourceVariantInfo, sources []MokuArchiveSourceProvenance, settings []byte) ([]byte, error) {
+	return writeMokuArchive(backupBytes, covers, repositories, extensions, variants, sources, settings, MokuArchiveVersion)
+}
+
+func writeMokuArchive(backupBytes []byte, covers []MokuArchiveCover, repositories []MokuArchiveRepositoryInfo, extensions []MokuArchiveExtension, variants []MokuArchiveSourceVariantInfo, sources []MokuArchiveSourceProvenance, settings []byte, version int) ([]byte, error) {
 	if len(backupBytes) == 0 || len(backupBytes) > maxBackupBytes {
 		return nil, fmt.Errorf("library backup has an invalid size")
 	}
@@ -21,15 +31,18 @@ func WriteMokuArchive(backupBytes []byte, covers []MokuArchiveCover, repositorie
 	if !validMokuSettingsJSON(settings) {
 		return nil, fmt.Errorf("settings payload must be a non-empty JSON object")
 	}
-	if len(covers) > maxCoverCount || len(repositories) > maxRepositoryCount || len(extensions) > maxExtensionCount {
+	if len(covers) > maxCoverCount || len(repositories) > maxRepositoryCount || len(extensions) > maxExtensionCount ||
+		len(variants) > maxSourceVariantCount || len(sources) > maxSourceProvenanceCount {
 		return nil, fmt.Errorf("portable backup contains too many items")
 	}
 
 	manifest := MokuArchiveManifest{
 		Format: MokuArchiveFormat,
-		Version: MokuArchiveVersion,
+		Version: version,
 		BackupSHA256: sha256Hex(backupBytes),
 		Repositories: append([]MokuArchiveRepositoryInfo(nil), repositories...),
+		SourceVariants: append([]MokuArchiveSourceVariantInfo(nil), variants...),
+		SourceProvenance: append([]MokuArchiveSourceProvenance(nil), sources...),
 	}
 	files := make(map[string][]byte, 2+len(covers)+len(extensions))
 	files["backup.tachibk"] = backupBytes

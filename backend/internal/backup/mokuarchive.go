@@ -14,11 +14,15 @@ import (
 	"strings"
 
 	"tsunagu/backend/internal/backup/mihonpb"
+	"tsunagu/backend/internal/repository"
 )
 
 const (
 	MokuArchiveFormat   = "moku-library-backup"
-	MokuArchiveVersion  = 2
+	MokuArchiveVersion  = 3
+	mokuArchiveV2Version = 2
+	maxSourceVariantCount = 10000
+	maxSourceProvenanceCount = 100000
 	maxMokuArchiveBytes = 512 << 20
 	maxExpandedBytes    = 768 << 20
 	maxBackupBytes      = 128 << 20
@@ -38,16 +42,20 @@ type MokuArchiveManifest struct {
 	Covers         []MokuArchiveCoverInfo      `json:"covers"`
 	Repositories   []MokuArchiveRepositoryInfo `json:"repositories,omitempty"`
 	Extensions     []MokuArchiveExtensionInfo  `json:"extensions,omitempty"`
-	SettingsSHA256 string                      `json:"settingsSha256,omitempty"`
+	SettingsSHA256  string                            `json:"settingsSha256,omitempty"`
+	SourceVariants  []MokuArchiveSourceVariantInfo   `json:"sourceVariants,omitempty"`
+	SourceProvenance []MokuArchiveSourceProvenance  `json:"sourceProvenance,omitempty"`
 }
 
 type MokuArchiveRepositoryInfo struct {
+	RepositoryKey string `json:"repositoryKey,omitempty"`
 	IndexURL    string `json:"indexUrl"`
 	Name        string `json:"name,omitempty"`
 	ContentType string `json:"contentType"`
 }
 
 type MokuArchiveExtensionInfo struct {
+	RepositoryKey      string `json:"repositoryKey,omitempty"`
 	PackageName        string `json:"packageName"`
 	Name               string `json:"name"`
 	Version            string `json:"version,omitempty"`
@@ -65,6 +73,29 @@ type MokuArchiveExtensionInfo struct {
 type MokuArchiveExtension struct {
 	MokuArchiveExtensionInfo
 	Bytes []byte `json:"-"`
+}
+
+type MokuArchiveSourceVariantInfo struct {
+	RepositoryKey  string `json:"repositoryKey"`
+	PackageName    string `json:"packageName"`
+	SourceID       int64  `json:"sourceId"`
+	Name           string `json:"name"`
+	Lang           string `json:"lang"`
+	IconURL        string `json:"iconUrl,omitempty"`
+	ContentType    string `json:"contentType"`
+	SupportsLatest bool   `json:"supportsLatest"`
+	BaseURL        string `json:"baseUrl,omitempty"`
+	IsPreferred    bool   `json:"isPreferred"`
+	Available      bool   `json:"available"`
+}
+
+type MokuArchiveSourceProvenance struct {
+	SourceID       int64  `json:"sourceId"`
+	URL            string `json:"url"`
+	PackageName    string `json:"packageName"`
+	RepositoryKey  string `json:"repositoryKey"`
+	RepositoryName string `json:"repositoryName,omitempty"`
+	ExtensionName  string `json:"extensionName,omitempty"`
 }
 
 type MokuArchiveCoverInfo struct {
@@ -90,8 +121,10 @@ type MokuArchive struct {
 	BackupBytes []byte
 	Covers      []MokuArchiveCover
 	Extensions  []MokuArchiveExtension
-	Settings    []byte
-	Manifest    MokuArchiveManifest
+	Settings         []byte
+	SourceVariants   []MokuArchiveSourceVariantInfo
+	SourceProvenance []MokuArchiveSourceProvenance
+	Manifest         MokuArchiveManifest
 }
 
 // ReadMokuArchive validates a self-contained .mokubackup archive. The embedded
@@ -183,11 +216,17 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("manifest contains trailing data")
 	}
-	if manifest.Format != MokuArchiveFormat || (manifest.Version != 1 && manifest.Version != MokuArchiveVersion) {
+	if manifest.Format != MokuArchiveFormat || (manifest.Version != 1 && manifest.Version != mokuArchiveV2Version && manifest.Version != MokuArchiveVersion) {
 		return nil, fmt.Errorf("unsupported Moku backup format or version")
 	}
-	if manifest.Version == 1 && (len(manifest.Repositories) > 0 || len(manifest.Extensions) > 0 || manifest.SettingsSHA256 != "") {
+	if manifest.Version == 1 && (len(manifest.Repositories) > 0 || len(manifest.Extensions) > 0 || manifest.SettingsSHA256 != "" || len(manifest.SourceVariants) > 0 || len(manifest.SourceProvenance) > 0) {
 		return nil, fmt.Errorf("version 1 Moku backups cannot contain portable app data")
+	}
+	if manifest.Version == mokuArchiveV2Version && (len(manifest.SourceVariants) > 0 || len(manifest.SourceProvenance) > 0) {
+		return nil, fmt.Errorf("version 2 Moku backups cannot contain version 3 source provenance")
+	}
+	if len(manifest.SourceVariants) > maxSourceVariantCount || len(manifest.SourceProvenance) > maxSourceProvenanceCount {
+		return nil, fmt.Errorf("manifest contains too many source variants or provenance records")
 	}
 	if len(manifest.Repositories) > maxRepositoryCount || len(manifest.Extensions) > maxExtensionCount {
 		return nil, fmt.Errorf("Moku backup contains too many repositories or extensions")
@@ -311,6 +350,12 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 		})
 	}
 
+	if manifest.Version == MokuArchiveVersion {
+		if err := validateMokuArchiveV3Provenance(manifest, backup); err != nil {
+			return nil, err
+		}
+	}
+
 	var settings []byte
 	if manifest.SettingsSHA256 != "" {
 		var ok bool
@@ -333,6 +378,8 @@ func ReadMokuArchive(raw []byte) (*MokuArchive, error) {
 		Covers: covers,
 		Extensions: extensions,
 		Settings: settings,
+		SourceVariants: append([]MokuArchiveSourceVariantInfo(nil), manifest.SourceVariants...),
+		SourceProvenance: append([]MokuArchiveSourceProvenance(nil), manifest.SourceProvenance...),
 		Manifest: manifest,
 	}, nil
 }
@@ -433,4 +480,95 @@ func sha256Hex(data []byte) string {
 
 func mokuCoverIdentity(sourceID int64, url string) string {
 	return strconv.FormatInt(sourceID, 10) + "\x1f" + url
+}
+
+
+func validRepositoryKey(value string) bool {
+	if value == repository.SideloadRepositoryKey {
+		return true
+	}
+	const prefix = "repo:v1:"
+	if !strings.HasPrefix(value, prefix) || len(value) != len(prefix)+64 {
+		return false
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(value, prefix))
+	return err == nil
+}
+
+func validateMokuArchiveV3Provenance(manifest MokuArchiveManifest, backup *mihonpb.Backup) error {
+	repositoriesByKey := make(map[string]string, len(manifest.Repositories))
+	for _, item := range manifest.Repositories {
+		if item.RepositoryKey == repository.SideloadRepositoryKey || !validRepositoryKey(item.RepositoryKey) {
+			return fmt.Errorf("repository %q has an invalid repository key", item.IndexURL)
+		}
+		expected, err := repository.RepositoryIdentityKey(item.IndexURL)
+		if err != nil || expected != item.RepositoryKey {
+			return fmt.Errorf("repository %q does not match its repository key", item.IndexURL)
+		}
+		if _, exists := repositoriesByKey[item.RepositoryKey]; exists {
+			return fmt.Errorf("duplicate repository key %q", item.RepositoryKey)
+		}
+		repositoriesByKey[item.RepositoryKey] = item.IndexURL
+	}
+
+	for _, item := range manifest.Extensions {
+		if !validRepositoryKey(item.RepositoryKey) {
+			return fmt.Errorf("extension %q has an invalid repository key", item.PackageName)
+		}
+		if item.RepositoryIndexURL == "local:sideload" {
+			if item.RepositoryKey != repository.SideloadRepositoryKey {
+				return fmt.Errorf("sideload extension %q has a remote repository key", item.PackageName)
+			}
+			continue
+		}
+		indexURL, ok := repositoriesByKey[item.RepositoryKey]
+		if !ok || indexURL != item.RepositoryIndexURL {
+			return fmt.Errorf("extension %q refers to a repository key/URL pair not declared in the manifest", item.PackageName)
+		}
+	}
+
+	seenVariants := make(map[string]struct{}, len(manifest.SourceVariants))
+	for _, item := range manifest.SourceVariants {
+		if !validRepositoryKey(item.RepositoryKey) ||
+			!validMokuPackageName(item.PackageName) ||
+			item.SourceID <= 0 ||
+			len(item.Name) > 512 ||
+			len(item.Lang) > 64 ||
+			len(item.IconURL) > 4096 ||
+			len(item.BaseURL) > 4096 ||
+			!validMokuContentType(item.ContentType) {
+			return fmt.Errorf("source variant %q/%d has invalid metadata or repository identity", item.PackageName, item.SourceID)
+		}
+		key := item.RepositoryKey + "\x1f" + item.PackageName + "\x1f" + strconv.FormatInt(item.SourceID, 10)
+		if _, exists := seenVariants[key]; exists {
+			return fmt.Errorf("duplicate source variant identity for %q/%d", item.PackageName, item.SourceID)
+		}
+		seenVariants[key] = struct{}{}
+	}
+
+	backupIdentities := make(map[string]int, len(backup.Manga))
+	for _, manga := range backup.Manga {
+		if manga != nil && manga.Source > 0 && manga.Url != "" {
+			backupIdentities[mokuCoverIdentity(manga.Source, manga.Url)]++
+		}
+	}
+	seenSources := make(map[string]struct{}, len(manifest.SourceProvenance))
+	for _, item := range manifest.SourceProvenance {
+		if item.SourceID <= 0 || item.URL == "" || len(item.URL) > 4096 ||
+			!validMokuPackageName(item.PackageName) ||
+			!validRepositoryKey(item.RepositoryKey) ||
+			len(item.RepositoryName) > 512 ||
+			len(item.ExtensionName) > 512 {
+			return fmt.Errorf("source provenance record has invalid metadata")
+		}
+		identity := mokuCoverIdentity(item.SourceID, item.URL)
+		if backupIdentities[identity] != 1 {
+			return fmt.Errorf("source provenance sourceId=%d URL=%q does not match exactly one backup entry", item.SourceID, item.URL)
+		}
+		if _, exists := seenSources[identity]; exists {
+			return fmt.Errorf("duplicate source provenance identity sourceId=%d URL=%q", item.SourceID, item.URL)
+		}
+		seenSources[identity] = struct{}{}
+	}
+	return nil
 }
