@@ -250,6 +250,12 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		`CREATE TRIGGER extension_source_default_insert_v2
 		AFTER INSERT ON extensions
 		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM repositories r
+			WHERE r.id = NEW.repository_id
+			  AND r.index_url = 'local:sideload'
+			  AND NEW.apk_url != ''
+		  )
 		BEGIN
 			INSERT INTO extension_source_variants
 				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
@@ -273,6 +279,12 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		`CREATE TRIGGER extension_source_default_update_v2
 		AFTER UPDATE OF source_id ON extensions
 		WHEN NEW.source_id != 0 AND OLD.source_id IS NOT NEW.source_id AND NEW.package_name != ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM repositories r
+			WHERE r.id = NEW.repository_id
+			  AND r.index_url = 'local:sideload'
+			  AND NEW.apk_url != ''
+		  )
 		BEGIN
 			UPDATE extension_source_variants
 			SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
@@ -385,6 +397,21 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		VALUES (?, 'org.example.shared', 101, 21, 'Shared A Reinstalled', 'en', 'manga', TRUE)`, wantA)
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); !got.Valid || got.Int64 != 21 {
 		t.Fatalf("reinserting repository A variant did not restore its source: %+v", got)
+	}
+
+	// A remote extension moved to the Sideloaded repository retains its APK URL
+	// as historical provenance. Changing its source ID must not reclassify it as
+	// an explicitly sideloaded artifact; an explicit local file has an empty APK URL.
+	mustExec(t, conn, "UPDATE extensions SET source_id = 606 WHERE id = 12")
+	if variants := scalar[int](t, conn, "SELECT COUNT(*) FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.moved' AND source_id = 606", repository.SideloadRepositoryKey); variants != 0 {
+		t.Fatalf("remote extension moved to Sideloaded was misclassified as explicit sideload: %d variants", variants)
+	}
+	mustExec(t, conn, "UPDATE extensions SET source_id = 505 WHERE id = 13")
+	if got := scalar[string](t, conn, "SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.local' AND source_id = 505"); got != repository.SideloadRepositoryKey {
+		t.Fatalf("explicit sideload variant repository key = %q, want %q", got, repository.SideloadRepositoryKey)
+	}
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 103"); !got.Valid || got.Int64 != 13 {
+		t.Fatalf("explicit sideload source was not relinked: %+v", got)
 	}
 
 	// Updating the default Source ID changes preference only inside its owning repository.
