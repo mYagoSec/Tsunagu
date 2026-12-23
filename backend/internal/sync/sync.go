@@ -35,7 +35,7 @@ type Syncer struct {
 	mediaDir string
 
 	installMu sync.Mutex
-	locks     map[string]*sync.Mutex // one per extension package
+	locks     map[string]*sync.Mutex // one per local extension row
 	fetches   singleflight.Group
 	// chapterFetches coalesces the background ensure started by Media with an
 	// explicit foreground SyncChapters mutation for the same media.
@@ -632,12 +632,8 @@ func (s *Syncer) InstallExtensionFile(ctx context.Context, c *sandbox.Client, pa
 		return sqlcgen.Extension{}, err
 	}
 
-	// PeekExtension temporarily registered this artifact under its APK package name.
-	// Move it to the persistent local row ID before returning, so every later RPC
-	// addresses the same isolated runtime entry as repository-installed extensions.
-	if _, err := c.UnloadExtension(ctx, meta.PackageName); err != nil {
-		return installed, fmt.Errorf("remove temporary package-name runtime entry: %w", err)
-	}
+	// PeekExtension uses and removes its own one-shot inspection ID. The installed copy
+	// is now loaded directly under the persistent local row ID.
 	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
 		ExtensionId: sandboxExtensionID(installed.ID, 0),
 		JarPath:     path,
@@ -835,13 +831,20 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 		return sqlcgen.Extension{}, err
 	}
 
+	oldPath := ext.JarPath
 	stageStarted = time.Now()
 	installed, err := s.q.MarkExtensionInstalled(ctx, sqlcgen.MarkExtensionInstalledParams{
 		JarPath: nullString(path),
 		ID:      ext.ID,
 	})
 	logExtensionPerf("install", "database_mark_installed", stageStarted, err)
-	return installed, err
+	if err != nil {
+		return sqlcgen.Extension{}, err
+	}
+	if oldPath.Valid && oldPath.String != "" && oldPath.String != path {
+		_ = os.Remove(oldPath.String)
+	}
+	return installed, nil
 }
 
 func (s *Syncer) UninstallExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
