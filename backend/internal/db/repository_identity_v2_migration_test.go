@@ -1,12 +1,15 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/repository"
 )
 
@@ -373,6 +376,15 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+
+	// Legacy title/source lookup is allowed only while packageName remains unique.
+	// With one matching row per repository, it must not pick an arbitrary media ID.
+	queries := sqlcgen.New(conn)
+	if _, err := queries.GetMediaBySource(context.Background(), sqlcgen.GetMediaBySourceParams{
+		PackageName: "org.example.shared", ExternalID: "/same-title", LegacySourceID: 101,
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("legacy GetMediaBySource ambiguity error = %v, want sql.ErrNoRows", err)
+	}
 
 	mustExec(t, conn, `DELETE FROM extensions WHERE id = 10`)
 	mustExec(t, conn, `INSERT INTO extensions
