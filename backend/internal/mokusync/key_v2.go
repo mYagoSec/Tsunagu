@@ -35,13 +35,13 @@ func encodeSourceIdentityV2(identity SourceIdentityV2) (string, error) {
 	if err := validateRepositoryKey(identity.RepositoryKey); err != nil {
 		return "", err
 	}
-	if err := validateIdentityText("package name", identity.PackageName, false); err != nil {
+	if err := validateIdentityText("package name", identity.PackageName); err != nil {
 		return "", err
 	}
 	if identity.SourceID <= 0 {
 		return "", errors.New("source ID must be positive")
 	}
-	if err := validateIdentityText("source external ID", identity.ExternalID, false); err != nil {
+	if err := validateIdentityText("source external ID", identity.ExternalID); err != nil {
 		return "", err
 	}
 	return encodeIdentityTuple(sourceIdentityV2Prefix, []string{
@@ -70,10 +70,10 @@ func decodeSourceIdentityV2(key string) (SourceIdentityV2, error) {
 	if err := validateRepositoryKey(identity.RepositoryKey); err != nil {
 		return SourceIdentityV2{}, err
 	}
-	if err := validateIdentityText("package name", identity.PackageName, false); err != nil {
+	if err := validateIdentityText("package name", identity.PackageName); err != nil {
 		return SourceIdentityV2{}, err
 	}
-	if err := validateIdentityText("source external ID", identity.ExternalID, false); err != nil {
+	if err := validateIdentityText("source external ID", identity.ExternalID); err != nil {
 		return SourceIdentityV2{}, err
 	}
 	return identity, nil
@@ -85,7 +85,7 @@ func encodeChapterIdentityV2(sourceKey, chapterExternalID string) (string, error
 	if _, err := decodeSourceIdentityV2(sourceKey); err != nil {
 		return "", fmt.Errorf("invalid source identity for chapter: %w", err)
 	}
-	if err := validateIdentityText("chapter external ID", chapterExternalID, false); err != nil {
+	if err := validateIdentityText("chapter external ID", chapterExternalID); err != nil {
 		return "", err
 	}
 	return encodeIdentityTuple(chapterIdentityV2Prefix, []string{sourceKey, chapterExternalID})
@@ -99,7 +99,7 @@ func decodeChapterIdentityV2(key string) (sourceKey, chapterExternalID string, e
 	if _, err := decodeSourceIdentityV2(fields[0]); err != nil {
 		return "", "", fmt.Errorf("invalid source identity in chapter key: %w", err)
 	}
-	if err := validateIdentityText("chapter external ID", fields[1], false); err != nil {
+	if err := validateIdentityText("chapter external ID", fields[1]); err != nil {
 		return "", "", err
 	}
 	return fields[0], fields[1], nil
@@ -171,11 +171,11 @@ func validateRepositoryKey(key string) error {
 	return nil
 }
 
-func validateIdentityText(label, value string, allowEmpty bool) error {
+func validateIdentityText(label, value string) error {
 	if !utf8.ValidString(value) {
 		return fmt.Errorf("%s is not valid UTF-8", label)
 	}
-	if (!allowEmpty && value == "") || strings.TrimSpace(value) == "" {
+	if value == "" || strings.TrimSpace(value) == "" {
 		return fmt.Errorf("%s is empty", label)
 	}
 	if strings.TrimSpace(value) != value {
