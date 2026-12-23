@@ -134,6 +134,7 @@ func (e *Engine) SyncWith(ctx context.Context, peer Peer, peerNode string) error
 
 // syncWith asks the peer to hold its first reply for up to wait, so it doubles as a change feed.
 func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait time.Duration) error {
+	capabilitiesChecked := false
 	for round := 0; round < 64; round++ {
 		if _, err := e.Capture(ctx); err != nil {
 			return err
@@ -150,8 +151,11 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if err != nil {
 			return err
 		}
-		if err := requirePeerCapabilities(ctx, peer, ops); err != nil {
-			return err
+		if !capabilitiesChecked && operationsUseRepositorySourceV2(ops) {
+			if err := requirePeerCapabilities(ctx, peer, ops); err != nil {
+				return err
+			}
+			capabilitiesChecked = true
 		}
 		seen, err := e.seenMatrix(ctx, e.db)
 		if err != nil {
