@@ -345,3 +345,26 @@ supportedSyncCapabilities() permanece vazio. Não ocorreu merge, Setup, aplicaç
 ### Limites
 
 A migration 0041 só persiste a identidade dos repositórios e o archive. extensions.package_name continua globalmente único. O codec e handshake Sync V2 permanecem sem capability habilitada. PR #1 permanece draft, base main, sem merge.
+
+
+## 18. Fechamento CI da fundação e novos gates para identidade composta (23/12/2026)
+
+### CI e proteção de sincronização
+
+- Tsunagu commit 0d701909b4d75724296bf5322462416e26d1f9d4: push Action 51366282556 e PR Action 51366288851 concluíram success em backend build/vet/test, Gradle e cross-compile.
+- A corrida entre fetch e archive/reativação é coberta por applyRepoIndexForSnapshot, que mantém uma única aquisição de repositoryAddMu durante active-state/URL check e SQLite writes.
+- A tentativa anterior de bloquear syncFetchedRepository e applyRepoIndex separadamente causou mutex recursivo e timeout no teste SyncAllRepositories. A correção removeu a aquisição externa; o fetch mantém concorrência e as escritas continuam ordenadas.
+- Re-add com URL canonicamente igual pode trocar userinfo/credenciais sem alterar repository_key ou ID local. Fetches iniciados com index_url antigo são descartados.
+- Os triggers sintéticos também excluem extensões remotas transferidas para local:sideload com apk_url não vazio; somente sideload explícito recebe a chave reservada.
+
+### Novas dependências descobertas no código de produção
+
+1. Extension variants: PersistExtensionVariants e sqlcgen/extension_source_variants.go identificam variantes por packageName/sourceId e não persistem repository_key; a tabela deve ser reconstruída com chave composta e nullable provenance apenas para rows sem evidência.
+2. Source lookup: titles.ForSource/Store.Attach fazem fallback por GetMediaSourceByIdentity(packageName, externalID, legacy_source_id). O novo lookup deve preferir repository_key quando conhecido; backup antigo ambíguo deve permanecer não atribuído.
+3. Title Sync identity: titles.Key, SplitKey e media_sync_aliases são packageName + externalID. A chave v1 existente precisa continuar reconhecível. SourceKey V2 deve existir separadamente, incorporando repository_key e demais campos do codec; não reescrever sync_key histórico.
+4. Remote sync: titles.remote.AttachIdentityTx tenta resolver por packageName e GetExtensionByPackageName. Caminhos legados devem exigir correspondência única; chamadas v2 precisam carregar identidade composta.
+5. Backup restore: backup/restore.go usa restore_media_ext(packageName) e remapeia media.extension_id apenas por packageName; também reusa repositories por index_url literal. Na nova schema, usar repository_key + packageName e chave canônica para mapear; sem repository_key em backup legado, nunca escolher uma linha ambígua.
+6. Upserts/triggers: ON CONFLICT(package_name) permanece em UpsertExtension/UpsertSideloadedExtension; source variants, GetMediaSourceByIdentity, triggers de relink/removal e preferência devem usar o novo escopo do repositório.
+7. Runtime: runtimeExtensionBaseID/sandboxExtensionID continuam derivados do ID numérico SQLite ext-{id}; runtime_id UUID ainda não está no schema real. Integrar no backend, arquivo/cache/locks/RPC e ExtensionRegistry antes de remover a constraint global.
+
+**Gate:** a fundação 0041/archive está aprovada, mas duplicidade de packageName continua bloqueada. Manter supportedSyncCapabilities() vazio. Não emitir Setup nem aplicar migration composta até os contratos acima e os testes sintéticos completos passarem.
