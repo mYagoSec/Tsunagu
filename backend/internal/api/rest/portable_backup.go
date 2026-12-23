@@ -15,6 +15,7 @@ import (
 	"tsunagu/backend/internal/config"
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/backup/mihonpb"
+	"tsunagu/backend/internal/repository"
 	"tsunagu/backend/internal/sandbox"
 	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	syncpkg "tsunagu/backend/internal/sync"
@@ -86,13 +87,23 @@ func (h *BackupExportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("could not export installed extensions: %v", err), http.StatusInternalServerError)
 		return
 	}
+	sourceVariants, err := exportPortableSourceVariants(ctx, h.DB)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("could not export source variants: %v", err), http.StatusInternalServerError)
+		return
+	}
+	sourceProvenance, err := exportPortableSourceProvenance(ctx, h.DB, library)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("could not export library source provenance: %v", err), http.StatusInternalServerError)
+		return
+	}
 	covers, err := exportPortableCovers(ctx, h.DB, library, h.CoverCacheDir)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("could not export local covers: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	raw, err := backup.WriteMokuArchive(libraryBytes, covers, repositories, extensions, request.Settings)
+	raw, err := backup.WriteMokuArchiveV3(libraryBytes, covers, repositories, extensions, sourceVariants, sourceProvenance, request.Settings)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("could not build portable Moku backup: %v", err), http.StatusInternalServerError)
 		return
@@ -101,14 +112,31 @@ func (h *BackupExportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(raw)))
-	w.Header().Set("X-Moku-Backup-Version", "2")
+	w.Header().Set("X-Moku-Backup-Version", "3")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
 
+func portableRepositoryKey(indexURL, storedKey string) (string, error) {
+	if indexURL == "local:sideload" {
+		if storedKey != "" && storedKey != repository.SideloadRepositoryKey {
+			return "", fmt.Errorf("sideload repository has conflicting identity %q", storedKey)
+		}
+		return repository.SideloadRepositoryKey, nil
+	}
+	key, err := repository.RepositoryIdentityKey(indexURL)
+	if err != nil {
+		return "", err
+	}
+	if storedKey != "" && storedKey != key {
+		return "", fmt.Errorf("repository URL %q does not match its stored identity", indexURL)
+	}
+	return key, nil
+}
+
 func exportPortableRepositories(ctx context.Context, db *sql.DB) ([]backup.MokuArchiveRepositoryInfo, error) {
 	rows, err := db.QueryContext(ctx, `
-SELECT index_url, COALESCE(name, ''), content_type
+SELECT index_url, COALESCE(name, ''), content_type, COALESCE(repository_key, '')
 FROM repositories
 WHERE index_url NOT LIKE 'local:%'
 ORDER BY added_at, id`)
@@ -119,8 +147,13 @@ ORDER BY added_at, id`)
 	result := make([]backup.MokuArchiveRepositoryInfo, 0)
 	for rows.Next() {
 		var item backup.MokuArchiveRepositoryInfo
-		if err := rows.Scan(&item.IndexURL, &item.Name, &item.ContentType); err != nil {
+		var storedKey string
+		if err := rows.Scan(&item.IndexURL, &item.Name, &item.ContentType, &storedKey); err != nil {
 			return nil, err
+		}
+		item.RepositoryKey, err = portableRepositoryKey(item.IndexURL, storedKey)
+		if err != nil {
+			return nil, fmt.Errorf("repository %q: %w", item.IndexURL, err)
 		}
 		result = append(result, item)
 	}
@@ -130,7 +163,8 @@ ORDER BY added_at, id`)
 func exportPortableExtensions(ctx context.Context, db *sql.DB, extensionDir, jarCacheDir string) ([]backup.MokuArchiveExtension, error) {
 	rows, err := db.QueryContext(ctx, `
 SELECT e.package_name, e.name, e.version, COALESCE(e.installed_version, ''),
-       e.content_type, e.lang, e.source_id, r.index_url, e.enabled, COALESCE(e.jar_path, '')
+       e.content_type, e.lang, e.source_id, r.index_url, COALESCE(r.repository_key, ''),
+       e.enabled, COALESCE(e.jar_path, ''), e.apk_url
 FROM extensions e
 JOIN repositories r ON r.id = e.repository_id
 WHERE e.installed = TRUE
@@ -142,13 +176,25 @@ ORDER BY e.package_name`)
 	result := make([]backup.MokuArchiveExtension, 0)
 	for rows.Next() {
 		var item backup.MokuArchiveExtension
-		var jarPath string
+		var jarPath, storedKey, apkURL string
 		if err := rows.Scan(
 			&item.PackageName, &item.Name, &item.Version, &item.InstalledVersion,
 			&item.ContentType, &item.Lang, &item.SourceID, &item.RepositoryIndexURL,
-			&item.Enabled, &jarPath,
+			&storedKey, &item.Enabled, &jarPath, &apkURL,
 		); err != nil {
 			return nil, err
+		}
+		// A remote extension moved to Sideloaded retains an APK URL. Its old
+		// repository cannot be recovered from the extension row, so don't invent
+		// Sideload as its historical owner.
+		if item.RepositoryIndexURL == "local:sideload" && apkURL != "" {
+			item.RepositoryIndexURL = ""
+			item.RepositoryKey = ""
+		} else {
+			item.RepositoryKey, err = portableRepositoryKey(item.RepositoryIndexURL, storedKey)
+			if err != nil {
+				return nil, fmt.Errorf("extension %q repository: %w", item.PackageName, err)
+			}
 		}
 		for _, ext := range []string{"apk", "jar", "js"} {
 			candidate := filepath.Join(extensionDir, item.PackageName+"."+ext)
@@ -178,6 +224,131 @@ ORDER BY e.package_name`)
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+func exportPortableSourceVariants(ctx context.Context, db *sql.DB) ([]backup.MokuArchiveSourceVariantInfo, error) {
+	rows, err := db.QueryContext(ctx, `
+SELECT v.package_name, v.source_id,
+       COALESCE(v.repository_key,
+           CASE WHEN r.repository_key IS NOT NULL
+                     AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+                THEN r.repository_key END),
+       v.name, v.lang, COALESCE(v.icon_url, ''), v.content_type,
+       v.supports_latest, v.base_url, v.is_preferred, v.available
+FROM extension_source_variants v
+LEFT JOIN extensions e
+  ON e.id = v.extension_id AND e.package_name = v.package_name
+LEFT JOIN repositories r ON r.id = e.repository_id
+WHERE v.repository_key IS NOT NULL
+   OR (e.id IS NOT NULL AND r.repository_key IS NOT NULL
+       AND (r.index_url != 'local:sideload' OR e.apk_url = ''))
+ORDER BY v.package_name, v.source_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]backup.MokuArchiveSourceVariantInfo, 0)
+	for rows.Next() {
+		var item backup.MokuArchiveSourceVariantInfo
+		if err := rows.Scan(
+			&item.PackageName, &item.SourceID, &item.RepositoryKey,
+			&item.Name, &item.Lang, &item.IconURL, &item.ContentType,
+			&item.SupportsLatest, &item.BaseURL, &item.IsPreferred, &item.Available,
+		); err != nil {
+			return nil, err
+		}
+		if !validPortableRepositoryKey(item.RepositoryKey) {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func exportPortableSourceProvenance(ctx context.Context, db *sql.DB, library *mihonpb.Backup) ([]backup.MokuArchiveSourceProvenance, error) {
+	identities := make(map[string]int, len(library.Manga))
+	for _, manga := range library.Manga {
+		if manga != nil && manga.Source > 0 && manga.Url != "" {
+			identities[fmt.Sprintf("%d\\x1f%s", manga.Source, manga.Url)]++
+		}
+	}
+	rows, err := db.QueryContext(ctx, `
+SELECT COALESCE(s.legacy_source_id, e.source_id, 0), m.external_id,
+       s.package_name,
+       COALESCE(s.repository_key,
+           CASE WHEN e.id IS NOT NULL AND r.repository_key IS NOT NULL
+                     AND (r.index_url != 'local:sideload' OR e.apk_url = '')
+                THEN r.repository_key END),
+       COALESCE(NULLIF(s.repository_name, ''),
+                NULLIF(snapshot_repo.name, ''), snapshot_repo.index_url,
+                NULLIF(r.name, ''), r.index_url, ''),
+       COALESCE(NULLIF(s.extension_name, ''), e.name, '')
+FROM media_sources s
+JOIN media m ON m.id = s.media_id
+LEFT JOIN extensions e
+  ON e.id = s.extension_id AND e.package_name = s.package_name
+LEFT JOIN repositories r ON r.id = e.repository_id
+LEFT JOIN repositories snapshot_repo ON snapshot_repo.repository_key = s.repository_key
+WHERE s.kind = 'extension'
+  AND COALESCE(s.legacy_source_id, e.source_id, 0) > 0
+  AND s.package_name != ''
+ORDER BY s.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]backup.MokuArchiveSourceProvenance, 0)
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var item backup.MokuArchiveSourceProvenance
+		if err := rows.Scan(
+			&item.SourceID, &item.URL, &item.PackageName, &item.RepositoryKey,
+			&item.RepositoryName, &item.ExtensionName,
+		); err != nil {
+			return nil, err
+		}
+		identity := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		if identities[identity] != 1 || !validPortableRepositoryKey(item.RepositoryKey) ||
+			!validPortablePackageName(item.PackageName) {
+			continue
+		}
+		if _, duplicate := seen[identity]; duplicate {
+			delete(seen, identity)
+			continue
+		}
+		seen[identity] = struct{}{}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func validPortableRepositoryKey(value string) bool {
+	if value == repository.SideloadRepositoryKey {
+		return true
+	}
+	const prefix = "repo:v1:"
+	if !strings.HasPrefix(value, prefix) || len(value) != len(prefix)+64 {
+		return false
+	}
+	for _, r := range value[len(prefix):] {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func validPortablePackageName(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for i, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+			r >= '0' && r <= '9' || (i > 0 && (r == '.' || r == '_' || r == '-'))) {
+			return false
+		}
+	}
+	return true
 }
 
 func readPortableExtension(candidate, extensionDir, jarCacheDir string) ([]byte, bool, error) {
@@ -326,21 +497,44 @@ func validPortableCover(data []byte, extension string) bool {
 
 
 func ensurePortableRepository(ctx context.Context, db *sql.DB, item backup.MokuArchiveRepositoryInfo) (int64, error) {
-	var id int64
-	err := db.QueryRowContext(ctx, "SELECT id FROM repositories WHERE index_url = ?", item.IndexURL).Scan(&id)
-	if err == nil {
-		if item.Name != "" {
-			_, err = db.ExecContext(ctx, "UPDATE repositories SET name = ?, content_type = ? WHERE id = ?", item.Name, item.ContentType, id)
+	key, err := portableRepositoryKey(item.IndexURL, item.RepositoryKey)
+	if err != nil || key == repository.SideloadRepositoryKey {
+		if err == nil {
+			err = fmt.Errorf("remote repository cannot use the Sideload identity")
 		}
+		return 0, err
+	}
+	var id int64
+	var existingURL, existingKey string
+	err = db.QueryRowContext(ctx, `
+SELECT id, index_url, COALESCE(repository_key, '')
+FROM repositories
+WHERE repository_key = ? OR index_url = ?
+ORDER BY CASE WHEN repository_key = ? THEN 0 ELSE 1 END
+LIMIT 1`, key, item.IndexURL, key).Scan(&id, &existingURL, &existingKey)
+	if err == nil {
+		if existingKey != "" && existingKey != key {
+			return 0, fmt.Errorf("existing repository row %d has a conflicting identity", id)
+		}
+		existingURLKey, keyErr := repository.RepositoryIdentityKey(existingURL)
+		if keyErr != nil || existingURLKey != key {
+			return 0, fmt.Errorf("existing repository row %d does not match archived identity", id)
+		}
+		_, err = db.ExecContext(ctx, `
+UPDATE repositories
+SET repository_key = ?, name = CASE WHEN ? != '' THEN ? ELSE name END,
+    content_type = ?, archived_at = NULL
+WHERE id = ? AND (repository_key IS NULL OR repository_key = ?)`,
+			key, item.Name, item.Name, item.ContentType, id, key)
 		return id, err
 	}
 	if err != sql.ErrNoRows {
 		return 0, err
 	}
 	err = db.QueryRowContext(ctx, `
-INSERT INTO repositories (index_url, name, content_type)
-VALUES (?, ?, ?)
-RETURNING id`, item.IndexURL, nullablePortableName(item.Name), item.ContentType).Scan(&id)
+INSERT INTO repositories (index_url, name, content_type, repository_key)
+VALUES (?, ?, ?, ?)
+RETURNING id`, item.IndexURL, nullablePortableName(item.Name), item.ContentType, key).Scan(&id)
 	return id, err
 }
 
@@ -355,15 +549,19 @@ func ensurePortableSideloadRepository(ctx context.Context, db *sql.DB) (int64, e
 	var id int64
 	err := db.QueryRowContext(ctx, "SELECT id FROM repositories WHERE index_url = 'local:sideload'").Scan(&id)
 	if err == nil {
-		return id, nil
+		_, err = db.ExecContext(ctx, `
+UPDATE repositories SET repository_key = ?
+WHERE id = ? AND (repository_key IS NULL OR repository_key = ?)`,
+			repository.SideloadRepositoryKey, id, repository.SideloadRepositoryKey)
+		return id, err
 	}
 	if err != sql.ErrNoRows {
 		return 0, err
 	}
 	err = db.QueryRowContext(ctx, `
-INSERT INTO repositories (index_url, name, content_type)
-VALUES ('local:sideload', 'Sideloaded', 'manga')
-RETURNING id`).Scan(&id)
+INSERT INTO repositories (index_url, name, content_type, repository_key)
+VALUES ('local:sideload', 'Sideloaded', 'manga', ?)
+RETURNING id`, repository.SideloadRepositoryKey).Scan(&id)
 	return id, err
 }
 
@@ -380,13 +578,16 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 		return stats
 	}
 	repositoryIDs := make(map[string]int64, len(archive.Manifest.Repositories))
+	repositoryURLs := make(map[string]int64, len(archive.Manifest.Repositories))
 	for _, repo := range archive.Manifest.Repositories {
 		id, err := ensurePortableRepository(ctx, db, repo)
 		if err != nil {
 			stats.warnings = append(stats.warnings, fmt.Sprintf("repository %s could not be restored: %v", repo.IndexURL, err))
 			continue
 		}
-		repositoryIDs[repo.IndexURL] = id
+		key, _ := portableRepositoryKey(repo.IndexURL, repo.RepositoryKey)
+		repositoryIDs[key] = id
+		repositoryURLs[repo.IndexURL] = id
 		stats.repositories++
 		if sy != nil {
 			if _, err := sy.SyncRepository(ctx, id); err != nil {
@@ -409,23 +610,88 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 	}
 	client, clientErr := sc.Ensure(ctx)
 	for _, item := range archive.Extensions {
-		repositoryID := sideloadID
-		if id, ok := repositoryIDs[item.RepositoryIndexURL]; ok {
-			repositoryID = id
+		targetKey := item.RepositoryKey
+		if targetKey == "" && item.RepositoryIndexURL != "" {
+			targetKey, err = portableRepositoryKey(item.RepositoryIndexURL, "")
+			if err != nil {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s has invalid repository identity: %v", item.PackageName, err))
+				stats.failed++
+				continue
+			}
 		}
+		if targetKey == "" {
+			stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s has no verifiable repository origin and was not restored", item.PackageName))
+			stats.failed++
+			continue
+		}
+		repositoryID := int64(0)
+		if targetKey == repository.SideloadRepositoryKey {
+			repositoryID = sideloadID
+		} else {
+			repositoryID = repositoryIDs[targetKey]
+			if repositoryID == 0 && item.RepositoryIndexURL != "" {
+				repositoryID = repositoryURLs[item.RepositoryIndexURL]
+			}
+		}
+		if repositoryID == 0 {
+			stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s refers to a repository that could not be restored", item.PackageName))
+			stats.failed++
+			continue
+		}
+
+		// The schema still has global UNIQUE(package_name). Never let a backup
+		// reassign an existing package from a different repository.
+		var existingID int64
+		var existingURL, existingKey, existingAPKURL string
+		ownerErr := db.QueryRowContext(ctx, `
+SELECT e.id, r.index_url, COALESCE(r.repository_key, ''), e.apk_url
+FROM extensions e
+JOIN repositories r ON r.id = e.repository_id
+WHERE e.package_name = ?
+LIMIT 1`, item.PackageName).Scan(&existingID, &existingURL, &existingKey, &existingAPKURL)
+		existingOwner := ownerErr == nil
+		if ownerErr != nil && ownerErr != sql.ErrNoRows {
+			stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s ownership could not be checked: %v", item.PackageName, ownerErr))
+			stats.failed++
+			continue
+		}
+		if existingOwner {
+			currentKey := existingKey
+			if currentKey == "" {
+				if existingURL == "local:sideload" {
+					if existingAPKURL == "" {
+						currentKey = repository.SideloadRepositoryKey
+					}
+				} else {
+					currentKey, _ = repository.RepositoryIdentityKey(existingURL)
+				}
+			}
+			if currentKey == "" || currentKey != targetKey {
+				stats.warnings = append(stats.warnings, fmt.Sprintf(
+					"extension %s was not restored: package already belongs to a different or unknown repository; current ownership was left untouched",
+					item.PackageName,
+				))
+				stats.failed++
+				continue
+			}
+		}
+
 		var repositoryVersion, apkURL string
 		var jarURL, baseURL sql.NullString
-		_ = db.QueryRowContext(ctx, "SELECT version, apk_url, jar_url, base_url FROM extensions WHERE package_name = ?", item.PackageName).Scan(&repositoryVersion, &apkURL, &jarURL, &baseURL)
+		if existingOwner {
+			_ = db.QueryRowContext(ctx, "SELECT version, apk_url, jar_url, base_url FROM extensions WHERE id = ?", existingID).
+				Scan(&repositoryVersion, &apkURL, &jarURL, &baseURL)
+		}
 		versionToStore := item.Version
-		if repositoryVersion != "" && item.RepositoryIndexURL != "local:sideload" {
+		if repositoryVersion != "" && targetKey != repository.SideloadRepositoryKey {
 			versionToStore = repositoryVersion
 		}
 		installedVersionToStore := portableInstalledVersion(item)
 		installed := false
 		binaryPath := ""
-		// Remove any cached/runtime copy first. The sandbox considers same-sized
-		// files up to date, which is not sufficient for restoring an exact backup.
-		if clientErr == nil {
+
+		// Only unload the package after proving the current row belongs to this repository.
+		if existingOwner && clientErr == nil {
 			if _, unloadErr := client.UnloadExtension(ctx, item.PackageName); unloadErr != nil {
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s could not be replaced: %v", item.PackageName, unloadErr))
 				stats.failed++
@@ -475,23 +741,19 @@ func restorePortableExtensions(ctx context.Context, db *sql.DB, q *sqlcgen.Queri
 				continue
 			}
 			binaryPath = dest
-			_, err := q.UpsertSideloadedExtension(ctx, sqlcgen.UpsertSideloadedExtensionParams{
-				RepositoryID: sideloadID, PackageName: item.PackageName, Name: item.Name,
-				Version: item.Version, ContentType: item.ContentType, Lang: item.Lang,
-			})
-			if err != nil {
-				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s metadata could not be saved: %v", item.PackageName, err))
-				stats.failed++
-				continue
+			if targetKey == repository.SideloadRepositoryKey {
+				_, err := q.UpsertSideloadedExtension(ctx, sqlcgen.UpsertSideloadedExtensionParams{
+					RepositoryID: sideloadID, PackageName: item.PackageName, Name: item.Name,
+					Version: item.Version, ContentType: item.ContentType, Lang: item.Lang,
+				})
+				if err != nil {
+					stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s metadata could not be saved: %v", item.PackageName, err))
+					stats.failed++
+					continue
+				}
 			}
 			installed = true
-		case item.RepositoryIndexURL != "" && item.RepositoryIndexURL != "local:sideload":
-			_, ok := repositoryIDs[item.RepositoryIndexURL]
-			if !ok {
-				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s has no archived binary and its repository was unavailable", item.PackageName))
-				stats.failed++
-				continue
-			}
+		case targetKey != repository.SideloadRepositoryKey:
 			result, err := sy.InstallExtension(ctx, item.PackageName)
 			if err == nil {
 				versionToStore = result.Version
@@ -525,10 +787,10 @@ SET repository_id = ?, name = ?, version = ?, content_type = ?, lang = ?,
     apk_url = ?, jar_url = ?, base_url = ?,
     installed = TRUE, enabled = ?, installed_version = ?, source_id = ?,
     jar_path = CASE WHEN ? != '' THEN ? ELSE jar_path END
-WHERE package_name = ?`,
+WHERE id = ? AND package_name = ?`,
 				repositoryID, item.Name, versionToStore, item.ContentType, item.Lang,
-				apkURL, jarURL, baseURL, item.Enabled, installedVersionToStore, item.SourceID,
-				binaryPath, binaryPath, item.PackageName)
+				apkURL, jarURL, baseURL, item.Enabled, installedVersionToStore,
+				item.SourceID, binaryPath, binaryPath, existingIDOrCurrent(ctx, db, existingOwner, existingID, item.PackageName), item.PackageName)
 			if err != nil {
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s was installed but its original metadata could not be restored: %v", item.PackageName, err))
 				stats.failed++
@@ -538,6 +800,14 @@ WHERE package_name = ?`,
 		}
 	}
 	return stats
+}
+
+func existingIDOrCurrent(ctx context.Context, db *sql.DB, known bool, id int64, packageName string) int64 {
+	if known {
+		return id
+	}
+	_ = db.QueryRowContext(ctx, "SELECT id FROM extensions WHERE package_name = ?", packageName).Scan(&id)
+	return id
 }
 
 func portableInstalledVersion(item backup.MokuArchiveExtension) string {

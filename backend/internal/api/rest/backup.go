@@ -118,6 +118,10 @@ func (h *BackupImportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	warnings := append([]string(nil), portableStats.warnings...)
+	if archive != nil && archive.Manifest.Version >= 3 {
+		warnings = append(warnings, restorePortableSourceProvenance(ictx, h.DB, archive)...)
+		warnings = append(warnings, restorePortableSourceVariants(ictx, h.DB, archive)...)
+	}
 	warnings = append(warnings, res.Warnings...)
 	response := map[string]any{
 		"mangaImported":      res.MangaImported,
