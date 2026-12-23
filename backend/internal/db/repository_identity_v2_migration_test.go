@@ -1,0 +1,318 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tsunagu/backend/internal/repository"
+)
+
+// This is deliberately a test-only migration prototype. It starts from the real schema at
+// 0040 and exercises the SQLite table rebuild before a production migration is registered.
+func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
+	conn := openAt(t, filepath.Join(t.TempDir(), "repository-identity-v2.db"), "0040_require_source_package_provenance.sql")
+
+	mustExec(t, conn, `INSERT INTO repositories (id, index_url, name) VALUES
+		(1, 'https://repo-a.example/index.min.json', 'Repository A'),
+		(2, 'https://repo-b.example/index.min.json', 'Repository B'),
+		(3, 'local:sideload', 'Sideloaded')`)
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+	VALUES
+		(10, 1, 'org.example.shared', 'Shared A', '1', 'manga', 'en', 'https://repo-a.example/shared.apk', 0),
+		(11, 2, 'org.example.independent', 'Independent B', '1', 'manga', 'en', 'https://repo-b.example/independent.apk', 0),
+		(12, 3, 'org.example.moved', 'Moved from remote', '1', 'manga', 'en', 'https://repo-a.example/moved.apk', 0),
+		(13, 3, 'org.example.local', 'Local sideload', '1', 'manga', 'en', '', 0)`)
+	mustExec(t, conn, `INSERT INTO extension_source_variants
+		(package_name, source_id, extension_id, name, lang, content_type, supports_latest, base_url, is_preferred, available)
+	VALUES
+		('org.example.shared', 101, 10, 'Shared A', 'en', 'manga', 1, 'https://a.example', 1, 1),
+		('org.example.independent', 202, 11, 'Independent B', 'pt-BR', 'manga', 1, 'https://b.example', 1, 1),
+		('org.example.orphan', 303, NULL, 'Orphaned variant', 'pt-BR', 'manga', 1, '', 0, 0)`)
+
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
+		(1, 'Shared A', '/same-title', 'manga', 'Shared title'),
+		(2, 'Unknown import', '/unknown-title', 'manga', 'Unknown provenance'),
+		(3, 'Moved from remote', '/moved-title', 'manga', 'Moved extension'),
+		(4, 'Local sideload', '/local-title', 'manga', 'Sideload title')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
+	VALUES
+		(100, 1, 'extension', 10, 'Shared A', 'org.example.shared', '/same-title', 'Shared title', 0, 101),
+		(101, 2, 'extension', NULL, 'Unknown import', 'org.example.orphan', '/unknown-title', 'Unknown provenance', 0, 303),
+		(102, 3, 'extension', 12, 'Moved from remote', 'org.example.moved', '/moved-title', 'Moved extension', 0, 404),
+		(103, 4, 'extension', 13, 'Local sideload', 'org.example.local', '/local-title', 'Sideload title', 0, 505)`)
+	mustExec(t, conn, `INSERT INTO chapters (id, media_id, source_id, external_id, number)
+		VALUES (1000, 1, 100, '/chapter-1', 1), (1001, 3, 102, '/chapter-2', 2)`)
+	mustExec(t, conn, `INSERT INTO reading_progress (id, media_id, chapter_id, progress, completed)
+		VALUES (2000, 1, 1000, 0.75, 0)`)
+	mustExec(t, conn, `INSERT INTO downloads (id, chapter_id, status) VALUES (3000, 1001, 'done')`)
+	mustExec(t, conn, `INSERT INTO folders (id, name) VALUES (4000, 'Migration fixture')`)
+	mustExec(t, conn, `INSERT INTO media_folders (media_id, folder_id) VALUES (1, 4000)`)
+
+	before := repositoryIdentityFixtureCounts(t, conn)
+	repoKeys := map[int64]string{}
+	rows, err := conn.Query(`SELECT id, index_url FROM repositories ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		var indexURL string
+		if err := rows.Scan(&id, &indexURL); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		key := repository.SideloadRepositoryKey
+		if indexURL != "local:sideload" {
+			key, err = repository.RepositoryIdentityKey(indexURL)
+			if err != nil {
+				rows.Close()
+				t.Fatalf("derive repository key for %q: %v", indexURL, err)
+			}
+		}
+		repoKeys[id] = key
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var script []string
+	script = append(script,
+		"ALTER TABLE repositories ADD COLUMN repository_key TEXT;",
+		"ALTER TABLE repositories ADD COLUMN archived_at TIMESTAMP;",
+	)
+	for id, key := range repoKeys {
+		script = append(script, fmt.Sprintf("UPDATE repositories SET repository_key = %s WHERE id = %d;", sqlString(key), id))
+	}
+	script = append(script,
+		"CREATE UNIQUE INDEX idx_repositories_repository_key ON repositories(repository_key);",
+		"DROP TRIGGER IF EXISTS extension_source_variant_relink;",
+		"DROP TRIGGER IF EXISTS extension_source_variant_removed;",
+		"DROP TRIGGER IF EXISTS extension_source_default_insert;",
+		"DROP TRIGGER IF EXISTS extension_source_default_update;",
+		"DROP TRIGGER IF EXISTS extension_source_variant_relink_update;",
+		"DROP TRIGGER IF EXISTS mihon_source_relink_insert;",
+		"DROP TRIGGER IF EXISTS mihon_source_relink_source_id;",
+		`CREATE TABLE extensions_new (
+			id INTEGER PRIMARY KEY,
+			runtime_id TEXT NOT NULL UNIQUE,
+			repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+			package_name TEXT NOT NULL,
+			name TEXT NOT NULL,
+			version TEXT NOT NULL,
+			content_type TEXT NOT NULL CHECK (content_type IN ('manga', 'novel', 'anime')),
+			lang TEXT NOT NULL,
+			icon_url TEXT,
+			icon_local_path TEXT,
+			apk_url TEXT NOT NULL,
+			jar_url TEXT,
+			jar_path TEXT,
+			installed BOOLEAN NOT NULL DEFAULT FALSE,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			installed_at TIMESTAMP,
+			installed_version TEXT,
+			needs_update BOOLEAN GENERATED ALWAYS AS (
+				installed AND installed_version IS NOT NULL AND installed_version != version
+			) STORED,
+			is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			source_id INTEGER NOT NULL DEFAULT 0,
+			base_url TEXT NOT NULL DEFAULT '',
+			UNIQUE(repository_id, package_name)
+		);`,
+		`INSERT INTO extensions_new (
+			id, runtime_id, repository_id, package_name, name, version, content_type, lang,
+			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
+		)
+		SELECT id,
+			lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' ||
+			substr(lower(hex(randomblob(2))), 2) || '-' ||
+			substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
+			lower(hex(randomblob(6))),
+			repository_id, package_name, name, version, content_type, lang,
+			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
+		FROM extensions;`,
+		"DROP TABLE extensions;",
+		"ALTER TABLE extensions_new RENAME TO extensions;",
+		"CREATE INDEX idx_extensions_repository_id ON extensions(repository_id);",
+		"CREATE INDEX idx_extensions_installed ON extensions(installed) WHERE installed = TRUE;",
+		`CREATE TABLE extension_source_variants_new (
+			id INTEGER PRIMARY KEY,
+			repository_key TEXT,
+			package_name TEXT NOT NULL,
+			source_id INTEGER NOT NULL,
+			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+			name TEXT NOT NULL DEFAULT '',
+			lang TEXT NOT NULL DEFAULT 'all',
+			icon_url TEXT,
+			content_type TEXT NOT NULL DEFAULT 'manga',
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			base_url TEXT NOT NULL DEFAULT '',
+			is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			available BOOLEAN NOT NULL DEFAULT TRUE CHECK (available IN (TRUE, FALSE)),
+			UNIQUE(repository_key, package_name, source_id)
+		);`,
+		`INSERT INTO extension_source_variants_new (
+			id, repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+			content_type, supports_latest, base_url, is_preferred, updated_at, available
+		)
+		SELECT v.rowid,
+			CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END,
+			v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url,
+			v.content_type, v.supports_latest, v.base_url, v.is_preferred, v.updated_at, v.available
+		FROM extension_source_variants v
+		LEFT JOIN extensions e ON e.id = v.extension_id
+		LEFT JOIN repositories r ON r.id = e.repository_id;`,
+		"DROP TABLE extension_source_variants;",
+		"ALTER TABLE extension_source_variants_new RENAME TO extension_source_variants;",
+		"CREATE INDEX idx_extension_source_variants_extension ON extension_source_variants(extension_id);",
+		"CREATE INDEX idx_extension_source_variants_source_id ON extension_source_variants(source_id);",
+		"ALTER TABLE media_sources ADD COLUMN repository_key TEXT;",
+		"ALTER TABLE media_sources ADD COLUMN repository_name TEXT;",
+		`UPDATE media_sources
+		SET repository_key = (
+			SELECT CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END
+			FROM extensions e JOIN repositories r ON r.id = e.repository_id
+			WHERE e.id = media_sources.extension_id
+		),
+		repository_name = (
+			SELECT CASE
+				WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL
+				WHEN r.index_url = 'local:sideload' THEN 'Sideloaded'
+				ELSE COALESCE(NULLIF(r.name, ''), r.index_url)
+			END
+			FROM extensions e JOIN repositories r ON r.id = e.repository_id
+			WHERE e.id = media_sources.extension_id
+		)
+		WHERE extension_id IS NOT NULL;`,
+		"DROP INDEX IF EXISTS idx_media_sources_identity;",
+		`CREATE UNIQUE INDEX idx_media_sources_repository_identity
+			ON media_sources(repository_key, package_name, legacy_source_id, external_id)
+			WHERE kind = 'extension' AND repository_key IS NOT NULL
+				AND package_name != '' AND legacy_source_id IS NOT NULL;`,
+	)
+	if err := migrateRebuild(conn, "synthetic_repository_identity_v2.sql", strings.Join(script, "\n")); err != nil {
+		t.Fatalf("synthetic rebuild failed: %v", err)
+	}
+
+	after := repositoryIdentityFixtureCounts(t, conn)
+	if before != after {
+		t.Fatalf("row counts changed across rebuild: before=%v after=%v", before, after)
+	}
+
+	for id, want := range repoKeys {
+		got := scalar[string](t, conn, "SELECT repository_key FROM repositories WHERE id = ?", id)
+		if got != want {
+			t.Errorf("repository %d key = %q, want %q", id, got, want)
+		}
+	}
+	var runtimeCount, distinctRuntimeCount int
+	if err := conn.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT runtime_id) FROM extensions`).Scan(&runtimeCount, &distinctRuntimeCount); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeCount != 4 || distinctRuntimeCount != runtimeCount {
+		t.Fatalf("runtime IDs are not unique: rows=%d distinct=%d", runtimeCount, distinctRuntimeCount)
+	}
+	if invalid := scalar[int](t, conn, `SELECT COUNT(*) FROM extensions WHERE length(runtime_id) != 36`); invalid != 0 {
+		t.Fatalf("%d runtime IDs are not UUID-shaped", invalid)
+	}
+
+	wantA := repoKeys[1]
+	wantB := repoKeys[2]
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 100"); got != wantA {
+		t.Errorf("retained source provenance = %q, want repository A key %q", got, wantA)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_name FROM media_sources WHERE id = 100"); got != "Repository A" {
+		t.Errorf("repository name snapshot = %q", got)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 101"); got.Valid {
+		t.Errorf("unknown historical source received guessed provenance %q", got.String)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 102"); got.Valid {
+		t.Errorf("moved remote extension was misclassified as sideload: %q", got.String)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 103"); got != repository.SideloadRepositoryKey {
+		t.Errorf("explicit sideload source key = %q", got)
+	}
+
+	// The new composite identity must permit the same package and Source ID in another repo,
+	// while still rejecting duplicates inside one repo.
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
+		        'org.example.shared', 'Shared B', '1', 'manga', 'en', 'https://repo-b.example/shared.apk', 0)`)
+	mustExec(t, conn, `INSERT INTO extension_source_variants
+		(repository_key, package_name, source_id, extension_id, name, lang, content_type)
+		VALUES (?, 'org.example.shared', 101, 20, 'Shared B', 'pt-BR', 'manga')`, wantB)
+	if _, err := conn.Exec(`INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url)
+		VALUES (21, '00000000-0000-4000-8000-000000000021', 2,
+		        'org.example.shared', 'Duplicate B', '1', 'manga', 'en', 'https://repo-b.example/duplicate.apk')`); err == nil {
+		t.Fatal("same repository accepted a duplicate package_name")
+	}
+	if _, err := conn.Exec(`INSERT INTO extension_source_variants
+		(repository_key, package_name, source_id, name)
+		VALUES (?, 'org.example.shared', 101, 'Duplicate A')`, wantA); err == nil {
+		t.Fatal("same repository accepted a duplicate variant identity")
+	}
+
+	// The old package/external-ID index must also become repository-scoped.
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (5, 'Shared B', '/same-title', 'manga', 'Shared title B')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+
+	fkViolations := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_foreign_key_check")
+	if fkViolations != 0 {
+		t.Fatalf("synthetic rebuild left %d foreign-key violations", fkViolations)
+	}
+}
+
+func repositoryIdentityFixtureCounts(t *testing.T, conn *sql.DB) [9]int {
+	t.Helper()
+	return [9]int{
+		scalar[int](t, conn, "SELECT COUNT(*) FROM repositories"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM extensions"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM extension_source_variants"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM media"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM media_sources"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM chapters"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM reading_progress"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM downloads"),
+		scalar[int](t, conn, "SELECT COUNT(*) FROM media_folders"),
+	}
+}
+
+func sqlString(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func TestRepositoryIdentitySyntheticRebuildRollsBackForeignKeyViolation(t *testing.T) {
+	conn := openAt(t, filepath.Join(t.TempDir(), "repository-identity-rollback.db"), "0040_require_source_package_provenance.sql")
+	script := `CREATE TABLE synthetic_fk_probe (
+		id INTEGER PRIMARY KEY,
+		media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE
+	);
+	INSERT INTO synthetic_fk_probe (id, media_id) VALUES (1, 999999);`
+	if err := migrateRebuild(conn, "synthetic_repository_identity_failure.sql", script); err == nil {
+		t.Fatal("rebuild with a broken foreign key unexpectedly succeeded")
+	}
+	if exists := scalar[int](t, conn, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'synthetic_fk_probe'`); exists != 0 {
+		t.Fatal("failed synthetic rebuild left its table behind instead of rolling back")
+	}
+	if recorded := scalar[int](t, conn, `SELECT COUNT(*) FROM schema_migrations WHERE name = 'synthetic_repository_identity_failure.sql'`); recorded != 0 {
+		t.Fatal("failed synthetic rebuild was marked as applied")
+	}
+	if enabled := scalar[int](t, conn, "PRAGMA foreign_keys"); enabled != 1 {
+		t.Fatalf("foreign keys were not restored after rollback: %d", enabled)
+	}
+}
