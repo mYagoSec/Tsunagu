@@ -345,3 +345,43 @@ func TestRepositoryIdentitySyntheticRebuildRollsBackForeignKeyViolation(t *testi
 		t.Fatalf("foreign keys were not restored after rollback: %d", enabled)
 	}
 }
+
+
+func TestRepositoryIdentitySyntheticRebuildRejectsCanonicalCollision(t *testing.T) {
+	conn := openAt(t, filepath.Join(t.TempDir(), "repository-identity-collision.db"), "0040_require_source_package_provenance.sql")
+	const firstURL = "https://EXAMPLE.com:443/index.min.json"
+	const secondURL = "https://example.com/index.min.json"
+	firstKey, err := repository.RepositoryIdentityKey(firstURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondKey, err := repository.RepositoryIdentityKey(secondURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey != secondKey {
+		t.Fatalf("fixture URLs should canonicalize to one identity: %q != %q", firstKey, secondKey)
+	}
+	mustExec(t, conn, `INSERT INTO repositories (id, index_url, name) VALUES
+		(1, ?, 'Canonical duplicate A'),
+		(2, ?, 'Canonical duplicate B')`, firstURL, secondURL)
+
+	script := strings.Join([]string{
+		"ALTER TABLE repositories ADD COLUMN repository_key TEXT;",
+		fmt.Sprintf("UPDATE repositories SET repository_key = %s WHERE id = 1;", sqlString(firstKey)),
+		fmt.Sprintf("UPDATE repositories SET repository_key = %s WHERE id = 2;", sqlString(secondKey)),
+		"CREATE UNIQUE INDEX idx_repositories_repository_key ON repositories(repository_key);",
+	}, "\n")
+	if err := migrateRebuild(conn, "synthetic_repository_identity_collision.sql", script); err == nil {
+		t.Fatal("canonical repository collision unexpectedly passed the unique-key preflight")
+	}
+	if column := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_table_info('repositories') WHERE name = 'repository_key'"); column != 0 {
+		t.Fatal("canonical collision left the partially migrated repository_key column behind")
+	}
+	if recorded := scalar[int](t, conn, "SELECT COUNT(*) FROM schema_migrations WHERE name = 'synthetic_repository_identity_collision.sql'"); recorded != 0 {
+		t.Fatal("canonical collision was recorded as an applied migration")
+	}
+	if count := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 2 {
+		t.Fatalf("canonical collision changed repository rows: got %d, want 2", count)
+	}
+}
