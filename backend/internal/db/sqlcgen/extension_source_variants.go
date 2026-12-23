@@ -22,7 +22,7 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailable(ctx context.Context, pa
 func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx context.Context, extensionID int64) error {
 	_, err := q.db.ExecContext(ctx, `
 		UPDATE extension_source_variants
-		SET extension_id = NULL, is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+		SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
 		WHERE extension_id = ?
 	`, extensionID)
 	return err
