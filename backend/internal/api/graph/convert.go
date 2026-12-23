@@ -730,7 +730,7 @@ func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sq
 		if err != nil {
 			return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", id, err)
 		}
-		variant, err := r.Q.GetExtensionSourceVariant(ctx, ext.PackageName, sourceID)
+		variant, err := r.Q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, sourceID)
 		if err != nil {
 			return sqlcgen.Extension{}, fmt.Errorf("lookup source variant %s/%d: %w", ext.PackageName, sourceID, err)
 		}
