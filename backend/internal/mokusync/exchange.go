@@ -20,9 +20,9 @@ type ExchangeRequest struct {
 	Ops      []Op          `json:"ops"`
 	Complete bool          `json:"complete"`
 	// WaitMillis holds the reply until the receiver has something new or the time runs out.
-	WaitMillis int64 `json:"wait,omitempty"`
+	WaitMillis   int64          `json:"wait,omitempty"`
 	// Port is the caller's own sync port, so the receiver can dial it back at its current address.
-	Port int             `json:"port,omitempty"`
+	Port         int            `json:"port,omitempty"`
 	Seen         map[string]Seen `json:"seen,omitempty"`
 	Capabilities []string       `json:"capabilities,omitempty"`
 }
