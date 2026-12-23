@@ -3,7 +3,6 @@ package sync
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"testing"
 
@@ -144,8 +143,5 @@ func TestDeleteRepositoryRefusesToArchiveSideloadNamespace(t *testing.T) {
 	}
 	if archived := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 0 {
 		t.Fatal("rejected sideload archive changed archived_at")
-	}
-	if !errors.Is(err, err) {
-		t.Fatal("unreachable")
 	}
 }
