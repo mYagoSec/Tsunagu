@@ -102,6 +102,16 @@ func TestImportDBInBatches(t *testing.T) {
 	if res.MangaImported != titles+3 || res.MangaSkipped != 0 || res.CategoriesImported != 2 || len(res.Warnings) != 1 {
 		t.Fatalf("result = %+v", res)
 	}
+	var firstPackage string
+	var firstExtensionID sql.NullInt64
+	if err := conn.QueryRow(`SELECT s.package_name, s.extension_id
+		FROM media_sources s JOIN media m ON m.id = s.media_id
+		WHERE m.title = 'Title 0'`).Scan(&firstPackage, &firstExtensionID); err != nil {
+		t.Fatal(err)
+	}
+	if firstPackage != "com.example.test" || !firstExtensionID.Valid {
+		t.Fatalf("known source was not imported through its extension: package=%q extension=%+v", firstPackage, firstExtensionID)
+	}
 
 	// Ordinary and unavailable-source chapters, reading progress and bookmarks survive.
 	var chapters, read, bookmarked int
