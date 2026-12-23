@@ -46,6 +46,13 @@ func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medi
 		ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
+		// Imported Mihon/MangaDex rows may have no local extension_id. Relink only
+		// through the retained legacy package/source identity, never by a guessed repo.
+		src, err = q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
+			PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+		})
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return create(ctx, q, l)
 	}
 	if err != nil {
@@ -135,7 +142,7 @@ func create(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medium,
 	// A different language variant of the same package entry is another source of
 	// the same title, not a duplicate library row. Reuse the existing media record
 	// and keep each chapter list attached to its own language-specific source row.
-	existing, lookupErr := q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
+	existing, lookupErr := q.GetMediaByExtensionID(ctx, sqlcgen.GetMediaByExtensionIDParams{
 		ExtensionID: l.Extension.ID,
 		ExternalID:  l.ExternalID,
 		// Zero deliberately matches any variant; exact source identity was already
