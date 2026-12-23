@@ -192,6 +192,8 @@ type testCapabilityPeer struct {
 	hello        PeerHello
 	helloCalls   int
 	exchangeCall int
+	response     ExchangeResponse
+	exchangeErr  error
 }
 
 func (p *testCapabilityPeer) Hello(context.Context) (PeerHello, error) {
@@ -201,7 +203,7 @@ func (p *testCapabilityPeer) Hello(context.Context) (PeerHello, error) {
 
 func (p *testCapabilityPeer) Exchange(context.Context, ExchangeRequest) (ExchangeResponse, error) {
 	p.exchangeCall++
-	return ExchangeResponse{}, nil
+	return p.response, p.exchangeErr
 }
 
 func seedRepositoryV2Operation(t *testing.T, n *node) {
@@ -231,6 +233,37 @@ func TestSyncWithPreflightsBeforeSendingV2ToLegacyPeer(t *testing.T) {
 	}
 	if peer.exchangeCall != 0 {
 		t.Fatalf("Exchange() called %d times; v2 data must not be sent to a legacy peer", peer.exchangeCall)
+	}
+}
+
+func TestSyncWithRejectsUnsupportedV2OperationsReturnedByPeer(t *testing.T) {
+	local := newNode(t, "desktop", nil)
+	peer := &testCapabilityPeer{
+		hello: PeerHello{Node: "untrusted-peer"},
+		response: ExchangeResponse{
+			Node: "untrusted-peer",
+			Ops: []Op{{
+				Origin: "untrusted-peer",
+				Seq:    1,
+				Clock:  "00000000000000000001",
+				Kind:   KindTitleSource,
+				Field:  syncIdentityV2Prefix + "source",
+				Type:   OpAdd,
+			}},
+		},
+	}
+
+	if err := local.e.SyncWith(local.ctx, peer, "untrusted-peer"); !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("SyncWith() error = %v, want ErrPeerUpgradeRequired for unsupported peer response", err)
+	}
+	if peer.exchangeCall != 1 {
+		t.Fatalf("Exchange() called %d times, want once", peer.exchangeCall)
+	}
+	if got := local.strings("SELECT origin FROM sync_ops WHERE origin = 'untrusted-peer'"); len(got) != 0 {
+		t.Fatalf("unsupported peer response changed the local sync log: %v", got)
+	}
+	if got := local.strings("SELECT node FROM sync_peers WHERE node = 'untrusted-peer'"); len(got) != 0 {
+		t.Fatalf("unsupported peer response advanced saved peer state: %v", got)
 	}
 }
 
