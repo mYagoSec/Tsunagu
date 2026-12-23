@@ -560,11 +560,18 @@ func ensurePortableSideloadRepository(ctx context.Context, db *sql.DB) (int64, e
 	var id int64
 	err := db.QueryRowContext(ctx, "SELECT id FROM repositories WHERE index_url = 'local:sideload'").Scan(&id)
 	if err == nil {
-		_, err = db.ExecContext(ctx, `
+		result, updateErr := db.ExecContext(ctx, `
 UPDATE repositories SET repository_key = ?
 WHERE id = ? AND (repository_key IS NULL OR repository_key = ?)`,
 			repository.SideloadRepositoryKey, id, repository.SideloadRepositoryKey)
-		return id, err
+		if updateErr != nil {
+			return 0, updateErr
+		}
+		affected, updateErr := result.RowsAffected()
+		if updateErr != nil || affected != 1 {
+			return 0, fmt.Errorf("sideload repository has a conflicting identity")
+		}
+		return id, nil
 	}
 	if err != sql.ErrNoRows {
 		return 0, err
@@ -830,6 +837,15 @@ WHERE id = ? AND package_name = ? AND repository_id IN (?, ?)`,
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s ownership changed during restore; metadata was not reassigned", item.PackageName))
 				stats.failed++
 				continue
+			}
+			if targetKey != repository.SideloadRepositoryKey {
+				if _, err := db.ExecContext(ctx, `
+UPDATE extension_source_variants
+SET repository_key = ?, available = available, updated_at = CURRENT_TIMESTAMP
+WHERE package_name = ? AND extension_id = ? AND repository_key = ?`,
+					targetKey, item.PackageName, restoredID, repository.SideloadRepositoryKey); err != nil {
+					stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s installed, but new source variants could not be assigned to its archived repository: %v", item.PackageName, err))
+				}
 			}
 			stats.installed++
 		}
