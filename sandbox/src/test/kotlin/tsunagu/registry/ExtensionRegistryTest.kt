@@ -178,6 +178,57 @@ class ExtensionRegistryTest {
         }
     }
 
+
+    @Test
+    fun legacySideloadMigrationPreservesFilesWhenDeclaredIdCollidesWithRuntimeId() {
+        val root = Files.createTempDirectory("extension-registry-legacy-sideload-collision").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val runtimeFile = File(extensionDirectory, "ext-7.js").apply { writeText("runtime-artifact") }
+        val collidingLegacyFile = File(extensionDirectory, "sideload-100.js").apply { writeText("legacy-collision") }
+        val migratableLegacyFile = File(extensionDirectory, "sideload-200.js").apply { writeText("legacy-free") }
+        val registry = ExtensionRegistry(extensionDirectory, novelEnabled = true).apply {
+            extensionPackageName = { file ->
+                when (file.name) {
+                    "sideload-100.js" -> "ext-7"
+                    "sideload-200.js" -> "legacy-plugin"
+                    else -> error("unexpected legacy fixture: ${file.name}")
+                }
+            }
+            extensionLoader = { file ->
+                val source = FakeSource(file.readText())
+                LoadedExtension(
+                    packageName = "eu.example.sharedextension",
+                    source = source,
+                    classLoader = object : ClassLoader() {},
+                    contentType = ContentType.NOVEL,
+                    sources = listOf(source),
+                )
+            }
+        }
+
+        try {
+            registry.loadAll()
+
+            assertTrue(runtimeFile.isFile, "the existing runtime artifact must remain")
+            assertEquals("runtime-artifact", runtimeFile.readText())
+            assertTrue(collidingLegacyFile.isFile, "a colliding legacy file must not be deleted")
+            assertEquals("legacy-collision", collidingLegacyFile.readText())
+            assertFalse(migratableLegacyFile.exists(), "a legacy file with a free target should still migrate")
+            assertEquals("legacy-free", File(extensionDirectory, "legacy-plugin.js").readText())
+
+            fun marker(runtimeId: String): String {
+                val lease = assertNotNull(registry.acquire(runtimeId), "runtime $runtimeId should remain independently loadable")
+                return lease.use { (it.extension.source as FakeSource).marker }
+            }
+
+            assertEquals("runtime-artifact", marker("ext-7"))
+            assertEquals("legacy-collision", marker("sideload-100"))
+            assertEquals("legacy-free", marker("legacy-plugin"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun assertSameSourceMarker(expected: String, source: Any) {
         assertEquals(expected, (source as FakeSource).marker)
     }

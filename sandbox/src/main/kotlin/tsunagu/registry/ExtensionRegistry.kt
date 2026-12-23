@@ -4,6 +4,7 @@ import tsunagu.loader.ExtensionLoader
 import tsunagu.loader.LoadedExtension
 import java.io.Closeable
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -60,6 +61,7 @@ class ExtensionRegistry(
 
     // Injectable only for deterministic registry tests; production always uses ExtensionLoader.
     internal var extensionLoader: (File) -> LoadedExtension = ExtensionLoader::load
+    internal var extensionPackageName: (File) -> String = ExtensionLoader::peekPackageName
 
     init {
         extensionsDir.mkdirs()
@@ -242,13 +244,25 @@ class ExtensionRegistry(
         )
     }
 
-    // Rename legacy sideload-<nanos>.js files to <plugin id>.js.
+    // Migrate legacy sideload-<nanos>.js names when the declared ID is free.
+    // If it collides with a runtime-ID artifact, preserve the legacy file under
+    // its unique filename instead of deleting either extension.
     private fun renameSideload(file: File): File {
         if (!file.name.startsWith("sideload-")) return file
         return runCatching {
-            val target = targetFile(ExtensionLoader.peekPackageName(file), "js")
-            if (!target.exists()) Files.move(file.toPath(), target.toPath()) else file.delete()
-            target
+            val target = targetFile(extensionPackageName(file), "js")
+            if (target.exists()) {
+                println("Keeping legacy sideloaded plugin ${file.name}: runtime artifact ${target.name} already exists")
+                return@runCatching file
+            }
+            try {
+                Files.move(file.toPath(), target.toPath())
+                target
+            } catch (_: FileAlreadyExistsException) {
+                // Do not overwrite or discard an artifact created during migration.
+                println("Keeping legacy sideloaded plugin ${file.name}: runtime artifact ${target.name} appeared during migration")
+                file
+            }
         }.getOrElse {
             println("FAILED to rename sideloaded plugin $file: ${it.message}")
             file
