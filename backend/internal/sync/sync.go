@@ -795,26 +795,35 @@ func logExtensionPerf(operation, stage string, started time.Time, err error) {
 		operation, stage, time.Since(started).Milliseconds(), status)
 }
 
+// InstallExtension keeps the package-name API for older callers. New GraphQL paths
+// resolve the local row first and call InstallExtensionByID to avoid name ambiguity.
 func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-
-	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
-	logExtensionPerf("install", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
+	return s.InstallExtensionByID(ctx, ext.ID)
+}
+
+func (s *Syncer) InstallExtensionByID(ctx context.Context, extensionID int64) (sqlcgen.Extension, error) {
+	stageStarted := time.Now()
+	ext, err := s.q.GetExtension(ctx, extensionID)
+	logExtensionPerf("install", "extension_lookup", stageStarted, err)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+	}
 
 	lockStarted := time.Now()
-	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	lock := s.lockFor(fmt.Sprintf("extension:%d", extensionID))
 	lock.Lock()
 	logExtensionPerf("install", "extension_lock_wait", lockStarted, nil)
 	defer lock.Unlock()
-	ext, err = s.q.GetExtension(ctx, ext.ID)
+	ext, err = s.q.GetExtension(ctx, extensionID)
 	if err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", extensionID, err)
 	}
 
 	stageStarted = time.Now()
@@ -847,23 +856,31 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 	return installed, nil
 }
 
+// UninstallExtension is retained for callers that still identify a source by package name.
 func (s *Syncer) UninstallExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
-	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	return s.UninstallExtensionByID(ctx, ext.ID)
+}
+
+func (s *Syncer) UninstallExtensionByID(ctx context.Context, extensionID int64) (sqlcgen.Extension, error) {
+	ext, err := s.q.GetExtension(ctx, extensionID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+	}
+	lock := s.lockFor(fmt.Sprintf("extension:%d", extensionID))
 	lock.Lock()
 	defer lock.Unlock()
-	ext, err = s.q.GetExtension(ctx, ext.ID)
+	ext, err = s.q.GetExtension(ctx, extensionID)
 	if err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", extensionID, err)
 	}
-	updated, err := s.q.MarkExtensionUninstalled(ctx, ext.ID)
+	updated, err := s.q.MarkExtensionUninstalled(ctx, extensionID)
 	if err != nil {
 		return sqlcgen.Extension{}, err
 	}
@@ -1007,26 +1024,34 @@ func (s *Syncer) PersistExtensionVariants(ctx context.Context, ext sqlcgen.Exten
 	return ext
 }
 
+// UpdateExtension is retained for callers that still identify a source by package name.
 func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcgen.Extension, error) {
 	if !repository.IsValidPackageName(packageName) {
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
-
-	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
-	logExtensionPerf("update", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
+	return s.UpdateExtensionByID(ctx, ext.ID)
+}
+
+func (s *Syncer) UpdateExtensionByID(ctx context.Context, extensionID int64) (sqlcgen.Extension, error) {
+	stageStarted := time.Now()
+	ext, err := s.q.GetExtension(ctx, extensionID)
+	logExtensionPerf("update", "extension_lookup", stageStarted, err)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+	}
 
 	lockStarted := time.Now()
-	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	lock := s.lockFor(fmt.Sprintf("extension:%d", extensionID))
 	lock.Lock()
 	logExtensionPerf("update", "extension_lock_wait", lockStarted, nil)
 	defer lock.Unlock()
-	ext, err = s.q.GetExtension(ctx, ext.ID)
+	ext, err = s.q.GetExtension(ctx, extensionID)
 	if err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", extensionID, err)
 	}
 
 	stageStarted = time.Now()
@@ -1059,6 +1084,7 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 	}
 	return updated, nil
 }
+
 
 func nullString(s string) sql.NullString {
 	if s == "" {
