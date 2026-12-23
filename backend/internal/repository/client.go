@@ -67,12 +67,12 @@ func DeriveRepoName(indexURL string) string {
 	return u.Host
 }
 
-func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (string, error) {
-	return DownloadExtensionFileContext(context.Background(), cacheDir, packageName, version, downloadURL, ext)
+func DownloadExtensionFile(cacheDir, artifactKey, version, downloadURL, ext string) (string, error) {
+	return DownloadExtensionFileContext(context.Background(), cacheDir, artifactKey, version, downloadURL, ext)
 }
 
 // DownloadExtensionFileContext downloads an extension artifact while honoring cancellation.
-func DownloadExtensionFileContext(ctx context.Context, cacheDir, packageName, version, downloadURL, ext string) (path string, resultErr error) {
+func DownloadExtensionFileContext(ctx context.Context, cacheDir, artifactKey, version, downloadURL, ext string) (path string, resultErr error) {
 	started := time.Now()
 	status := "downloaded"
 	defer func() {
@@ -87,13 +87,13 @@ func DownloadExtensionFileContext(ctx context.Context, cacheDir, packageName, ve
 		return "", err
 	}
 	if downloadURL == "" {
-		return "", fetchErrorf("no download url available for %s", packageName)
+		return "", fetchErrorf("no download url available for %s", artifactKey)
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return "", fmt.Errorf("create cache dir %s: %w", cacheDir, err)
 	}
 
-	dest := filepath.Join(cacheDir, fmt.Sprintf("%s-%s.%s", packageName, unsafeFileChars.ReplaceAllString(version, "_"), ext))
+	dest := filepath.Join(cacheDir, fmt.Sprintf("%s-%s.%s", artifactKey, unsafeFileChars.ReplaceAllString(version, "_"), ext))
 	if _, err := os.Stat(dest); err == nil {
 		status = "cache_hit"
 		return dest, nil
