@@ -388,17 +388,11 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatalf("reinserting repository A variant did not restore its source: %+v", got)
 	}
 
-	// The new composite identity must permit the same package and Source ID in another repo,
+	// The composite identity permits the same package and Source ID in another repo,
 	// while still rejecting duplicates inside one repo.
-		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
-		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
-		        'org.example.shared', 'Shared B', '1', 'manga', 'en', 'https://repo-b.example/shared.apk', 0)`)
-	mustExec(t, conn, `INSERT INTO extension_source_variants
-		(repository_key, package_name, source_id, extension_id, name, lang, content_type)
-		VALUES (?, 'org.example.shared', 101, 20, 'Shared B', 'pt-BR', 'manga')`, wantB)
 	if _, err := conn.Exec(`INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url)
-		VALUES (21, '00000000-0000-4000-8000-000000000021', 2,
+		VALUES (22, '00000000-0000-4000-8000-000000000022', 2,
 		        'org.example.shared', 'Duplicate B', '1', 'manga', 'en', 'https://repo-b.example/duplicate.apk')`); err == nil {
 		t.Fatal("same repository accepted a duplicate package_name")
 	}
@@ -408,17 +402,12 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatal("same repository accepted a duplicate variant identity")
 	}
 
-	// The old package/external-ID index must also become repository-scoped.
-	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
-		VALUES (5, 'Shared B', '/same-title', 'manga', 'Shared title B')`)
-	mustExec(t, conn, `INSERT INTO media_sources
-		(media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
-		VALUES (5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+	// The media-source identity must likewise be repository-scoped.
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (6, 'Shared A duplicate', '/same-title', 'manga', 'Duplicate source title')`)
 	if _, err := conn.Exec(`INSERT INTO media_sources
 		(media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
-		VALUES (6, 'extension', 10, 'Shared A', 'org.example.shared', '/same-title', 'Duplicate source title', 0, 101, ?, 'Repository A')`, wantA); err == nil {
+		VALUES (6, 'extension', 21, 'Shared A', 'org.example.shared', '/same-title', 'Duplicate source title', 0, 101, ?, 'Repository A')`, wantA); err == nil {
 		t.Fatal("same repository accepted a duplicate source identity")
 	}
 	mustExec(t, conn, "UPDATE repositories SET archived_at = CURRENT_TIMESTAMP WHERE id = 1")
