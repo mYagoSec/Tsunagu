@@ -9,6 +9,7 @@ import (
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/repository"
 )
 
 func TestUniqueExtensionIDForPackageName(t *testing.T) {
@@ -44,8 +45,13 @@ func TestSyncerGetExtensionByPackageNameReturnsOneRepositoryOwner(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url, name)
-		VALUES (7, 'https://repo.example/index.min.json', 'Example')`); err != nil {
+	repoURL := "https://repo.example/index.min.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url, name, repository_key)
+		VALUES (7, ?, 'Example', ?)`, repoURL, repoKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(`INSERT INTO extensions
