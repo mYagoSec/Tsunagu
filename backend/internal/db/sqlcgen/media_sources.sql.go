@@ -205,20 +205,18 @@ func (q *Queries) GetMediaSourceByExtensionID(ctx context.Context, arg GetMediaS
 }
 
 const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
--- Imported sources from an unavailable extension may have no package name yet.
--- Match those by the original source ID and URL, then fill in the package on update.
+-- A retained package/source identity can be restored only while that package maps
+-- to exactly one extension row. Package-less numeric source IDs are intentionally
+-- not used to infer a repository; imported rows without provenance stay unassigned.
 SELECT s.* FROM media_sources s
-LEFT JOIN extensions e ON e.package_name = s.package_name
-WHERE s.kind = 'extension' AND s.external_id = ?
-  AND (
-      (s.package_name = ? AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL))
-      OR (s.package_name = '' AND s.legacy_source_id = ?)
-  )
-ORDER BY CASE WHEN s.package_name = ? AND s.legacy_source_id = ? THEN 0
-              WHEN s.package_name = '' AND s.legacy_source_id = ? THEN 1
-              WHEN s.legacy_source_id = e.source_id THEN 2
-              WHEN s.package_name = ? AND s.legacy_source_id IS NULL THEN 3
-              ELSE 4 END,
+WHERE s.kind = 'extension'
+  AND s.external_id = ?
+  AND s.package_name = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1
+              ELSE 2 END,
          s.priority, s.id
 LIMIT 1`
 
@@ -231,7 +229,6 @@ type GetMediaSourceByIdentityParams struct {
 func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
 	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity,
 		arg.ExternalID, arg.PackageName, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
-		arg.PackageName, arg.LegacySourceID, arg.LegacySourceID, arg.PackageName,
 	)
 	var i MediaSource
 	err := row.Scan(
