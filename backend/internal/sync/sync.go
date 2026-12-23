@@ -1176,7 +1176,7 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 		}
 	}
 
-	existing, err := s.q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
+	existing, err := s.q.GetMediaByExtensionID(ctx, sqlcgen.GetMediaByExtensionIDParams{
 		ExtensionID: ext.ID, ExternalID: sourceEntryID, LegacySourceID: sourceID,
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
