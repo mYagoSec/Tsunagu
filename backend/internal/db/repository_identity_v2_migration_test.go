@@ -31,20 +31,23 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	VALUES
 		('org.example.shared', 101, 10, 'Shared A', 'en', 'manga', 1, 'https://a.example', 1, 1),
 		('org.example.independent', 202, 11, 'Independent B', 'pt-BR', 'manga', 1, 'https://b.example', 1, 1),
-		('org.example.orphan', 303, NULL, 'Orphaned variant', 'pt-BR', 'manga', 1, '', 0, 0)`)
+		('org.example.orphan', 303, NULL, 'Orphaned variant', 'pt-BR', 'manga', 1, '', 0, 0),
+		('org.example.foreign', 999, 10, 'Mismatched package variant', 'en', 'manga', 1, '', 0, 1)`)
 
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
 		(1, 'Shared A', '/same-title', 'manga', 'Shared title'),
 		(2, 'Unknown import', '/unknown-title', 'manga', 'Unknown provenance'),
 		(3, 'Moved from remote', '/moved-title', 'manga', 'Moved extension'),
-		(4, 'Local sideload', '/local-title', 'manga', 'Sideload title')`)
+		(4, 'Local sideload', '/local-title', 'manga', 'Sideload title'),
+		(7, 'Mismatched source package', '/mismatched-title', 'manga', 'Mismatched provenance')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
 	VALUES
 		(100, 1, 'extension', 10, 'Shared A', 'org.example.shared', '/same-title', 'Shared title', 0, 101),
 		(101, 2, 'extension', NULL, 'Unknown import', 'org.example.orphan', '/unknown-title', 'Unknown provenance', 0, 303),
 		(102, 3, 'extension', 12, 'Moved from remote', 'org.example.moved', '/moved-title', 'Moved extension', 0, 404),
-		(103, 4, 'extension', 13, 'Local sideload', 'org.example.local', '/local-title', 'Sideload title', 0, 505)`)
+		(103, 4, 'extension', 13, 'Local sideload', 'org.example.local', '/local-title', 'Sideload title', 0, 505),
+		(104, 7, 'extension', 10, 'Shared A', 'org.example.foreign', '/mismatched-title', 'Mismatched provenance', 0, 999)`)
 	mustExec(t, conn, `INSERT INTO chapters (id, media_id, source_id, external_id, number)
 		VALUES (1000, 1, 100, '/chapter-1', 1), (1001, 3, 102, '/chapter-2', 2)`)
 	mustExec(t, conn, `INSERT INTO reading_progress (id, media_id, chapter_id, progress, completed)
@@ -169,7 +172,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url,
 			v.content_type, v.supports_latest, v.base_url, v.is_preferred, v.updated_at, v.available
 		FROM extension_source_variants v
-		LEFT JOIN extensions e ON e.id = v.extension_id
+		LEFT JOIN extensions e ON e.id = v.extension_id AND e.package_name = v.package_name
 		LEFT JOIN repositories r ON r.id = e.repository_id;`,
 		"DROP TABLE extension_source_variants;",
 		"ALTER TABLE extension_source_variants_new RENAME TO extension_source_variants;",
@@ -182,6 +185,9 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			SELECT CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END
 			FROM extensions e JOIN repositories r ON r.id = e.repository_id
 			WHERE e.id = media_sources.extension_id
+			  AND media_sources.kind = 'extension'
+			  AND media_sources.package_name != ''
+			  AND media_sources.package_name = e.package_name
 		),
 		repository_name = (
 			SELECT CASE
@@ -191,6 +197,9 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			END
 			FROM extensions e JOIN repositories r ON r.id = e.repository_id
 			WHERE e.id = media_sources.extension_id
+			  AND media_sources.kind = 'extension'
+			  AND media_sources.package_name != ''
+			  AND media_sources.package_name = e.package_name
 		)
 		WHERE extension_id IS NOT NULL;`,
 		"DROP INDEX IF EXISTS idx_media_sources_identity;",
@@ -244,6 +253,12 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	}
 	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.orphan'"); got.Valid {
 		t.Errorf("orphaned variant received guessed provenance %q", got.String)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.foreign'"); got.Valid {
+		t.Errorf("variant with a mismatched extension package received provenance %q", got.String)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 104"); got.Valid {
+		t.Errorf("source with a mismatched extension package received provenance %q", got.String)
 	}
 
 	// The new composite identity must permit the same package and Source ID in another repo,
