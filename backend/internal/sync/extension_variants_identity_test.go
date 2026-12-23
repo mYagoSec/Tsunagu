@@ -8,6 +8,7 @@ import (
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/repository"
 )
 
 func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testing.T) {
@@ -19,11 +20,19 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 	t.Cleanup(func() { _ = conn.Close() })
 
 	ctx := context.Background()
+	repoAKey, err := repository.RepositoryIdentityKey("https://repo-a.invalid/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoBKey, err := repository.RepositoryIdentityKey("https://repo-b.invalid/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.ExecContext(ctx, `
-		INSERT INTO repositories (id, index_url, name)
-		VALUES (1, 'https://repo-a.invalid/index.json', 'Repo A'),
-		       (2, 'https://repo-b.invalid/index.json', 'Repo B')
-	`); err != nil {
+		INSERT INTO repositories (id, index_url, name, repository_key)
+		VALUES (1, 'https://repo-a.invalid/index.json', 'Repo A', ?),
+		       (2, 'https://repo-b.invalid/index.json', 'Repo B', ?)
+	`, repoAKey, repoBKey); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
