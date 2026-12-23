@@ -70,8 +70,8 @@ func (s *Store) readUnchangedListings(ctx context.Context, listings []Listing) (
 	sources := make([]sqlcgen.MediaSource, len(listings))
 	mediaIDs := make([]int64, 0, len(listings))
 	for i, listing := range listings {
-		src, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-			PackageName: listing.Extension.PackageName,
+		src, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+			ExtensionID: listing.Extension.ID,
 			ExternalID: listing.ExternalID,
 			LegacySourceID: listing.Extension.SourceID,
 		})
@@ -165,8 +165,8 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 		if l.Extension.ContentType != title.ContentType {
 			return ErrKindMismatch
 		}
-		existing, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-			PackageName: l.Extension.PackageName, ExternalID: l.ExternalID,
+		existing, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+			ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 		})
 		switch {
 		case err == nil && existing.MediaID == mediaID:
