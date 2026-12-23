@@ -81,19 +81,19 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 		t.Fatalf("row 2 variant was affected by row 1 refresh: %+v", remaining)
 	}
 
-	var rowOneAvailable, rowTwoAvailable, rowOne, rowTwo int
+	var rowOneAvailable, rowTwoAvailable, rowOneCount, rowTwoCount int
 	if err := conn.QueryRowContext(ctx,
 		"SELECT COUNT(*), COALESCE(MAX(available), 0) FROM extension_source_variants WHERE extension_id = 1 AND package_name = 'eu.example.reader.a'",
-	).Scan(&rowOne, &rowOneAvailable); err != nil {
+	).Scan(&rowOneCount, &rowOneAvailable); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.QueryRowContext(ctx,
 		"SELECT COUNT(*), COALESCE(MAX(available), 0) FROM extension_source_variants WHERE extension_id = 2 AND package_name = 'eu.example.reader.b'",
-	).Scan(&rowTwo, &rowTwoAvailable); err != nil {
+	).Scan(&rowTwoCount, &rowTwoAvailable); err != nil {
 		t.Fatal(err)
 	}
-	if rowOne != 1 || rowOneAvailable != 0 || rowTwo != 1 || rowTwoAvailable != 1 {
+	if rowOneCount != 1 || rowOneAvailable != 0 || rowTwoCount != 1 || rowTwoAvailable != 1 {
 		t.Fatalf("variant availability after row 1 refresh: row1=(%d,%d) row2=(%d,%d), want (1,0)/(1,1)",
-			rowOne, rowOneAvailable, rowTwo, rowTwoAvailable)
+			rowOneCount, rowOneAvailable, rowTwoCount, rowTwoAvailable)
 	}
 }
