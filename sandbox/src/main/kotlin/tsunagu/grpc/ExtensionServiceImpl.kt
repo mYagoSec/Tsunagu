@@ -1000,23 +1000,34 @@ class ExtensionServiceImpl(
                 return
             }
 
-            // Store sideloaded .js under its plugin id.
-            val packageName = ExtensionLoader.peekPackageName(sourceFile)
+            // Inspection is a one-shot sandbox load. Never key it by the APK package name:
+            // an installed extension from another repository may declare the same package.
+            val declaredPackageName = ExtensionLoader.peekPackageName(sourceFile)
+            val inspectionRuntimeId = "peek-" + java.util.UUID.randomUUID().toString().replace("-", "")
 
-            val metadata = registry.installAndUse(
-                sourceFile,
-                packageName,
-                beforeReplace = { clearExtensionCaches(packageName) },
-            ) { loaded ->
-                val lang = extensionLang(loaded.source)
-                val name = extensionName(loaded.source) ?: loaded.packageName
+            val metadata = try {
+                registry.installAndUse(
+                    sourceFile,
+                    inspectionRuntimeId,
+                    beforeReplace = { clearExtensionCaches(inspectionRuntimeId) },
+                ) { loaded ->
+                    check(loaded.packageName == declaredPackageName) {
+                        "extension package metadata changed while inspecting ${sourceFile.name}"
+                    }
+                    val lang = extensionLang(loaded.source)
+                    val name = extensionName(loaded.source) ?: loaded.packageName
 
-                Sandbox.ExtensionMetadata.newBuilder()
-                    .setPackageName(loaded.packageName)
-                    .setName(name)
-                    .setContentType(toContentTypeProto(loaded.contentType))
-                    .setLang(lang)
-                    .build()
+                    Sandbox.ExtensionMetadata.newBuilder()
+                        .setPackageName(loaded.packageName)
+                        .setName(name)
+                        .setContentType(toContentTypeProto(loaded.contentType))
+                        .setLang(lang)
+                        .build()
+                }
+            } finally {
+                runCatching { registry.uninstall(inspectionRuntimeId) }
+                    .onFailure { logger.warn(it) { "failed to clean temporary extension inspection entry" } }
+                clearExtensionCaches(inspectionRuntimeId)
             }
 
             responseObserver.onNext(metadata)
