@@ -42,7 +42,7 @@ func TestEnsureRepositoryReusesCanonicalKeyAndReactivatesArchivedRow(t *testing.
 	s, conn := newRepositoryTestSyncer(t)
 	ctx := context.Background()
 
-	first, err := s.ensureRepository(ctx, "https://EXAMPLE.com:443/index.min.json#display", "Example", "manga")
+	first, err := s.ensureRepository(ctx, "https://old-user:old-secret@EXAMPLE.com:443/index.min.json#display", "Example", "manga")
 	if err != nil {
 		t.Fatalf("create first repository: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestEnsureRepositoryReusesCanonicalKeyAndReactivatesArchivedRow(t *testing.
 		t.Fatalf("archived repository remained in active list: %d rows, %v", len(rows), err)
 	}
 
-	reactivated, err := s.ensureRepository(ctx, "https://example.COM/index.min.json", "Renamed in request", "manga")
+	reactivated, err := s.ensureRepository(ctx, "https://new-user:new-secret@example.COM/index.min.json", "Renamed in request", "manga")
 	if err != nil {
 		t.Fatalf("reactivate canonical repository: %v", err)
 	}
