@@ -147,7 +147,6 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		"CREATE INDEX idx_extensions_repository_id ON extensions(repository_id);",
 		"CREATE INDEX idx_extensions_installed ON extensions(installed) WHERE installed = TRUE;",
 		`CREATE TABLE extension_source_variants_new (
-			id INTEGER PRIMARY KEY,
 			repository_key TEXT,
 			package_name TEXT NOT NULL,
 			source_id INTEGER NOT NULL,
@@ -161,10 +160,10 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			available BOOLEAN NOT NULL DEFAULT TRUE CHECK (available IN (TRUE, FALSE)),
-			UNIQUE(repository_key, package_name, source_id)
+			PRIMARY KEY(repository_key, package_name, source_id)
 		);`,
 		`INSERT INTO extension_source_variants_new (
-			id, repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+			rowid, repository_key, package_name, source_id, extension_id, name, lang, icon_url,
 			content_type, supports_latest, base_url, is_preferred, updated_at, available
 		)
 		SELECT v.rowid,
