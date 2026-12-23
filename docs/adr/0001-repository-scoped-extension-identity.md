@@ -393,3 +393,14 @@ A migration 0041 só persiste a identidade dos repositórios e o archive. extens
 - Limite: a tabela `extensions` ainda tem `UNIQUE(package_name)`; variants ainda usam PK global `(package_name, source_id)`. Nenhuma duplicidade foi liberada, nenhuma 0042 criada/aplicada, capability Sync V2 vazia, sem Setup/merge ou acesso aos dados reais do Suwayomi.
 
 Próximo passo após o CI: persistir repository_key em variants/media_sources e migrar consultas, triggers, titles/aliases, restore e runtime_id para identidade composta em um bloco integrado. Só então preparar rebuild 0042 em SQLite sintético.
+
+
+
+## 21. CI completo da proteção de ownership de variantes (23/12/2026)
+
+- Tsunagu code HEAD `a6212fded9244b92cdf14319cef5eee819d8879f`: Push Action `51405398131` e PR Action `51405408492` concluíram success.
+- Ambos passaram backend build/vet/test, sandbox Gradle e cross-compile de Windows amd64/arm64, macOS amd64/arm64 e Linux amd64/arm64.
+- Os testes incluem fallback de ListSourcesOfTitles com provenance ausente/ambígua, package divergente com extension_id apontando para outra linha, List/Get/Mark por ID com owner check, legacy lookup/mutations fail-closed e upsert que recusa uma variante cujo ExtensionID não pertence ao package sem gravar.
+- A projeção e as queries agora falham fechadas perante package/owner inconsistente, sem alterar a chave histórica v1 dos títulos.
+
+O gate principal permanece: `extensions.package_name` ainda é UNIQUE globalmente e `extension_source_variants` ainda usa identidade package/source global. Não criar 0042 nem habilitar Sync V2 até repository_key persistida em variants/media_sources, títulos/aliases/restore e runtime_id estarem integrados. PR #1 permanece draft sem merge; sem Setup ou migration aplicada a banco real; dados originais do Suwayomi não foram acessados/modificados.
