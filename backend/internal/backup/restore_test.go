@@ -12,6 +12,7 @@ import (
 	tdb "tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/dbtest"
 	"tsunagu/backend/internal/mokusync"
+	"tsunagu/backend/internal/repository"
 )
 
 func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
@@ -252,5 +253,104 @@ func TestFailedRestoreKeepsTheDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(PendingPath(dbPath) + ".failed"); err != nil {
 		t.Error("failed snapshot not set aside; it would be retried on every start")
+	}
+}
+
+
+func TestRestoreReusesCanonicalRepositoryIdentityInsteadOfURLLiteral(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	backupPath := filepath.Join(dir, "canonical-backup.db")
+	backupDB, err := tdb.Open(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupURL := "https://backup.example/index.json"
+	backupKey, err := repository.RepositoryIdentityKey(backupURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, backupDB, `INSERT INTO repositories (id, index_url, name, repository_key)
+		VALUES (1, ?, 'Backup repository', ?)`, backupURL, backupKey)
+	mustExec(t, backupDB, `INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url, installed)
+		VALUES (10, 1, 'eu.example.shared', 'Shared reader', '1', 'manga', 'en', 'backup.apk', TRUE)`)
+	mustExec(t, backupDB, `INSERT INTO media
+		(id, extension_id, extension_name, external_id, content_type, title, added_at)
+		VALUES (100, 10, 'Shared reader', '/title/100', 'manga', 'Restored canonical title', CURRENT_TIMESTAMP)`)
+	snapshot, err := CreateSnapshot(ctx, backupDB, filepath.Join(dir, "snapshots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backupDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	targetPath := filepath.Join(dir, "target", "tsunagu.db")
+	targetDB, err := tdb.Open(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetURL := "https://phone-user:phone-secret@BACKUP.example:443/index.json#current"
+	targetKey, err := repository.RepositoryIdentityKey(targetURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targetKey != backupKey {
+		t.Fatalf("test URLs should share canonical identity: %q != %q", targetKey, backupKey)
+	}
+	mustExec(t, targetDB, `INSERT INTO repositories (id, index_url, name, repository_key)
+		VALUES (5, ?, 'Phone repository', ?)`, targetURL, targetKey)
+	mustExec(t, targetDB, `INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url, installed, installed_version)
+		VALUES (7, 5, 'eu.example.shared', 'Phone reader', '2', 'manga', 'en', 'phone.apk', TRUE, '2')`)
+	if err := targetDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := os.Open(snapshot.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stage(ctx, targetPath, file); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := ApplyPending(ctx, targetPath, filepath.Join(dir, "backups")); err != nil || !restored {
+		t.Fatalf("apply canonical restore: restored=%v err=%v", restored, err)
+	}
+
+	restoredDB, err := tdb.Open(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restoredDB.Close()
+
+	if count := scalar[int](t, restoredDB, "SELECT COUNT(*) FROM repositories WHERE repository_key = ?", backupKey); count != 1 {
+		t.Fatalf("canonical repository rows after restore = %d, want exactly 1", count)
+	}
+	if count := scalar[int](t, restoredDB, "SELECT COUNT(*) FROM repositories"); count != 1 {
+		t.Fatalf("restore created a duplicate repository row: got %d, want 1", count)
+	}
+	if got := scalar[string](t, restoredDB, "SELECT index_url FROM repositories WHERE repository_key = ?", backupKey); got != targetURL {
+		t.Fatalf("restore overwrote the target's current credentials: %q", got)
+	}
+	var extID, repoID int64
+	var installed bool
+	if err := restoredDB.QueryRowContext(ctx, `SELECT e.id, e.repository_id, e.installed
+		FROM extensions e WHERE e.package_name = 'eu.example.shared'`).Scan(&extID, &repoID, &installed); err != nil {
+		t.Fatal(err)
+	}
+	if extID != 7 || repoID != 5 || !installed {
+		t.Fatalf("restore replaced local extension identity/state: extension=%d repo=%d installed=%v", extID, repoID, installed)
+	}
+	if id := scalar[sql.NullInt64](t, restoredDB, "SELECT extension_id FROM media WHERE id = 100"); !id.Valid || id.Int64 != 7 {
+		t.Fatalf("restored media extension_id = %+v, want target-local extension 7", id)
+	}
+	if violations := scalar[int](t, restoredDB, "SELECT COUNT(*) FROM pragma_foreign_key_check"); violations != 0 {
+		t.Fatalf("restore left %d foreign-key violations", violations)
 	}
 }
