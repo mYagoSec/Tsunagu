@@ -238,7 +238,7 @@ func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
 	}
 
 	assertVariantMetadata(rows[0], true)
-	if err := f.q.MarkExtensionSourceVariantsUnavailable(f.ctx, ext.PackageName); err != nil {
+	if err := f.q.MarkExtensionSourceVariantsUnavailableByExtensionID(f.ctx, ext.ID); err != nil {
 		t.Fatal(err)
 	}
 	rows, err = f.q.ListSourcesOfTitles(f.ctx, []int64{m.ID})
