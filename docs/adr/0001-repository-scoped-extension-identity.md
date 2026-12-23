@@ -216,3 +216,36 @@ Nenhuma migration de produção começa antes de os helpers de identidade, o han
 - Foram adicionados três arquivos no Tsunagu, sem migration e sem alteração de runtime: `backend/internal/repository/identity.go` e `identity_test.go` implementam/testam a chave hash canônica; `sandbox/src/test/kotlin/tsunagu/loader/ChildFirstURLClassLoaderTest.kt` compila duas classes de mesmo FQCN em diretórios diferentes e verifica que os dois classloaders mantêm definições e valores separados.
 - Commits da prova: helper `518a51ee`, teste Go `8ba9f241`, teste JVM `abe12eb9`. Actions push `51213081647` e PR `51213086101` estavam em andamento na última consulta (backend e sandbox); não declarar o teste aprovado até ambos terminarem.
 - Nenhuma migration, mudança GraphQL, modificação de ExtensionRegistry ou operação de usuário foi executada neste bloco. O teste JVM prova isolamento de classloaders, não ainda coexistência ponta a ponta no registry; esse segundo teste depende da implementação de runtime_id.
+
+## 14. Resultado da segunda auditoria: codec, handshake, registry e proveniência (23/12/2026)
+
+### Provas aprovadas
+
+- Codec source/chapter V2 implementado sem migration em `backend/internal/mokusync/key_v2.go`; tuplas JSON canônicas + Base64 URL-safe e validação de formato/campos. O Source ID e `repository_key` são componentes distintos, e a chapter key incorpora a source key completa.
+- Testes de codec e capability detection passaram em push `51305778566` e PR `51305787142` no commit `c8c409f20c8ed68266c0a1ae295665067f562fb5`: backend build/vet/test, sandbox Gradle e cross-compile concluíram success.
+- Handshake HTTP já é testado nos dois sentidos: Hello anuncia versão e capacidades implementadas, Hello legado continua legível, cliente faz preflight antes de enviar V2 e servidor rejeita V2 de peer sem capability. `supportedSyncCapabilities()` continua vazio, corretamente.
+- Registry JVM agora tem prova ponta a ponta no próprio registry: dois artefatos byte-identical com o mesmo packageName carregam em runtime IDs distintos, fontes e classloaders diferentes; update/uninstall de um não fecha nem substitui o outro. Push `51305306371` e PR `51305316389` no commit `1f6f61a6007d9c804c570c360296a94a282ef67d`: backend, Gradle e cross-compile success.
+
+### Resolução de proveniência — limite intencional
+
+- `sourceIdentityForMediaSourceV2` só deriva a identidade quando a relação `media_sources.extension_id → extensions.repository_id → repositories.index_url` continua verificável e o packageName da fonte coincide com o da extensão.
+- Linhas com `extension_id IS NULL` permanecem sem identidade V2, mesmo que ainda conservem packageName e legacy_source_id. A tabela ainda não persiste repository_key; atribuir origem a essas linhas sem evidência seria uma inferência proibida pela seção 7.
+- Extensão movida para o repositório `local:sideload` só recebe a namespace reservada quando `apk_url` está vazio (sideload explícito). Extensão anteriormente remota mantém o apk_url antigo na operação `MoveInstalledExtensions`; nesse caso o helper não reclassifica a origem como sideload.
+- Testes cobrem fonte remota ligada, package-less import, package+Source ID detached, extensão remota movida para sideload, sideload explícito e duas URLs de repositório diferentes com Source ID/external ID iguais produzindo chaves diferentes.
+- O schema atual ainda impõe UNIQUE(package_name) global; por isso a coexistência de duas extensões com o mesmo packageName em dois repositórios só poderá ser exercitada após o rebuild da tabela `extensions`. O teste atual não finge que essa constraint já foi removida.
+
+### Estado do candidato funcional
+
+- Tsunagu SHA `c9634aa62ccbe26e919160f79ce600ae195b6985`: push Action `51306920321` — backend build/vet/test success, sandbox Gradle success, cross-compile ainda in_progress na última consulta.
+- PR Action `51306934181` no mesmo SHA — backend build/vet/test success; cross-compile in_progress; sandbox falhou ao resolver Kotlin Gradle plugin/BOM 2.4.21 devido HTTP 429 do Maven Central após rate limit do GitHub Actions cache. O log não mostra falha de compilação/teste; o push do mesmo SHA passou Gradle.
+- O job sandbox da PR `158495893702` não pode ser reexecutado enquanto o run pai continua em execução (GitHub respondeu 403 `workflow run containing this job is already running`). Quando o run pai terminar, repetir apenas esse job; não alterar código por causa de HTTP 429.
+- Actions de documentação: Moku HEAD documental `6c03726d838bcea48fd41f35c43f7d2843ed66fd`, Action `51307610163` success em Svelte/TypeScript, traduções, unit tests e build de produção. Tsunagu docs PR `51307629458` continuava em progresso na última consulta.
+- Branch Tsunagu permanece somente no fork, `work/windows-desktop`, PR #1 open/draft, sem merge. Nenhuma migration foi iniciada; nenhum Setup foi emitido; nenhum dado original de Suwayomi foi acessado/modificado.
+
+### Próximo gate — rebuild SQLite sintético
+
+1. Fechar push/PR no SHA `c9634aa...`; resolver o rerun isolado do sandbox PR se a conclusão final continuar limitada a HTTP 429.
+2. Só então iniciar migration experimental em bancos sintéticos derivados de schemas reais, adicionando `repository_key`/`archived_at` a repositories, `runtime_id` e UNIQUE `(repository_id, package_name)` a extensions, `repository_key` à identidade de extension_source_variants, e `repository_key` nullable + `repository_name` snapshot a media_sources.
+3. Fazer backfill SHA-256 em Go com `repository.RepositoryIdentityKey`, dentro do fluxo especial de rebuild do migrador; não tentar calcular SHA-256 em SQL. Preservar NULL quando a relação extension→repository já foi perdida ou a extensão foi movida sem evidência recuperável.
+4. Preservar IDs locais, FKs, índices, triggers, variantes indisponíveis e dados de capítulos/progresso. Testar row counts, `PRAGMA foreign_key_check`, rollback e startup repetido usando bancos sintéticos antigos. Não executar em base real.
+5. Atualizar sqlc/serviços/GraphQL/registry/cache após a migration. Só depois integrar V2 em capture/project. Manter a capability vazia até source/chapter/title-order/media-key read/write/projection e negociação bidirecional estarem completos.
