@@ -9,7 +9,7 @@ SELECT id, media_id, kind, extension_id, extension_name, package_name, external_
 
 -- name: GetMediaSourceByExtensionID :one
 -- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
-SELECT s.id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id
 FROM media_sources s
 JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
 JOIN repositories r ON r.id = e.repository_id
@@ -29,7 +29,7 @@ LIMIT 1;
 -- A retained package/source identity can be restored only while that package maps
 -- to exactly one extension row and the stored repository snapshot does not conflict.
 -- Package-less numeric source IDs are intentionally not used to infer a repository.
-SELECT s.id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources s
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id FROM media_sources s
 WHERE s.kind = 'extension'
   AND s.external_id = ?
   AND s.package_name = ?
