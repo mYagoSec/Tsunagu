@@ -628,7 +628,29 @@ func (s *Syncer) InstallExtensionFile(ctx context.Context, c *sandbox.Client, pa
 		ID:      saved.ID,
 	})
 	logExtensionPerf("sideload", "database_mark_installed", stageStarted, err)
-	return installed, err
+	if err != nil {
+		return sqlcgen.Extension{}, err
+	}
+
+	// PeekExtension temporarily registered this artifact under its APK package name.
+	// Move it to the persistent local row ID before returning, so every later RPC
+	// addresses the same isolated runtime entry as repository-installed extensions.
+	if _, err := c.UnloadExtension(ctx, meta.PackageName); err != nil {
+		return installed, fmt.Errorf("remove temporary package-name runtime entry: %w", err)
+	}
+	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
+		ExtensionId: sandboxExtensionID(installed.ID, 0),
+		JarPath:     path,
+		ContentType: sandbox.ContentTypeToProto(installed.ContentType),
+		Lang:        installed.Lang,
+	}})
+	if err != nil {
+		return installed, fmt.Errorf("load sideloaded extension under local runtime ID: %w", err)
+	}
+	if len(loaded.GetExtensions()) == 0 {
+		return installed, fmt.Errorf("sandbox did not return a loaded extension for %s", installed.PackageName)
+	}
+	return s.PersistExtensionVariants(ctx, installed, loaded.GetExtensions()), nil
 }
 
 func (s *Syncer) RenameRepository(ctx context.Context, id int64, name string) (sqlcgen.Repository, error) {
@@ -782,17 +804,21 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
 
-	lockStarted := time.Now()
-	lock := s.lockFor(packageName)
-	lock.Lock()
-	logExtensionPerf("install", "package_lock_wait", lockStarted, nil)
-	defer lock.Unlock()
-
 	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	logExtensionPerf("install", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
+	}
+
+	lockStarted := time.Now()
+	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	lock.Lock()
+	logExtensionPerf("install", "extension_lock_wait", lockStarted, nil)
+	defer lock.Unlock()
+	ext, err = s.q.GetExtension(ctx, ext.ID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
 	}
 
 	stageStarted = time.Now()
@@ -803,7 +829,7 @@ func (s *Syncer) InstallExtension(ctx context.Context, packageName string) (sqlc
 	}
 
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, sandboxExtensionID(ext.ID, 0), ext.Version, downloadURL, fileExt)
 	logExtensionPerf("install", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
@@ -823,13 +849,16 @@ func (s *Syncer) UninstallExtension(ctx context.Context, packageName string) (sq
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
 
-	lock := s.lockFor(packageName)
-	lock.Lock()
-	defer lock.Unlock()
-
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
+	}
+	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	lock.Lock()
+	defer lock.Unlock()
+	ext, err = s.q.GetExtension(ctx, ext.ID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
 	}
 	updated, err := s.q.MarkExtensionUninstalled(ctx, ext.ID)
 	if err != nil {
@@ -845,17 +874,9 @@ func (s *Syncer) removeExtensionFiles(ext sqlcgen.Extension) {
 			log.Printf("uninstall: removing %s: %v", ext.JarPath.String, err)
 		}
 	}
-	for _, e := range []string{"jar", "apk", "js"} {
-		matches, _ := filepath.Glob(filepath.Join(s.cacheDir, ext.PackageName+"-*."+e))
-		also, _ := filepath.Glob(filepath.Join(s.cacheDir, ext.PackageName+"."+e))
-		for _, p := range append(matches, also...) {
-			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-				log.Printf("uninstall: removing %s: %v", p, err)
-			} else if err == nil {
-				log.Printf("uninstall: removed cached %s", filepath.Base(p))
-			}
-		}
-	}
+	// The recorded JarPath is the authoritative artifact for this local extension row.
+	// Do not glob by packageName: another repository may publish the same package.
+
 }
 
 func (s *Syncer) ListInstalledExtensions(ctx context.Context) ([]sqlcgen.Extension, error) {
@@ -988,17 +1009,21 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 		return sqlcgen.Extension{}, fmt.Errorf("invalid package name: %q", packageName)
 	}
 
-	lockStarted := time.Now()
-	lock := s.lockFor(packageName)
-	lock.Lock()
-	logExtensionPerf("update", "package_lock_wait", lockStarted, nil)
-	defer lock.Unlock()
-
 	stageStarted := time.Now()
 	ext, err := s.q.GetExtensionByPackageName(ctx, packageName)
 	logExtensionPerf("update", "package_lookup", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
+	}
+
+	lockStarted := time.Now()
+	lock := s.lockFor(fmt.Sprintf("extension:%d", ext.ID))
+	lock.Lock()
+	logExtensionPerf("update", "extension_lock_wait", lockStarted, nil)
+	defer lock.Unlock()
+	ext, err = s.q.GetExtension(ctx, ext.ID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("reload extension %d after lock: %w", ext.ID, err)
 	}
 
 	stageStarted = time.Now()
@@ -1010,7 +1035,7 @@ func (s *Syncer) UpdateExtension(ctx context.Context, packageName string) (sqlcg
 
 	oldPath := ext.JarPath
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, ext.PackageName, ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, sandboxExtensionID(ext.ID, 0), ext.Version, downloadURL, fileExt)
 	logExtensionPerf("update", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
@@ -1076,11 +1101,15 @@ func (s *Syncer) SetReadingStatus(ctx context.Context, libraryEntryID int64, sys
 	return nil
 }
 
-func sandboxExtensionID(packageName string, sourceID int64) string {
-	if sourceID == 0 {
-		return packageName
+func sandboxExtensionID(extensionRowID int64, sourceID int64) string {
+	if extensionRowID <= 0 {
+		return ""
 	}
-	return fmt.Sprintf("%s@%d", packageName, sourceID)
+	base := fmt.Sprintf("ext-%d", extensionRowID)
+	if sourceID <= 0 {
+		return base
+	}
+	return fmt.Sprintf("%s@%d", base, sourceID)
 }
 
 // ResolveMedia preserves compatibility for callers that still address the default language.
@@ -1125,7 +1154,7 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 		return s.q.GetMedia(ctx, existing.ID)
 	}
 
-	details, err := c.GetDetails(ctx, sandboxExtensionID(packageName, sourceID), sourceEntryID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), sourceEntryID)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", packageName, sourceEntryID, sourceID, err)
 	}
@@ -1285,7 +1314,7 @@ func (s *Syncer) RefreshMetadata(ctx context.Context, c *sandbox.Client, library
 	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.PackageName, sourceID), active.ExternalID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), active.ExternalID)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", ext.PackageName, active.ExternalID, sourceID, err)
 	}
@@ -1321,7 +1350,7 @@ func (s *Syncer) upsertEntryFromDetails(ctx context.Context, c *sandbox.Client, 
 		coverURL = entry.CoverPath.String
 	}
 	if coverURL != "" && !entry.CoverLocalPath.Valid {
-		img, err := c.GetImageBytes(ctx, ext.PackageName, coverURL)
+		img, err := c.GetImageBytes(ctx, sandboxExtensionID(ext.ID, ext.SourceID), coverURL)
 		if err != nil {
 			log.Printf("sync: caching cover for entry %d failed: %v", entry.ID, err)
 		} else {
@@ -1434,7 +1463,7 @@ func (s *Syncer) hydrateNow(ctx context.Context, sc *sandbox.SupervisedClient, i
 		log.Printf("hydrate media %d: sandbox unavailable: %v", id, err)
 		return
 	}
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.PackageName, sourceID), active.ExternalID)
+	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), active.ExternalID)
 	if err != nil {
 		log.Printf("hydrate media %d: get details for %s/%s@%d: %v", id, ext.PackageName, active.ExternalID, sourceID, err)
 		return
@@ -1762,13 +1791,13 @@ func (s *Syncer) BackfillChapterNumbers(ctx context.Context) (int, error) {
 	return fixed, nil
 }
 
-func (s *Syncer) fetchChapterSummaries(ctx context.Context, c *sandbox.Client, packageName, contentType, sourceEntryID string) ([]chapterSummary, error) {
+func (s *Syncer) fetchChapterSummaries(ctx context.Context, c *sandbox.Client, extensionRuntimeID, contentType, sourceEntryID string) ([]chapterSummary, error) {
 	var summaries []chapterSummary
 	switch contentType {
 	case "anime":
-		list, err := c.GetEpisodes(ctx, packageName, sourceEntryID)
+		list, err := c.GetEpisodes(ctx, extensionRuntimeID, sourceEntryID)
 		if err != nil {
-			return nil, fmt.Errorf("get episodes for %s/%s: %w", packageName, sourceEntryID, err)
+			return nil, fmt.Errorf("get episodes for %s/%s: %w", extensionRuntimeID, sourceEntryID, err)
 		}
 		for _, e := range list.Episodes {
 			summaries = append(summaries, chapterSummary{
@@ -1777,9 +1806,9 @@ func (s *Syncer) fetchChapterSummaries(ctx context.Context, c *sandbox.Client, p
 			})
 		}
 	default:
-		list, err := c.GetChapters(ctx, packageName, sourceEntryID)
+		list, err := c.GetChapters(ctx, extensionRuntimeID, sourceEntryID)
 		if err != nil {
-			return nil, fmt.Errorf("get chapters for %s/%s: %w", packageName, sourceEntryID, err)
+			return nil, fmt.Errorf("get chapters for %s/%s: %w", extensionRuntimeID, sourceEntryID, err)
 		}
 		for _, ch := range list.Chapters {
 			summaries = append(summaries, chapterSummary{
@@ -1898,7 +1927,7 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 	if src.LegacySourceID.Valid {
 		sourceID = src.LegacySourceID.Int64
 	}
-	summaries, err := s.fetchChapterSummaries(ctx, c, sandboxExtensionID(ext.PackageName, sourceID), ext.ContentType, src.ExternalID)
+	summaries, err := s.fetchChapterSummaries(ctx, c, sandboxExtensionID(ext.ID, sourceID), ext.ContentType, src.ExternalID)
 	if err != nil {
 		return err
 	}
