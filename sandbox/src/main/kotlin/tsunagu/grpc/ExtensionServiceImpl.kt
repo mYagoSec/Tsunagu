@@ -768,7 +768,8 @@ class ExtensionServiceImpl(
 
     private fun toExtensionProto(ext: LoadedExtension): Sandbox.Extension =
         Sandbox.Extension.newBuilder()
-            .setId(ext.packageName)
+            .setId(ext.runtimeId)
+            // Keep the APK-declared package visible as metadata; it is not the RPC identity.
             .setName(ext.packageName)
             .setContentType(toContentTypeProto(ext.contentType))
             .setLang(extensionLang(ext.source))
