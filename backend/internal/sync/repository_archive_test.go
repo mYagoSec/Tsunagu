@@ -164,3 +164,33 @@ func TestDeleteRepositoryRefusesToArchiveSideloadNamespace(t *testing.T) {
 		t.Fatal("rejected sideload archive changed archived_at")
 	}
 }
+
+func TestSyncFetchedRepositorySkipsIndexAfterRepositoryIsArchived(t *testing.T) {
+	s, conn := newRepositoryTestSyncer(t)
+	ctx := context.Background()
+	repo, err := s.ensureRepository(ctx, "https://stale.example/index.min.json", "Stale", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRepository(ctx, repo.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	parsed := []repository.ParsedExtension{{
+		PackageName: "org.example.stale",
+		Name:        "Stale extension",
+		VersionName: "1.0",
+		ContentType: "manga",
+		Lang:        "en",
+		ApkURL:      "https://stale.example/stale.apk",
+	}}
+	if _, err := s.syncFetchedRepository(ctx, repo, parsed); err == nil {
+		t.Fatal("stale index apply succeeded after repository was archived")
+	}
+	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM extensions WHERE repository_id = ?", repo.ID); count != 0 {
+		t.Fatalf("stale index apply wrote %d extension rows after archive", count)
+	}
+	if archived := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", repo.ID); archived != 1 {
+		t.Fatal("stale index apply changed archive state")
+	}
+}
