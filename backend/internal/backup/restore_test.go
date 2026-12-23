@@ -40,7 +40,12 @@ func pcDatabase(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mustExec(t, db, `INSERT INTO repositories (id, index_url) VALUES (1, 'https://pc.example/index.json')`)
+	pcURL := "https://pc.example/index.json"
+	pcKey, err := repository.RepositoryIdentityKey(pcURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `INSERT INTO repositories (id, index_url, repository_key) VALUES (1, ?, ?)`, pcURL, pcKey)
 	mustExec(t, db, `INSERT INTO extensions (id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed)
 		VALUES (1, 1, 'eu.kanade.alpha', 'Alpha', '1', 'manga', 'en', 'a.apk', 'C:\Users\rin\jars\alpha.jar', TRUE),
 		       (2, 1, 'eu.kanade.beta', 'Beta', '1', 'manga', 'en', 'b.apk', 'C:\Users\rin\jars\beta.jar', TRUE)`)
@@ -69,7 +74,12 @@ func phoneDatabase(t *testing.T, path string) (node string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mustExec(t, db, `INSERT INTO repositories (id, index_url) VALUES (5, 'https://phone.example/index.json')`)
+	phoneURL := "https://phone.example/index.json"
+	phoneKey, err := repository.RepositoryIdentityKey(phoneURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `INSERT INTO repositories (id, index_url, repository_key) VALUES (5, ?, ?)`, phoneURL, phoneKey)
 	mustExec(t, db, `INSERT INTO extensions (id, repository_id, package_name, name, version, content_type, lang, apk_url, installed)
 		VALUES (7, 5, 'eu.kanade.beta', 'Beta', '2', 'manga', 'en', 'b.apk', TRUE)`)
 	mustExec(t, db, `INSERT INTO media (id, extension_id, external_id, content_type, title, added_at) VALUES (1, 7, '/old', 'manga', 'Old Phone Title', CURRENT_TIMESTAMP)`)
