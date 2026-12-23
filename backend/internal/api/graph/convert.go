@@ -20,6 +20,7 @@ import (
 	"tsunagu/backend/internal/config"
 	"tsunagu/backend/internal/contentfilter"
 	"tsunagu/backend/internal/db/sqlcgen"
+	syncpkg "tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/flaresolverr"
 	"tsunagu/backend/internal/localsource"
 	"tsunagu/backend/internal/metadata"
@@ -750,7 +751,7 @@ func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sq
 		}
 		return ext, nil
 	}
-	ext, err := r.Sy.GetExtensionByPackageName(ctx, extensionID)
+	ext, err := syncpkg.ResolveUniqueExtensionByPackageName(ctx, r.DB, r.Q, extensionID)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %q: %w", extensionID, err)
 	}
