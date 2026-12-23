@@ -93,7 +93,7 @@ func uniqueExtensionIDForPackageName(packageName string, ids []int64) (int64, er
 		}
 		return ids[0], nil
 	default:
-		return 0, fmt.Errorf("%w: %q has %d matches", ErrAmbiguousExtensionPackageName, packageName, len(ids))
+		return 0, fmt.Errorf("%w: %q", ErrAmbiguousExtensionPackageName, packageName)
 	}
 }
 
