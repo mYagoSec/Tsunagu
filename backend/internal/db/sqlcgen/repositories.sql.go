@@ -64,7 +64,7 @@ func (q *Queries) GetRepository(ctx context.Context, id int64) (Repository, erro
 }
 
 const getRepositoryByURL = `-- name: GetRepositoryByURL :one
-SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE index_url = ?
+SELECT id, index_url, name, content_type, added_at, last_synced_at FROM repositories WHERE index_url = ? AND archived_at IS NULL
 `
 
 func (q *Queries) GetRepositoryByURL(ctx context.Context, indexUrl string) (Repository, error) {
