@@ -84,6 +84,9 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 		if err := requireSyncCapabilities(req.Capabilities, req.Ops); err != nil {
 			return err
 		}
+		if err := requireLocalSyncCapabilities(req.Ops); err != nil {
+			return err
+		}
 		mine, err := versionVector(ctx, tx)
 		if err != nil {
 			return err
@@ -108,6 +111,9 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 		}
 		// Roll the whole exchange back if the caller cannot understand any operation we would send.
 		if err := requireSyncCapabilities(req.Capabilities, resp.Ops); err != nil {
+			return err
+		}
+		if err := requireLocalSyncCapabilities(resp.Ops); err != nil {
 			return err
 		}
 		if resp.VV, err = versionVector(ctx, tx); err != nil {
@@ -152,6 +158,9 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		}
 		if !capabilitiesChecked && operationsUseRepositorySourceV2(ops) {
 			if err := requirePeerCapabilities(ctx, peer, ops); err != nil {
+				return err
+			}
+			if err := requireLocalSyncCapabilities(ops); err != nil {
 				return err
 			}
 			capabilitiesChecked = true
