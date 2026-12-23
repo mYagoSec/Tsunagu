@@ -392,6 +392,15 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			t.Fatalf("extension-ID source variant lookup returned %+v, want extension %d", variant, extensionID)
 		}
 	}
+	if err := queries.MarkExtensionSourceVariantsUnavailable(context.Background(), "org.example.shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := queries.DeleteExtensionSourceVariants(context.Background(), "org.example.shared"); err != nil {
+		t.Fatal(err)
+	}
+	if count := scalar[int](t, conn, "SELECT COUNT(*) FROM extension_source_variants WHERE package_name = 'org.example.shared' AND available = TRUE"); count != 2 {
+		t.Fatalf("ambiguous legacy package mutation changed %d variants; want both repository variants still available", count)
+	}
 	if _, err := queries.GetMediaBySource(context.Background(), sqlcgen.GetMediaBySourceParams{
 		PackageName: "org.example.shared", ExternalID: "/same-title", LegacySourceID: 101,
 	}); !errors.Is(err, sql.ErrNoRows) {
