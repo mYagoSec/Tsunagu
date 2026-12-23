@@ -473,6 +473,16 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatal("same repository accepted a duplicate variant identity")
 	}
 
+	// A retained numeric extension_id is not enough when its package_name
+	// disagrees with the source's retained package provenance.
+	mismatchedProjection, err := queries.ListSourcesOfTitles(context.Background(), []int64{7})
+	if err != nil || len(mismatchedProjection) != 1 {
+		t.Fatalf("mismatched source projection returned %d rows, err=%v; want exactly one row", len(mismatchedProjection), err)
+	}
+	if mismatchedProjection[0].Available || mismatchedProjection[0].ExtensionIconURL.Valid || mismatchedProjection[0].ExtensionLang.Valid {
+		t.Fatalf("mismatched package reused the pointed extension's variant metadata: %+v", mismatchedProjection[0])
+	}
+
 	// A detached legacy media source has no repository_key and no extension_id.
 	// If its packageName now exists in two repositories, the display fallback must
 	// neither duplicate the title row nor borrow either repository's variant metadata.
