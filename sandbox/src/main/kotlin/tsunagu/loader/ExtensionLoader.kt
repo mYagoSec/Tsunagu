@@ -20,6 +20,9 @@ internal data class LoadedExtension(
     // Factory extensions register one source per language. Keep all variants alive
     // under the same classloader so chapter/page requests can select the exact source ID.
     val sources: List<Any> = listOf(source),
+    // Local ID used for registry, RPC routing, and isolated storage. The package
+    // declared inside the APK remains packageName and may collide across repositories.
+    val runtimeId: String = packageName,
 ) {
     fun forSourceId(sourceId: Long): LoadedExtension? {
         val match = sources.firstOrNull { sourceIdOf(it) == sourceId } ?: return null
