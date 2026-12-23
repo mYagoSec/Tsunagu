@@ -248,7 +248,7 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 			)
 			  AND NOT EXISTS (
 				SELECT 1 FROM extensions e
-				WHERE e.repository_id = r.id AND e.package_name = s.package_name
+				WHERE e.package_name = s.package_name
 			  )`)
 		exec(`DROP TABLE restore_repos`)
 		exec(`DROP TABLE restore_exts`)
@@ -257,14 +257,22 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		exec(`DELETE FROM app_settings`)
 		exec(`UPDATE extensions SET installed = FALSE, installed_at = NULL, jar_path = NULL, icon_local_path = NULL`)
 	}
+	// Prefer the same canonical repository/package. A legacy backup can still
+	// reuse one package row from another repository while packageName remains
+	// globally unique; never use that fallback once the package is ambiguous.
 	exec(`UPDATE media SET extension_id = (
 			SELECT e.id
 			FROM extensions e
 			JOIN repositories repo ON repo.id = e.repository_id
 			JOIN restore_media_ext r
-			  ON r.repository_key = repo.repository_key
-			 AND r.package_name = e.package_name
-			WHERE r.media_id = media.id)
+			  ON r.package_name = e.package_name
+			 AND (
+				r.repository_key = repo.repository_key
+				OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = e.package_name) = 1
+			 )
+			WHERE r.media_id = media.id
+			ORDER BY CASE WHEN r.repository_key = repo.repository_key THEN 0 ELSE 1 END
+			LIMIT 1)
 		WHERE id IN (SELECT media_id FROM restore_media_ext)`)
 	exec(`DROP TABLE restore_media_ext`)
 
