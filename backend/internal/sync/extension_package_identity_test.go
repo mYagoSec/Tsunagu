@@ -1,7 +1,8 @@
 package sync
 
 import (
-	"context"\n\t"database/sql"
+	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
