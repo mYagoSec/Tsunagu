@@ -35,7 +35,8 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		(3, 'Detached import', '/detached', 'manga', 'Detached source'),
 		(4, 'Moved remote extension', '/moved', 'manga', 'Moved source'),
 		(5, 'Explicit sideload', '/local', 'manga', 'Local source'),
-		(6, 'Local file', 'local:6', 'manga', 'Local library source')`)
+		(6, 'Local file', 'local:6', 'manga', 'Local library source'),
+		(9, 'Foreign snapshot', '/foreign-snapshot', 'manga', 'Foreign snapshot')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
 	VALUES
@@ -44,7 +45,8 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		(102, 3, 'extension', NULL, 'Detached import', 'org.example.a', '/detached', 'Detached source', 0, 501),
 		(103, 4, 'extension', 12, 'Moved remote extension', 'org.example.moved', '/moved', 'Moved source', 0, 503),
 		(104, 5, 'extension', 13, 'Explicit sideload', 'org.example.local', '/local', 'Local source', 0, 504),
-		(105, 6, 'local', NULL, 'Local file', '', 'local:6', 'Local library source', 0, NULL)`)
+		(105, 6, 'local', NULL, 'Local file', '', 'local:6', 'Local library source', 0, NULL),
+		(108, 9, 'extension', 10, 'Foreign snapshot', 'org.example.a', '/foreign-snapshot', 'Foreign snapshot', 0, 501, CURRENT_TIMESTAMP)`)
 
 	if err := migrate(conn); err != nil {
 		t.Fatalf("apply repository provenance migration: %v", err)
@@ -100,11 +102,25 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 	VALUES
 		(106, 7, 'extension', NULL, 'Imported A', 'org.example.a', '/late-a', 'Late A', 0, 505, CURRENT_TIMESTAMP),
 		(107, 8, 'extension', NULL, 'Foreign A', 'org.example.a', '/foreign-a', 'Foreign A', 0, 506, CURRENT_TIMESTAMP)`)
-	mustExec(t, conn, "UPDATE media_sources SET extension_id = 10 WHERE id = 106")
-	checkSource(106, keyA, "Repository A")
 	mustExec(t, conn, "UPDATE media_sources SET repository_key = ?, repository_name = 'Repository B' WHERE id = 107", keyB)
+	mustExec(t, conn, "UPDATE media_sources SET repository_key = ?, repository_name = 'Repository B' WHERE id = 108", keyB)
 
 	q := sqlcgen.New(conn)
+	if _, err := q.GetMediaSourceByIdentity(context.Background(), sqlcgen.GetMediaSourceByIdentityParams{
+		PackageName: "org.example.a", ExternalID: "/foreign-a", LegacySourceID: 506,
+	}); err != sql.ErrNoRows {
+		t.Fatalf("identity lookup ignored a known foreign repository snapshot: %v", err)
+	}
+	if _, err := q.GetMediaSourceByIdentity(context.Background(), sqlcgen.GetMediaSourceByIdentityParams{
+		PackageName: "org.example.a", ExternalID: "/late-a", LegacySourceID: 505,
+	}); err != nil {
+		t.Fatalf("legacy source with unknown repository snapshot should remain recoverable for a unique package: %v", err)
+	}
+	if _, err := q.GetMediaSourceByExtensionID(context.Background(), sqlcgen.GetMediaSourceByExtensionIDParams{
+		ExtensionID: 10, ExternalID: "/foreign-snapshot", LegacySourceID: 501,
+	}); err != sql.ErrNoRows {
+		t.Fatalf("extension-ID lookup ignored a known foreign repository snapshot: %v", err)
+	}
 	if err := q.UpsertExtensionSourceVariant(context.Background(), sqlcgen.ExtensionSourceVariant{
 		PackageName: "org.example.a", SourceID: 505,
 		ExtensionID: sql.NullInt64{Int64: 10, Valid: true},
@@ -113,6 +129,13 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		t.Fatalf("upsert correctly-owned source variant: %v", err)
 	}
 	checkSource(106, keyA, "Repository A")
+	var recoveredOwner sql.NullInt64
+	if err := conn.QueryRowContext(context.Background(), "SELECT extension_id FROM media_sources WHERE id = 106").Scan(&recoveredOwner); err != nil {
+		t.Fatal(err)
+	}
+	if !recoveredOwner.Valid || recoveredOwner.Int64 != 10 {
+		t.Fatalf("unknown-provenance source was not relinked to its unique package owner: %+v", recoveredOwner)
+	}
 	var foreignOwner sql.NullInt64
 	if err := conn.QueryRowContext(context.Background(), "SELECT extension_id FROM media_sources WHERE id = 107").Scan(&foreignOwner); err != nil {
 		t.Fatal(err)
@@ -129,6 +152,13 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 	}
 	if !rows[0].ExtensionLang.Valid || rows[0].ExtensionLang.String != "en" {
 		t.Fatalf("source borrowed foreign variant language: %+v; want extension fallback 'en'", rows[0].ExtensionLang)
+	}
+	foreignRows, err := q.ListSourcesOfTitles(context.Background(), []int64{9})
+	if err != nil || len(foreignRows) != 1 {
+		t.Fatalf("list source with foreign repository snapshot: rows=%d err=%v", len(foreignRows), err)
+	}
+	if foreignRows[0].Available || foreignRows[0].ExtensionLang.Valid || foreignRows[0].ExtensionIconURL.Valid {
+		t.Fatalf("source with foreign repository snapshot borrowed extension metadata: %+v", foreignRows[0])
 	}
 
 	// Idempotent startup must not rewrite provenance or duplicate the migration record.

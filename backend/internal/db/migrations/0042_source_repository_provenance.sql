@@ -137,6 +137,15 @@ DROP TRIGGER IF EXISTS extension_source_variant_relink;
 CREATE TRIGGER extension_source_variant_relink
 AFTER INSERT ON extension_source_variants
 WHEN NEW.extension_id IS NOT NULL AND NEW.package_name != ''
+ AND EXISTS (
+     SELECT 1
+     FROM extensions owner
+     JOIN repositories r ON r.id = owner.repository_id
+     WHERE owner.id = NEW.extension_id
+       AND owner.package_name = NEW.package_name
+       AND r.repository_key = NEW.repository_key
+       AND (r.index_url != 'local:sideload' OR owner.apk_url = '')
+ )
 BEGIN
     UPDATE media_sources
     SET extension_id = NEW.extension_id,
@@ -175,6 +184,15 @@ AFTER UPDATE OF extension_id, available ON extension_source_variants
 WHEN NEW.extension_id IS NOT NULL
  AND NEW.available = TRUE
  AND NEW.package_name != ''
+ AND EXISTS (
+     SELECT 1
+     FROM extensions owner
+     JOIN repositories r ON r.id = owner.repository_id
+     WHERE owner.id = NEW.extension_id
+       AND owner.package_name = NEW.package_name
+       AND r.repository_key = NEW.repository_key
+       AND (r.index_url != 'local:sideload' OR owner.apk_url = '')
+ )
 BEGIN
     UPDATE media_sources
     SET extension_id = NEW.extension_id,
@@ -307,11 +325,20 @@ BEGIN
       AND package_name = NEW.package_name
       AND extension_id IS NULL
       AND legacy_source_id = NEW.source_id
-      AND repository_key IS (
-          SELECT r.repository_key
-          FROM repositories r
-          WHERE r.id = NEW.repository_id
-            AND (r.index_url != 'local:sideload' OR NEW.apk_url = '')
+      AND EXISTS (
+          SELECT 1
+          FROM repositories owner_repo
+          WHERE owner_repo.id = NEW.repository_id
+            AND owner_repo.repository_key IS NOT NULL
+            AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+      )
+      AND (
+          repository_key IS NULL
+          OR repository_key = (
+              SELECT r.repository_key
+              FROM repositories r
+              WHERE r.id = NEW.repository_id
+          )
       )
       AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
       AND NOT EXISTS (
@@ -353,11 +380,20 @@ BEGIN
       AND package_name = NEW.package_name
       AND extension_id IS NULL
       AND legacy_source_id = NEW.source_id
-      AND repository_key IS (
-          SELECT r.repository_key
-          FROM repositories r
-          WHERE r.id = NEW.repository_id
-            AND (r.index_url != 'local:sideload' OR NEW.apk_url = '')
+      AND EXISTS (
+          SELECT 1
+          FROM repositories owner_repo
+          WHERE owner_repo.id = NEW.repository_id
+            AND owner_repo.repository_key IS NOT NULL
+            AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+      )
+      AND (
+          repository_key IS NULL
+          OR repository_key = (
+              SELECT r.repository_key
+              FROM repositories r
+              WHERE r.id = NEW.repository_id
+          )
       )
       AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
       AND NOT EXISTS (

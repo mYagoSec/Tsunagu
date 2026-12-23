@@ -9,24 +9,49 @@ SELECT id, media_id, kind, extension_id, extension_name, package_name, external_
 
 -- name: GetMediaSourceByExtensionID :one
 -- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
-SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources
-WHERE kind = 'extension' AND extension_id = ? AND external_id = ?
-  AND (? = 0 OR legacy_source_id = ? OR legacy_source_id IS NULL)
-ORDER BY CASE WHEN legacy_source_id = ? THEN 0
-              WHEN legacy_source_id IS NULL THEN 1 ELSE 2 END,
-         priority, id
+SELECT s.id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
+FROM media_sources s
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
 LIMIT 1;
 
 -- name: GetMediaSourceByIdentity :one
 -- A retained package/source identity can be restored only while that package maps
--- to exactly one extension row. Package-less numeric source IDs are intentionally
--- not used to infer a repository; imported rows without provenance stay unassigned.
+-- to exactly one extension row and the stored repository snapshot does not conflict.
+-- Package-less numeric source IDs are intentionally not used to infer a repository.
 SELECT s.id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources s
 WHERE s.kind = 'extension'
   AND s.external_id = ?
   AND s.package_name = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
   AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = (
+          SELECT r.repository_key
+          FROM extensions candidate
+          JOIN repositories r ON r.id = candidate.repository_id
+          WHERE candidate.package_name = s.package_name
+      )
+  )
+  AND EXISTS (
+      SELECT 1
+      FROM extensions candidate
+      JOIN repositories r ON r.id = candidate.repository_id
+      WHERE candidate.package_name = s.package_name
+        AND r.repository_key IS NOT NULL
+        AND (r.index_url != 'local:sideload' OR candidate.apk_url = '')
+  )
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
               WHEN s.legacy_source_id IS NULL THEN 1
               ELSE 2 END,
@@ -107,6 +132,15 @@ FROM media_sources s
 LEFT JOIN extensions e
   ON e.id = s.extension_id
  AND e.package_name = s.package_name
+ AND EXISTS (
+     SELECT 1 FROM repositories r
+     WHERE r.id = e.repository_id
+       AND (
+           s.repository_key IS NULL
+           OR s.repository_key = r.repository_key
+           OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+       )
+ )
 LEFT JOIN extension_source_variants v
   ON v.source_id = s.legacy_source_id
  AND v.package_name = s.package_name
