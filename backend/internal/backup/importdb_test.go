@@ -229,26 +229,41 @@ func TestImportDBInBatches(t *testing.T) {
 		t.Fatalf("test fixture updated date = %d, want 1700086400", updatedDate)
 	}
 
-	// When the extension later appears and reports its old Mihon source ID,
-	// the preserved record is relinked without losing its media or chapters.
+	// Even when an extension later appears with the same numeric Mihon Source
+	// ID, the backup did not record its repository/package. Do not attach the
+	// preserved title to a potentially unrelated extension.
 	returned := mustCreateExtension(t, q, "com.example.returned", 999)
+	if returned.SourceID != 999 {
+		t.Fatalf("returned extension Source ID = %d, want 999", returned.SourceID)
+	}
 	var relinkedPackage string
-	var relinkedExtensionID int64
-	var relinkedLegacyID sql.NullInt64
-	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id
+	var relinkedExtensionID, relinkedLegacyID sql.NullInt64
+	var removed sql.NullTime
+	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id, extension_removed_at
 		FROM media_sources WHERE media_id = ?`, mediaID).
-		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID); err != nil {
+		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID, &removed); err != nil {
 		t.Fatal(err)
 	}
-	if relinkedPackage != returned.PackageName || relinkedExtensionID != returned.ID || !relinkedLegacyID.Valid || relinkedLegacyID.Int64 != 999 {
-		t.Fatalf("source was not relinked with its language identity preserved: package=%q extension=%d legacy=%+v", relinkedPackage, relinkedExtensionID, relinkedLegacyID)
+	if relinkedPackage != "" || relinkedExtensionID.Valid ||
+		!relinkedLegacyID.Valid || relinkedLegacyID.Int64 != 999 || !removed.Valid {
+		t.Fatalf("package-less source was guessed after extension install: package=%q extension=%+v legacy=%+v removed=%+v",
+			relinkedPackage, relinkedExtensionID, relinkedLegacyID, removed)
 	}
 
-	// Importing again changes no rows, including the previously orphaned title.
+	// Re-importing after the extension appears must reuse the orphan, not
+	// create a duplicate title or overwrite its library date.
 	again, err := backup.ImportDB(ctx, conn, b)
 	if err != nil || again.MangaImported != titles+3 || again.MangaSkipped != 0 ||
-		again.CategoriesImported != 0 || len(again.Warnings) != 0 {
-		t.Fatalf("second import = %+v, %v", again, err)
+		again.CategoriesImported != 0 || len(again.Warnings) != 1 {
+		t.Fatalf("second import with ambiguous source origin = %+v, %v", again, err)
+	}
+	if n := scalarCount(t, conn, `SELECT COUNT(*) FROM media WHERE sync_key = ?`,
+		"mihon-source:999\\x1f/legacy/one"); n != 1 {
+		t.Fatalf("re-import after extension install created %d imported titles, want 1", n)
+	}
+	if got := scalarCount(t, conn, `SELECT COUNT(*) FROM media_sources
+		WHERE media_id = ? AND extension_id IS NULL AND package_name = '' AND legacy_source_id = 999`, mediaID); got != 1 {
+		t.Fatalf("ambiguous imported source records = %d, want one preserved orphan", got)
 	}
 	var mediaCount int
 	if err := conn.QueryRow(`SELECT COUNT(*) FROM media`).Scan(&mediaCount); err != nil {
