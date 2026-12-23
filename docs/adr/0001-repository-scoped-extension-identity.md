@@ -279,3 +279,44 @@ A reconstrução sintética validou o comportamento SQL proposto, mas não torno
 5. runtime_id ainda não foi integrado ponta a ponta aos nomes de arquivo, cache mutável, locks, RPC e registry. ID local já corrige o cache Moku, mas não substitui o runtime_id persistente.
 
 **Gate:** não criar nem registrar a migration de produção até esses contratos de API/serviço/query terem sido ajustados e testados. Depois disso, executar preflight e rebuild apenas em bancos sintéticos, com backfill/hash/UUID no migrador Go, preservação de IDs, índices, triggers, FK e row counts. supportedSyncCapabilities() continua vazio; nenhuma operação Sync V2 deve ser transmitida ainda.
+
+
+## 16. Fundação de repository_key e archive em 0041 (23/12/2026)
+
+Esta seção atualiza o status da terceira auditoria. A migration 0041 já está presente no branch, mas ainda não habilita extensões duplicadas por repositório.
+
+### Schema e migração
+
+- backend/internal/db/migrations/0041_repository_identity_foundation.sql adiciona repositories.repository_key e repositories.archived_at.
+- backend/internal/db/db.go despacha essa migration para migrateRepositoryIdentityFoundation. O migrador calcula repository_key em Go usando repository.RepositoryIdentityKey, a mesma função consumida em runtime. O namespace local usa repository.SideloadRepositoryKey.
+- O preflight calcula todas as chaves antes de atualizar qualquer linha. Se duas linhas antigas canonicalizarem para a mesma chave, a migration aborta com os dois IDs locais na mensagem; DDL, backfill e registro de schema_migrations revertem na mesma transação. Não há merge automático.
+- A unique index idx_repositories_repository_key impede colisões novas depois do backfill.
+- Tests em backend/internal/db/repository_identity_foundation_test.go cobrem backfill remoto/sideload, ausência de archive implícito, unique index, startup repetido/idempotência e rollback de colisão com schema intacto.
+
+### Lifecycle e consultas
+
+- Syncer.ensureRepository cria/reutiliza/reativa por repository_key. Re-adicionar URL equivalente retém o ID local; alterações de userinfo/credenciais não alteram a key, mas atualizam o index_url persistido.
+- Syncer.DeleteRepository define archived_at de maneira idempotente; não move extensão instalada para Sideloaded, não remove fontes, não apaga a linha. O namespace Sideloaded é protegido contra archive.
+- Queries e SQLC gerado filtram archived_at em GetRepository, GetRepositoryByURL, ListRepositories, UpdateRepositoryName e no catálogo/facetas de extensões. Installed-extension queries permanecem sem esse filtro para manter extensões instaladas utilizáveis.
+- SQLC GetExtensionByPackageName retorna no-row quando packageName tem mais de uma correspondência, evitando escolher um proprietário arbitrário. A resolução compartilhada de compatibilidade dá erro explícito para os wrappers principais.
+- repos_test.go foi atualizado para afirmar que um mirror não assume silenciosamente uma extensão instalada após o archive de seu proprietário.
+
+### Evidência / CI
+
+- HEAD de código e docs estava em 06715ef759a1440ba8fd6fd189f33c75717a26c2; push Action 51362977615 e PR Action 51362992638 estavam queued na última verificação. Portanto o novo conjunto ainda não está aprovado pelo CI.
+- A base anterior de lookup legado (50ec91d71ef3ca736d237938ef94868518a1d91c) passou backend build/vet/test, Gradle e cross-compile no push e PR 51356424019/51356432221.
+- A prova anterior de rebuild sintético (299135499f45db10993c295baddb6e5a9ef49d0e) passou em push e PR 51351670441/51351680963.
+
+### Limite e sequência obrigatória
+
+A migration 0041 persiste apenas a identidade dos repositórios e o timestamp de archive. A tabela extensions ainda tem UNIQUE(package_name); portanto a mesma packageName não pode ainda existir simultaneamente em dois repositórios.
+
+O próximo rebuild deverá:
+1. reconstruir extensions com runtime_id persistente e UNIQUE(repository_id, package_name);
+2. reconstruir extension_source_variants com chave (repository_key, package_name, source_id), mantendo a proveniência histórica desconhecida nula;
+3. adicionar repository_key nullable e repository_name snapshot em media_sources, com backfill apenas por relações verificáveis;
+4. substituir UpsertExtension/UpsertSideloadedExtension, source lookups, triggers de relink/removal e GraphQL/services para a identidade composta;
+5. integrar runtime_id a caminhos de arquivo, cache, locks, RPC e ExtensionRegistry;
+6. repetir os testes sintéticos de IDs, row counts, FKs, archive/re-add, rollback, colisões e startup repetido.
+
+supportedSyncCapabilities() permanece vazio. Não ocorreu merge, Setup, aplicação em banco de dados do usuário ou alteração de dados Suwayomi.
