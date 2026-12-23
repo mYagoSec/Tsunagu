@@ -65,7 +65,7 @@ func TestEnsureRepositoryReusesCanonicalKeyAndReactivatesArchivedRow(t *testing.
 	if reactivated.ID != first.ID {
 		t.Fatalf("reactivation created row %d, want original row %d", reactivated.ID, first.ID)
 	}
-	if got := repositoryScalar[string](t, conn, "SELECT index_url FROM repositories WHERE id = ?", first.ID); got != "https://example.COM/index.min.json" {
+	if got := repositoryScalar[string](t, conn, "SELECT index_url FROM repositories WHERE id = ?", first.ID); got != "https://new-user:new-secret@example.COM/index.min.json" {
 		t.Fatalf("reactivation did not refresh the stored URL: %q", got)
 	}
 	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 1 {
