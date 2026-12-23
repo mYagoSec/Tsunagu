@@ -314,12 +314,12 @@ SELECT
     m.title AS library_title,
     m.content_type AS content_type,
     CASE
-      WHEN COALESCE(NULLIF(e.package_name, ''), NULLIF(s.package_name, '')) IS NULL THEN ''
+      WHEN s.extension_id IS NULL THEN ''
       WHEN s.legacy_source_id IS NOT NULL AND s.legacy_source_id != 0
-        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(s.legacy_source_id AS TEXT)
+        THEN 'ext-' || CAST(s.extension_id AS TEXT) || '@' || CAST(s.legacy_source_id AS TEXT)
       WHEN e.source_id IS NOT NULL AND e.source_id != 0
-        THEN COALESCE(NULLIF(e.package_name, ''), s.package_name) || '@' || CAST(e.source_id AS TEXT)
-      ELSE COALESCE(NULLIF(e.package_name, ''), s.package_name, '')
+        THEN 'ext-' || CAST(s.extension_id AS TEXT) || '@' || CAST(e.source_id AS TEXT)
+      ELSE 'ext-' || CAST(s.extension_id AS TEXT)
     END AS extension_package_name,
     -- Another chapter would get the same folder name.
     CAST(EXISTS (
