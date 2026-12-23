@@ -156,6 +156,9 @@ func TestRestoreSnapshotOntoAnotherDevice(t *testing.T) {
 	if n := scalar[int](t, db, `SELECT count(*) FROM repositories`); n != 2 {
 		t.Errorf("repositories = %d, want the phone's plus the one the missing extension comes from", n)
 	}
+	if n := scalar[int](t, db, `SELECT count(*) FROM repositories WHERE repository_key IS NULL`); n != 0 {
+		t.Errorf("restored repositories without stable identity = %d, want 0", n)
+	}
 	if v := scalar[int](t, db, `SELECT installed FROM extensions WHERE package_name = 'eu.kanade.beta'`); v != 1 {
 		t.Error("the phone's own installed extension changed")
 	}
