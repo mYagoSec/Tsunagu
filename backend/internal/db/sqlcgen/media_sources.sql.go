@@ -160,6 +160,50 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 	return i, err
 }
 
+const getMediaSourceByExtensionID = `-- name: GetMediaSourceByExtensionID :one
+-- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
+SELECT * FROM media_sources
+WHERE kind = 'extension' AND extension_id = ? AND external_id = ?
+  AND (? = 0 OR legacy_source_id = ? OR legacy_source_id IS NULL)
+ORDER BY CASE WHEN legacy_source_id = ? THEN 0
+              WHEN legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         priority, id
+LIMIT 1`
+
+type GetMediaSourceByExtensionIDParams struct {
+	ExtensionID    int64  `json:"extension_id"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaSourceByExtensionID(ctx context.Context, arg GetMediaSourceByExtensionIDParams) (MediaSource, error) {
+	row := q.db.QueryRowContext(ctx, getMediaSourceByExtensionID,
+		arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+	)
+	var i MediaSource
+	err := row.Scan(
+		&i.ID,
+		&i.MediaID,
+		&i.Kind,
+		&i.ExtensionID,
+		&i.ExtensionName,
+		&i.PackageName,
+		&i.ExternalID,
+		&i.Title,
+		&i.CoverUrl,
+		&i.Description,
+		&i.Status,
+		&i.Author,
+		&i.Artist,
+		&i.Priority,
+		&i.AddedAt,
+		&i.ChaptersSyncedAt,
+		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
+	)
+	return i, err
+}
+
 const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
 -- Imported sources from an unavailable extension may have no package name yet.
 -- Match those by the original source ID and URL, then fill in the package on update.
