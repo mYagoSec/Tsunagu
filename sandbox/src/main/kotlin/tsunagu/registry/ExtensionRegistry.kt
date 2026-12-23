@@ -127,7 +127,7 @@ class ExtensionRegistry(
         val access = try {
             gate.acquire()
         } catch (failure: Throwable) {
-            releaseAccessGate(packageName, gate)
+            releaseAccessGate(runtimeId, gate)
             throw failure
         }
         val released = AtomicBoolean(false)
