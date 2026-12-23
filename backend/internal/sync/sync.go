@@ -472,23 +472,25 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 var ErrRepositoryArchived = errors.New("repository is archived")
 
 func (s *Syncer) applyRepoIndex(ctx context.Context, repoID int64, parsed []repository.ParsedExtension) error {
-	// Serialize index application with archive and reactivation. SyncAllRepositories
-	// may have fetched an index before the user archived its repository; it must not
-	// write that stale result after archive completes.
+	return s.applyRepoIndexForSnapshot(ctx, repoID, "", parsed)
+}
+
+// applyRepoIndexForSnapshot serializes the active-state/URL check and all index writes
+// with archive/re-add. expectedURL is supplied by a completed network fetch; an empty
+// value is reserved for direct callers that already own the repository identity.
+func (s *Syncer) applyRepoIndexForSnapshot(ctx context.Context, repoID int64, expectedURL string, parsed []repository.ParsedExtension) error {
 	s.repositoryAddMu.Lock()
 	defer s.repositoryAddMu.Unlock()
 
-	var active bool
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM repositories
-			WHERE id = ? AND archived_at IS NULL
-		)
-	`, repoID).Scan(&active); err != nil {
+	active, err := s.q.GetRepository(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: repository %d", ErrRepositoryArchived, repoID)
+		}
 		return fmt.Errorf("check repository %d before applying index: %w", repoID, err)
 	}
-	if !active {
-		return fmt.Errorf("%w: repository %d", ErrRepositoryArchived, repoID)
+	if expectedURL != "" && active.IndexUrl != expectedURL {
+		return fmt.Errorf("repository %d index URL changed while the index was being fetched; skip stale result", repoID)
 	}
 
 	started := time.Now()
@@ -565,23 +567,10 @@ func logRepositorySyncPerf(stage string, startedAt time.Time, count, failures in
 }
 
 func (s *Syncer) syncFetchedRepository(ctx context.Context, repo sqlcgen.Repository, parsed []repository.ParsedExtension) (sqlcgen.Repository, error) {
-	// A repository may be archived while its network index is being fetched.
-	// Serialize the final active-state check and SQLite writes with archive/re-add
-	// so a stale fetch can never repopulate a repository after the user removed it.
-	s.repositoryAddMu.Lock()
-	defer s.repositoryAddMu.Unlock()
-
-	active, err := s.q.GetRepository(ctx, repo.ID)
-	if err != nil {
-		return sqlcgen.Repository{}, fmt.Errorf("repository %d is no longer active; skip stale index apply: %w", repo.ID, err)
-	}
-	if active.IndexUrl != repo.IndexUrl {
-		return sqlcgen.Repository{}, fmt.Errorf("repository %d index URL changed while the index was being fetched; skip stale result", repo.ID)
-	}
-	if err := s.applyRepoIndex(ctx, active.ID, parsed); err != nil {
+	if err := s.applyRepoIndexForSnapshot(ctx, repo.ID, repo.IndexUrl, parsed); err != nil {
 		return sqlcgen.Repository{}, err
 	}
-	return s.q.GetRepository(ctx, active.ID)
+	return s.q.GetRepository(ctx, repo.ID)
 }
 
 func (s *Syncer) SyncRepository(ctx context.Context, id int64) (sqlcgen.Repository, error) {
