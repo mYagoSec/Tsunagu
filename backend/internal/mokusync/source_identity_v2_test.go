@@ -105,3 +105,25 @@ func TestSourceIdentityV2RecognizesExplicitSideloadNamespace(t *testing.T) {
 		t.Fatalf("sideload identity = %+v, want %+v", identity, want)
 	}
 }
+
+func TestSourceIdentityV2DoesNotInferRepositoryFromDetachedPackageAndSourceID(t *testing.T) {
+	n := newNode(t, "local", []int{0})
+	mediaID := n.mediaID(0)
+	n.exec(`INSERT INTO media_sources
+		(media_id, kind, extension_name, package_name, external_id, legacy_source_id, extension_removed_at)
+		VALUES (?, 'extension', 'Known package but detached', 'example.source', '/detached/entry', 4242, CURRENT_TIMESTAMP)`,
+		mediaID)
+
+	var sourceRowID int64
+	if err := n.db.QueryRowContext(n.ctx, `
+		SELECT id FROM media_sources
+		WHERE media_id = ? AND package_name = 'example.source' AND external_id = '/detached/entry'
+	`, mediaID).Scan(&sourceRowID); err != nil {
+		t.Fatal(err)
+	}
+	if identity, ok, err := sourceIdentityForMediaSourceV2(n.ctx, n.db, sourceRowID); err != nil {
+		t.Fatal(err)
+	} else if ok || identity != (SourceIdentityV2{}) {
+		t.Fatalf("detached source was assigned a repository by package/Source ID alone: %+v, ok=%v", identity, ok)
+	}
+}
