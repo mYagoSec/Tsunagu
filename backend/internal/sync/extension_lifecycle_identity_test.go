@@ -94,7 +94,7 @@ func TestExtensionLifecycleByIDTouchesOnlySelectedLocalRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateExtensionByID(2): %v", err)
 	}
-	if updated.InstalledVersion != "2.0" || !updated.JarPath.Valid {
+	if !updated.InstalledVersion.Valid || updated.InstalledVersion.String != "2.0" || !updated.JarPath.Valid {
 		t.Fatalf("target extension did not update: %+v", updated)
 	}
 	if got, want := filepath.Base(updated.JarPath.String), "ext-2-2.0.apk"; got != want {
