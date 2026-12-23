@@ -377,9 +377,21 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
 
-	// Legacy title/source lookup is allowed only while packageName remains unique.
-	// With one matching row per repository, it must not pick an arbitrary media ID.
+	// Legacy title/source and source-variant lookups are allowed only while packageName
+	// remains unique. Variant-ID callers can still address each repository's row directly.
 	queries := sqlcgen.New(conn)
+	if _, err := queries.GetExtensionSourceVariant(context.Background(), "org.example.shared", 101); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("legacy source variant lookup ambiguity error = %v, want sql.ErrNoRows", err)
+	}
+	for _, extensionID := range []int64{10, 20} {
+		variant, err := queries.GetExtensionSourceVariantByExtensionID(context.Background(), extensionID, 101)
+		if err != nil {
+			t.Fatalf("extension-ID source variant lookup for %d: %v", extensionID, err)
+		}
+		if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != extensionID {
+			t.Fatalf("extension-ID source variant lookup returned %+v, want extension %d", variant, extensionID)
+		}
+	}
 	if _, err := queries.GetMediaBySource(context.Background(), sqlcgen.GetMediaBySourceParams{
 		PackageName: "org.example.shared", ExternalID: "/same-title", LegacySourceID: 101,
 	}); !errors.Is(err, sql.ErrNoRows) {
