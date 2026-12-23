@@ -1960,7 +1960,7 @@ func (r *queryResolver) Chapters(ctx context.Context, mediaID string, extensionI
 		if err != nil {
 			return nil, err
 		}
-		src, err := r.Q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{PackageName: ext.PackageName, ExternalID: *externalID})
+		src, err := r.Q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{ExtensionID: ext.ID, ExternalID: *externalID, LegacySourceID: ext.SourceID})
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && src.MediaID != mid) {
 			return []*model.Chapter{}, nil
 		}
@@ -2014,7 +2014,7 @@ func (r *queryResolver) ReadingProgress(ctx context.Context, mediaID string, ext
 		if err != nil {
 			return nil, err
 		}
-		src, err := r.Q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{PackageName: ext.PackageName, ExternalID: *externalID})
+		src, err := r.Q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{ExtensionID: ext.ID, ExternalID: *externalID, LegacySourceID: ext.SourceID})
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && src.MediaID != id) {
 			return []*model.ReadingProgress{}, nil
 		}
