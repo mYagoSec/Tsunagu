@@ -1996,7 +1996,7 @@ func (r *queryResolver) ResolveMedia(ctx context.Context, extensionID string, ex
 	if syncChapters != nil {
 		doSync = *syncChapters
 	}
-	m, err := r.Sy.ResolveMediaForSource(ctx, c, ext.PackageName, ext.SourceID, externalID, doSync)
+	m, err := r.Sy.ResolveMediaForExtension(ctx, c, ext, ext.SourceID, externalID, doSync)
 	if err != nil {
 		return nil, fmt.Errorf("resolve media %s/%s: %w", ext.PackageName, externalID, err)
 	}
