@@ -295,11 +295,11 @@ func importManga(ctx context.Context, q *sqlcgen.Queries, bm *mihonpb.BackupMang
 						return err
 					}
 				}
+				res.Warnings = append(res.Warnings, fmt.Sprintf(
+					"preserved %q with unavailable source %q (legacy source ID %d); repository origin is not recorded in the backup, so it remains unassigned",
+					bm.Title, sourceName, bm.Source,
+				))
 			}
-			res.Warnings = append(res.Warnings, fmt.Sprintf(
-				"preserved %q with unavailable source %q (legacy source ID %d); repository origin is not recorded in the backup, so it remains unassigned",
-				bm.Title, sourceName, bm.Source,
-			))
 		}
 	}
 	if _, err := q.AddMediaToLibrary(ctx, media.ID); err != nil {
