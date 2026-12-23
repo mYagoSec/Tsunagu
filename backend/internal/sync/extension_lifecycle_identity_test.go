@@ -11,6 +11,7 @@ import (
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/repository"
 )
 
 func TestExtensionLifecycleByIDTouchesOnlySelectedLocalRow(t *testing.T) {
@@ -38,8 +39,14 @@ func TestExtensionLifecycleByIDTouchesOnlySelectedLocalRow(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	ctx := context.Background()
+	repoURL := "https://example.invalid/index.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.ExecContext(ctx,
-		"INSERT INTO repositories (id, index_url, name) VALUES (1, 'https://example.invalid/index.json', 'Test')",
+		"INSERT INTO repositories (id, index_url, name, repository_key) VALUES (1, ?, 'Test', ?)",
+		repoURL, repoKey,
 	); err != nil {
 		t.Fatal(err)
 	}
