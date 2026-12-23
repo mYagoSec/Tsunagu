@@ -265,3 +265,36 @@ func TestServeSendsV2OperationsToPeerThatAdvertisesCapability(t *testing.T) {
 		t.Fatalf("Serve() returned operations %+v, want the v2 source operation", resp.Ops)
 	}
 }
+
+
+func TestHTTPExchangeReturnsUpgradeRequiredWhenLegacyPeerCannotReceiveV2(t *testing.T) {
+	hub := newNode(t, "desktop", nil)
+	phone := newNode(t, "phone", nil)
+	srv := serve(t, hub)
+	code, _, err := hub.e.PairingCode(hub.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.e.Connect(phone.ctx, srv.Client(), srv.URL, code); err != nil {
+		t.Fatal(err)
+	}
+	seedRepositoryV2Operation(t, hub)
+
+	peers, nodes, err := phone.e.dialPeers(phone.ctx)
+	if err != nil || len(peers) != 1 {
+		t.Fatalf("dial peers: %v %v", peers, err)
+	}
+	peer := peers[0]
+	peer.Client = srv.Client()
+	_, err = peer.Exchange(phone.ctx, ExchangeRequest{
+		Node: phone.e.Node(),
+		Name: "phone",
+		VV:   VersionVector{},
+	})
+	if !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("HTTP Exchange() error = %v, want ErrPeerUpgradeRequired", err)
+	}
+	if len(nodes) != 1 || nodes[0] != hub.e.Node() {
+		t.Fatalf("paired peer IDs = %v, want %s", nodes, hub.e.Node())
+	}
+}
