@@ -127,3 +127,54 @@ func TestSourceIdentityV2DoesNotInferRepositoryFromDetachedPackageAndSourceID(t 
 		t.Fatalf("detached source was assigned a repository by package/Source ID alone: %+v, ok=%v", identity, ok)
 	}
 }
+
+func TestSourceIdentityV2SeparatesSourcesByRepositoryURL(t *testing.T) {
+	n := newNode(t, "local", []int{0})
+	n.exec(`UPDATE extensions SET source_id = 4242 WHERE id = 1`)
+	n.exec(`INSERT INTO repositories (id, index_url, name) VALUES (2, 'https://mirror.example/index.json', 'Mirror')`)
+	n.exec(`INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url, installed, source_id)
+		VALUES (2, 2, 'other.source', 'Other', '1', 'manga', 'en', 'other.apk', TRUE, 4242)`)
+	n.exec(`INSERT INTO media_sources
+		(media_id, kind, extension_id, extension_name, package_name, external_id, priority, legacy_source_id)
+		VALUES (?, 'extension', 2, 'Other', 'other.source', ?, 1, 4242)`,
+		n.mediaID(0), mediaExt(0))
+
+	first, ok, err := sourceIdentityForMediaSourceV2(n.ctx, n.db, mediaSourceIDForTitle(n, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("first retained source did not resolve")
+	}
+	var secondRowID int64
+	if err := n.db.QueryRowContext(n.ctx, `
+		SELECT id FROM media_sources WHERE media_id = ? AND package_name = 'other.source'
+	`, n.mediaID(0)).Scan(&secondRowID); err != nil {
+		t.Fatal(err)
+	}
+	second, ok, err := sourceIdentityForMediaSourceV2(n.ctx, n.db, secondRowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("second retained source did not resolve")
+	}
+	if first.RepositoryKey == second.RepositoryKey {
+		t.Fatalf("different repository URLs received the same key: %q", first.RepositoryKey)
+	}
+	firstKey, err := encodeSourceIdentityV2(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondKey, err := encodeSourceIdentityV2(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey == secondKey {
+		t.Fatalf("source identities from different repositories collided: %q", firstKey)
+	}
+	if first.SourceID != second.SourceID || first.ExternalID != second.ExternalID {
+		t.Fatalf("fixture should share source ID and external ID: first=%+v second=%+v", first, second)
+	}
+}
