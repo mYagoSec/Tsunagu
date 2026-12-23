@@ -3,7 +3,10 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
+
+var ErrExtensionSourceVariantOwnerMismatch = errors.New("source variant package does not match its extension owner")
 
 func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName string) error {
 	_, err := q.db.ExecContext(ctx, `
@@ -45,10 +48,14 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx contex
 }
 
 func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
-	_, err := q.db.ExecContext(ctx, `
+	result, err := q.db.ExecContext(ctx, `
 		INSERT INTO extension_source_variants
 			(package_name, source_id, extension_id, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, available, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP
+		WHERE ? IS NULL OR EXISTS (
+			SELECT 1 FROM extensions owner
+			WHERE owner.id = ? AND owner.package_name = ?
+		)
 		ON CONFLICT(package_name, source_id) DO UPDATE SET
 			extension_id = excluded.extension_id,
 			name = excluded.name,
@@ -60,8 +67,19 @@ func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionS
 			is_preferred = excluded.is_preferred,
 			available = TRUE,
 			updated_at = CURRENT_TIMESTAMP
-	`, v.PackageName, v.SourceID, v.ExtensionID, v.Name, v.Lang, v.IconUrl, v.ContentType, v.SupportsLatest, v.BaseUrl, v.IsPreferred)
-	return err
+	`, v.PackageName, v.SourceID, v.ExtensionID, v.Name, v.Lang, v.IconUrl, v.ContentType,
+		v.SupportsLatest, v.BaseUrl, v.IsPreferred, v.ExtensionID, v.ExtensionID, v.PackageName)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 && v.ExtensionID.Valid {
+		return ErrExtensionSourceVariantOwnerMismatch
+	}
+	return nil
 }
 
 func (q *Queries) ListExtensionSourceVariants(ctx context.Context, extensionID int64) ([]ExtensionSourceVariant, error) {

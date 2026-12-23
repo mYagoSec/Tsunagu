@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -242,3 +243,69 @@ func TestExtensionInstallDoesNotGuessPackageLessImportedSource(t *testing.T) {
 			extensionID, packageName, removedAt)
 	}
 }
+
+func TestUpsertExtensionSourceVariantRejectsMismatchedOwnerPackage(t *testing.T) {
+	conn, err := Open(filepath.Join(t.TempDir(), "variant-owner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+	q := sqlcgen.New(conn)
+
+	for _, repo := range []struct {
+		id  int64
+		url string
+		pkg string
+	}{
+		{1, "https://owner-a.example/index.json", "org.example.owner.a"},
+		{2, "https://owner-b.example/index.json", "org.example.owner.b"},
+	} {
+		key, err := repository.RepositoryIdentityKey(repo.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "INSERT INTO repositories (id, index_url, repository_key) VALUES (?, ?, ?)", repo.id, repo.url, key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO extensions (id, repository_id, package_name, name, version, content_type, lang, apk_url)
+			VALUES (?, ?, ?, ?, '1.0', 'manga', 'en', 'https://example.invalid/reader.apk')
+		`, repo.id, repo.id, repo.pkg, repo.pkg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mismatch := sqlcgen.ExtensionSourceVariant{
+		PackageName: "org.example.owner.a",
+		SourceID: 77,
+		ExtensionID: sql.NullInt64{Int64: 2, Valid: true},
+		Name: "Wrong owner",
+		Lang: "en",
+		ContentType: "manga",
+	}
+	if err := q.UpsertExtensionSourceVariant(ctx, mismatch); !errors.Is(err, sqlcgen.ErrExtensionSourceVariantOwnerMismatch) {
+		t.Fatalf("mismatched variant owner error = %v, want ErrExtensionSourceVariantOwnerMismatch", err)
+	}
+	if count := func() int {
+		var n int
+		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM extension_source_variants").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}(); count != 0 {
+		t.Fatalf("mismatched variant upsert wrote %d rows", count)
+	}
+
+	valid := mismatch
+	valid.ExtensionID = sql.NullInt64{Int64: 1, Valid: true}
+	valid.Name = "Correct owner"
+	if err := q.UpsertExtensionSourceVariant(ctx, valid); err != nil {
+		t.Fatalf("valid extension variant upsert: %v", err)
+	}
+	stored, err := q.GetExtensionSourceVariantByExtensionID(ctx, 1, 77)
+	if err != nil || stored.PackageName != "org.example.owner.a" || stored.ExtensionID.Int64 != 1 {
+		t.Fatalf("valid variant owner was not persisted: %+v, %v", stored, err)
+	}
+}
+
