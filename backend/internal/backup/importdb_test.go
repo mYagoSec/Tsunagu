@@ -242,16 +242,16 @@ func TestImportDBInBatches(t *testing.T) {
 	}
 	var relinkedPackage string
 	var relinkedExtensionID, relinkedLegacyID sql.NullInt64
-	var removed sql.NullTime
-	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id, extension_removed_at
+	var relinkedRemoved sql.NullTime
+	if err := conn.QueryRow(`SELECT package_name, extension_id, legacy_source_id, extension_relinkedRemoved_at
 		FROM media_sources WHERE media_id = ?`, mediaID).
-		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID, &removed); err != nil {
+		Scan(&relinkedPackage, &relinkedExtensionID, &relinkedLegacyID, &relinkedRemoved); err != nil {
 		t.Fatal(err)
 	}
 	if relinkedPackage != "" || relinkedExtensionID.Valid ||
-		!relinkedLegacyID.Valid || relinkedLegacyID.Int64 != 999 || !removed.Valid {
-		t.Fatalf("package-less source was guessed after extension install: package=%q extension=%+v legacy=%+v removed=%+v",
-			relinkedPackage, relinkedExtensionID, relinkedLegacyID, removed)
+		!relinkedLegacyID.Valid || relinkedLegacyID.Int64 != 999 || !relinkedRemoved.Valid {
+		t.Fatalf("package-less source was guessed after extension install: package=%q extension=%+v legacy=%+v relinkedRemoved=%+v",
+			relinkedPackage, relinkedExtensionID, relinkedLegacyID, relinkedRemoved)
 	}
 
 	// Re-importing after the extension appears must reuse the orphan, not
