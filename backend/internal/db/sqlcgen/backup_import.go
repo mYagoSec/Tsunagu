@@ -152,7 +152,10 @@ func (q *Queries) UpdateImportedMediaDateAdded(ctx context.Context, dateAdded sq
 const getImportedUnavailableSource = `
 SELECT id, media_id
 FROM media_sources
-WHERE kind = 'extension' AND legacy_source_id = ? AND external_id = ?
+WHERE kind = 'extension'
+  AND extension_id IS NULL
+  AND legacy_source_id = ?
+  AND external_id = ?
 ORDER BY id
 LIMIT 1`
 
@@ -161,8 +164,9 @@ type GetImportedUnavailableSourceParams struct {
 	ExternalID     string
 }
 
-// GetImportedUnavailableSource makes re-importing a backup idempotent while its
-// original extension is still unavailable.
+// GetImportedUnavailableSource finds only an unresolved source row.
+// Attached sources must not shadow the normal lookup for an installed extension;
+// package-less imported rows are reused to keep backup re-imports idempotent.
 func (q *Queries) GetImportedUnavailableSource(ctx context.Context, arg GetImportedUnavailableSourceParams) (sourceID, mediaID int64, err error) {
 	err = q.db.QueryRowContext(ctx, getImportedUnavailableSource, arg.LegacySourceID, arg.ExternalID).Scan(&sourceID, &mediaID)
 	return sourceID, mediaID, err
