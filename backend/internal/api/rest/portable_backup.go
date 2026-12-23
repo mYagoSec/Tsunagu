@@ -313,13 +313,29 @@ ORDER BY s.id`)
 			continue
 		}
 		if _, duplicate := seen[identity]; duplicate {
-			delete(seen, identity)
 			continue
 		}
 		seen[identity] = struct{}{}
 		result = append(result, item)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// A duplicated source identity is ambiguous; omit every copy instead of
+	// allowing iteration order to decide which repository wins.
+	counts := make(map[string]int, len(result))
+	for _, item := range result {
+		key := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		counts[key]++
+	}
+	filtered := result[:0]
+	for _, item := range result {
+		key := fmt.Sprintf("%d\\x1f%s", item.SourceID, item.URL)
+		if counts[key] == 1 {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered, nil
 }
 
 func validPortableRepositoryKey(value string) bool {
@@ -781,18 +797,42 @@ LIMIT 1`, item.PackageName).Scan(&existingID, &existingURL, &existingKey, &exist
 			continue
 		}
 		if installed {
-			_, err := db.ExecContext(ctx, `
+			var restoredID, restoredRepositoryID int64
+			if err := db.QueryRowContext(ctx,
+				"SELECT id, repository_id FROM extensions WHERE package_name = ?", item.PackageName,
+			).Scan(&restoredID, &restoredRepositoryID); err != nil {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s was processed but no metadata row exists: %v", item.PackageName, err))
+				stats.failed++
+				continue
+			}
+			// InstallExtensionFile may first register an archive binary as
+			// Sideloaded. Reassign it only when it is still that exact row or
+			// already belongs to the verified target repository.
+			if restoredRepositoryID != repositoryID && restoredRepositoryID != sideloadID {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s metadata belongs to another repository and was left untouched", item.PackageName))
+				stats.failed++
+				continue
+			}
+			result, err := db.ExecContext(ctx, `
 UPDATE extensions
 SET repository_id = ?, name = ?, version = ?, content_type = ?, lang = ?,
     apk_url = ?, jar_url = ?, base_url = ?,
     installed = TRUE, enabled = ?, installed_version = ?, source_id = ?,
     jar_path = CASE WHEN ? != '' THEN ? ELSE jar_path END
-WHERE id = ? AND package_name = ?`,
+WHERE id = ? AND package_name = ? AND repository_id IN (?, ?)`,
 				repositoryID, item.Name, versionToStore, item.ContentType, item.Lang,
 				apkURL, jarURL, baseURL, item.Enabled, installedVersionToStore,
-				item.SourceID, binaryPath, binaryPath, existingIDOrCurrent(ctx, db, existingOwner, existingID, item.PackageName), item.PackageName)
+				item.SourceID, binaryPath, binaryPath, restoredID, item.PackageName,
+				repositoryID, sideloadID,
+			)
 			if err != nil {
 				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s was installed but its original metadata could not be restored: %v", item.PackageName, err))
+				stats.failed++
+				continue
+			}
+			affected, err := result.RowsAffected()
+			if err != nil || affected != 1 {
+				stats.warnings = append(stats.warnings, fmt.Sprintf("extension %s ownership changed during restore; metadata was not reassigned", item.PackageName))
 				stats.failed++
 				continue
 			}
@@ -800,14 +840,6 @@ WHERE id = ? AND package_name = ?`,
 		}
 	}
 	return stats
-}
-
-func existingIDOrCurrent(ctx context.Context, db *sql.DB, known bool, id int64, packageName string) int64 {
-	if known {
-		return id
-	}
-	_ = db.QueryRowContext(ctx, "SELECT id FROM extensions WHERE package_name = ?", packageName).Scan(&id)
-	return id
 }
 
 func portableInstalledVersion(item backup.MokuArchiveExtension) string {
@@ -819,3 +851,228 @@ func portableInstalledVersion(item backup.MokuArchiveExtension) string {
 
 // Keep imports for the backend package types in one place; both upload and
 // export use the same content-type enum conversion when loading extensions.
+
+
+func restorePortableSourceProvenance(ctx context.Context, db *sql.DB, archive *backup.MokuArchive) []string {
+	if archive == nil || archive.Manifest.Version < 3 || len(archive.SourceProvenance) == 0 {
+		return nil
+	}
+	var warnings []string
+	for _, item := range archive.SourceProvenance {
+		rows, err := db.QueryContext(ctx, `
+SELECT s.id, s.package_name, COALESCE(s.repository_key, ''),
+       s.extension_id
+FROM media_sources s
+LEFT JOIN extensions e ON e.id = s.extension_id
+WHERE s.kind = 'extension'
+  AND s.external_id = ?
+  AND (
+      s.legacy_source_id = ?
+      OR (s.legacy_source_id IS NULL AND COALESCE(e.source_id, 0) = ?)
+  )
+ORDER BY s.id`, item.URL, item.SourceID, item.SourceID)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance could not be checked: %v", item.SourceID, item.URL, err))
+			continue
+		}
+		type sourceRow struct {
+			id int64
+			packageName string
+			repositoryKey string
+			extensionID sql.NullInt64
+		}
+		var matches []sourceRow
+		for rows.Next() {
+			var row sourceRow
+			if err := rows.Scan(&row.id, &row.packageName, &row.repositoryKey, &row.extensionID); err != nil {
+				err = rows.Close()
+				_ = err
+				warnings = append(warnings, fmt.Sprintf("source %d %s provenance could not be read", item.SourceID, item.URL))
+				matches = nil
+				break
+			}
+			matches = append(matches, row)
+		}
+		rowErr := rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance lookup failed: %v", item.SourceID, item.URL, rowErr))
+			continue
+		}
+		if len(matches) != 1 {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance was not restored because the library match is not unique", item.SourceID, item.URL))
+			continue
+		}
+		row := matches[0]
+		if row.packageName != "" && row.packageName != item.PackageName {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance conflicts with its stored package; left unchanged", item.SourceID, item.URL))
+			continue
+		}
+		if row.repositoryKey != "" && row.repositoryKey != item.RepositoryKey {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance conflicts with its stored repository; left unchanged", item.SourceID, item.URL))
+			continue
+		}
+		if row.extensionID.Valid {
+			var ownerPackage, ownerKey, ownerURL, ownerAPK string
+			err := db.QueryRowContext(ctx, `
+SELECT e.package_name, COALESCE(r.repository_key, ''), r.index_url, e.apk_url
+FROM extensions e
+JOIN repositories r ON r.id = e.repository_id
+WHERE e.id = ?`, row.extensionID.Int64).Scan(&ownerPackage, &ownerKey, &ownerURL, &ownerAPK)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("source %d %s current extension owner could not be verified; left unchanged", item.SourceID, item.URL))
+				continue
+			}
+			if ownerPackage != item.PackageName {
+				warnings = append(warnings, fmt.Sprintf("source %d %s current extension package conflicts with its snapshot; left unchanged", item.SourceID, item.URL))
+				continue
+			}
+			if ownerKey == "" {
+				if ownerURL == "local:sideload" {
+					if ownerAPK == "" {
+						ownerKey = repository.SideloadRepositoryKey
+					}
+				} else {
+					ownerKey, _ = repository.RepositoryIdentityKey(ownerURL)
+				}
+			}
+			if ownerKey != item.RepositoryKey {
+				warnings = append(warnings, fmt.Sprintf("source %d %s currently points to another repository; its link was not changed", item.SourceID, item.URL))
+				continue
+			}
+		}
+		result, err := db.ExecContext(ctx, `
+UPDATE media_sources
+SET package_name = ?,
+    repository_key = COALESCE(repository_key, ?),
+    repository_name = CASE WHEN COALESCE(repository_name, '') = '' THEN ? ELSE repository_name END,
+    extension_name = CASE WHEN COALESCE(extension_name, '') = '' THEN ? ELSE extension_name END
+WHERE id = ?
+  AND kind = 'extension'
+  AND external_id = ?
+  AND (legacy_source_id = ? OR legacy_source_id IS NULL)
+  AND (package_name = '' OR package_name = ?)
+  AND (repository_key IS NULL OR repository_key = ?)`,
+			item.PackageName, item.RepositoryKey, nullablePortableName(item.RepositoryName),
+			item.ExtensionName, row.id, item.URL, item.SourceID, item.PackageName, item.RepositoryKey)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance could not be saved: %v", item.SourceID, item.URL, err))
+			continue
+		}
+		affected, err := result.RowsAffected()
+		if err != nil || affected != 1 {
+			warnings = append(warnings, fmt.Sprintf("source %d %s provenance changed during restore; left unchanged", item.SourceID, item.URL))
+		}
+	}
+	return warnings
+}
+
+func restorePortableSourceVariants(ctx context.Context, db *sql.DB, archive *backup.MokuArchive) []string {
+	if archive == nil || archive.Manifest.Version < 3 || len(archive.SourceVariants) == 0 {
+		return nil
+	}
+	var warnings []string
+	for _, item := range archive.SourceVariants {
+		var ownerID int64
+		var ownerURL, ownerKey, ownerAPK string
+		ownerErr := db.QueryRowContext(ctx, `
+SELECT e.id, r.index_url, COALESCE(r.repository_key, ''), e.apk_url
+FROM extensions e
+JOIN repositories r ON r.id = e.repository_id
+WHERE e.package_name = ?
+LIMIT 1`, item.PackageName).Scan(&ownerID, &ownerURL, &ownerKey, &ownerAPK)
+		hasOwner := ownerErr == nil
+		if ownerErr != nil && ownerErr != sql.ErrNoRows {
+			warnings = append(warnings, fmt.Sprintf("source variant %s/%d owner lookup failed: %v", item.PackageName, item.SourceID, ownerErr))
+			continue
+		}
+		if hasOwner && ownerKey == "" {
+			if ownerURL == "local:sideload" {
+				if ownerAPK == "" {
+					ownerKey = repository.SideloadRepositoryKey
+				}
+			} else {
+				ownerKey, _ = repository.RepositoryIdentityKey(ownerURL)
+			}
+		}
+		exactOwner := hasOwner && ownerKey == item.RepositoryKey
+		extensionID := any(nil)
+		if exactOwner {
+			extensionID = ownerID
+		}
+
+		var existingKey string
+		var existingExtensionID sql.NullInt64
+		existingErr := db.QueryRowContext(ctx, `
+SELECT COALESCE(repository_key, ''), extension_id
+FROM extension_source_variants
+WHERE package_name = ? AND source_id = ?`, item.PackageName, item.SourceID).Scan(&existingKey, &existingExtensionID)
+		if existingErr != nil && existingErr != sql.ErrNoRows {
+			warnings = append(warnings, fmt.Sprintf("source variant %s/%d could not be checked: %v", item.PackageName, item.SourceID, existingErr))
+			continue
+		}
+		if existingKey != "" && existingKey != item.RepositoryKey {
+			warnings = append(warnings, fmt.Sprintf("source variant %s/%d belongs to another repository and was left unchanged", item.PackageName, item.SourceID))
+			continue
+		}
+		if existingExtensionID.Valid {
+			var currentOwnerURL, currentOwnerKey, currentOwnerAPK string
+			err := db.QueryRowContext(ctx, `
+SELECT r.index_url, COALESCE(r.repository_key, ''), e.apk_url
+FROM extensions e
+JOIN repositories r ON r.id = e.repository_id
+WHERE e.id = ? AND e.package_name = ?`, existingExtensionID.Int64, item.PackageName).
+				Scan(&currentOwnerURL, &currentOwnerKey, &currentOwnerAPK)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("source variant %s/%d has an unverifiable existing owner; left unchanged", item.PackageName, item.SourceID))
+				continue
+			}
+			if currentOwnerKey == "" {
+				if currentOwnerURL == "local:sideload" {
+					if currentOwnerAPK == "" {
+						currentOwnerKey = repository.SideloadRepositoryKey
+					}
+				} else {
+					currentOwnerKey, _ = repository.RepositoryIdentityKey(currentOwnerURL)
+				}
+			}
+			if currentOwnerKey != item.RepositoryKey {
+				warnings = append(warnings, fmt.Sprintf("source variant %s/%d is already linked to another repository; left unchanged", item.PackageName, item.SourceID))
+				continue
+			}
+		}
+
+		available := exactOwner && item.Available
+		result, err := db.ExecContext(ctx, `
+INSERT INTO extension_source_variants
+    (package_name, source_id, extension_id, repository_key, name, lang, icon_url,
+     content_type, supports_latest, base_url, is_preferred, available, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+ON CONFLICT(package_name, source_id) DO UPDATE SET
+    extension_id = excluded.extension_id,
+    repository_key = COALESCE(extension_source_variants.repository_key, excluded.repository_key),
+    name = excluded.name,
+    lang = excluded.lang,
+    icon_url = excluded.icon_url,
+    content_type = excluded.content_type,
+    supports_latest = excluded.supports_latest,
+    base_url = excluded.base_url,
+    is_preferred = excluded.is_preferred,
+    available = excluded.available,
+    updated_at = CURRENT_TIMESTAMP
+WHERE extension_source_variants.repository_key IS NULL
+   OR extension_source_variants.repository_key = excluded.repository_key`,
+			item.PackageName, item.SourceID, extensionID, item.RepositoryKey, item.Name,
+			item.Lang, item.IconURL, item.ContentType, item.SupportsLatest, item.BaseURL,
+			item.IsPreferred, available)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("source variant %s/%d could not be restored: %v", item.PackageName, item.SourceID, err))
+			continue
+		}
+		affected, err := result.RowsAffected()
+		if err != nil || affected != 1 {
+			warnings = append(warnings, fmt.Sprintf("source variant %s/%d conflicted during restore; left unchanged", item.PackageName, item.SourceID))
+		}
+	}
+	return warnings
+}

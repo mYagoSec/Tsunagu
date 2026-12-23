@@ -512,7 +512,13 @@ func validateMokuArchiveV3Provenance(manifest MokuArchiveManifest, backup *mihon
 	}
 
 	for _, item := range manifest.Extensions {
-		if !validRepositoryKey(item.RepositoryKey) {
+		if item.RepositoryKey == "" && item.RepositoryIndexURL == "" {
+			// The extension binary can be retained, but its former repository
+			// cannot be demonstrated (for example, a remote extension moved
+			// into the Sideloaded namespace after losing its origin snapshot).
+			continue
+		}
+		if item.RepositoryKey == "" || !validRepositoryKey(item.RepositoryKey) {
 			return fmt.Errorf("extension %q has an invalid repository key", item.PackageName)
 		}
 		if item.RepositoryIndexURL == "local:sideload" {
