@@ -624,11 +624,6 @@ func (e *Engine) apply(ctx context.Context, tx *sql.Tx, ops []Op) error {
 	if _, err := e.capture(ctx, tx); err != nil {
 		return err
 	}
-	return e.applyCaptured(ctx, tx, ops)
-}
-
-// applyCaptured merges operations after the caller has already captured local changes.
-func (e *Engine) applyCaptured(ctx context.Context, tx *sql.Tx, ops []Op) error {
 	var baseline int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM sync_dirty`).Scan(&baseline); err != nil {
 		return err
