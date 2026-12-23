@@ -473,6 +473,22 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatal("same repository accepted a duplicate variant identity")
 	}
 
+	// A detached legacy media source has no repository_key and no extension_id.
+	// If its packageName now exists in two repositories, the display fallback must
+	// neither duplicate the title row nor borrow either repository's variant metadata.
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (8, 'Unavailable shared source', '/orphan-entry', 'manga', 'Unassigned source')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name, extension_removed_at)
+		VALUES (106, 8, 'extension', 'Unavailable shared source', 'org.example.shared', '/orphan-entry', 'Unassigned source', 0, 101, NULL, NULL, CURRENT_TIMESTAMP)`)
+	ambiguousSources, err := queries.ListSourcesOfTitles(context.Background(), []int64{8})
+	if err != nil || len(ambiguousSources) != 1 {
+		t.Fatalf("ambiguous unassigned source projection returned %d rows, err=%v; want exactly one row", len(ambiguousSources), err)
+	}
+	if ambiguousSources[0].Available || ambiguousSources[0].ExtensionIconURL.Valid || ambiguousSources[0].ExtensionLang.Valid {
+		t.Fatalf("ambiguous unassigned source borrowed repository metadata: %+v", ambiguousSources[0])
+	}
+
 	// The media-source identity must likewise be repository-scoped.
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (6, 'Shared A duplicate', '/same-title', 'manga', 'Duplicate source title')`)
