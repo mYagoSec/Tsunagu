@@ -6,7 +6,10 @@ import (
 	"errors"
 )
 
-var ErrExtensionSourceVariantOwnerMismatch = errors.New("source variant package does not match its extension owner")
+var (
+	ErrExtensionSourceVariantOwnerMismatch = errors.New("source variant package does not match its extension owner")
+	ErrExtensionSourceVariantProvenanceMismatch = errors.New("source variant belongs to a different repository identity")
+)
 
 func (q *Queries) DeleteExtensionSourceVariants(ctx context.Context, packageName string) error {
 	_, err := q.db.ExecContext(ctx, `
@@ -50,14 +53,21 @@ func (q *Queries) MarkExtensionSourceVariantsUnavailableByExtensionID(ctx contex
 func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionSourceVariant) error {
 	result, err := q.db.ExecContext(ctx, `
 		INSERT INTO extension_source_variants
-			(package_name, source_id, extension_id, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, available, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP
+			(package_name, source_id, extension_id, repository_key, name, lang, icon_url, content_type, supports_latest, base_url, is_preferred, available, updated_at)
+		SELECT ?, ?, ?, (
+			SELECT r.repository_key
+			FROM extensions owner
+			JOIN repositories r ON r.id = owner.repository_id
+			WHERE owner.id = ? AND owner.package_name = ?
+			  AND (r.index_url != 'local:sideload' OR owner.apk_url = '')
+		), ?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP
 		WHERE ? IS NULL OR EXISTS (
 			SELECT 1 FROM extensions owner
 			WHERE owner.id = ? AND owner.package_name = ?
 		)
 		ON CONFLICT(package_name, source_id) DO UPDATE SET
 			extension_id = excluded.extension_id,
+			repository_key = COALESCE(extension_source_variants.repository_key, excluded.repository_key),
 			name = excluded.name,
 			lang = excluded.lang,
 			icon_url = excluded.icon_url,
@@ -67,8 +77,12 @@ func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionS
 			is_preferred = excluded.is_preferred,
 			available = TRUE,
 			updated_at = CURRENT_TIMESTAMP
-	`, v.PackageName, v.SourceID, v.ExtensionID, v.Name, v.Lang, v.IconUrl, v.ContentType,
-		v.SupportsLatest, v.BaseUrl, v.IsPreferred, v.ExtensionID, v.ExtensionID, v.PackageName)
+		WHERE extension_source_variants.repository_key IS NULL
+		   OR excluded.repository_key IS NULL
+		   OR extension_source_variants.repository_key = excluded.repository_key
+	`, v.PackageName, v.SourceID, v.ExtensionID, v.ExtensionID, v.PackageName,
+		v.Name, v.Lang, v.IconUrl, v.ContentType, v.SupportsLatest, v.BaseUrl, v.IsPreferred,
+		v.ExtensionID, v.ExtensionID, v.PackageName)
 	if err != nil {
 		return err
 	}
@@ -76,8 +90,22 @@ func (q *Queries) UpsertExtensionSourceVariant(ctx context.Context, v ExtensionS
 	if err != nil {
 		return err
 	}
-	if rows == 0 && v.ExtensionID.Valid {
-		return ErrExtensionSourceVariantOwnerMismatch
+	if rows == 0 {
+		if v.ExtensionID.Valid {
+			var ownerMatches bool
+			if err := q.db.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM extensions owner
+					WHERE owner.id = ? AND owner.package_name = ?
+				)
+			`, v.ExtensionID, v.PackageName).Scan(&ownerMatches); err != nil {
+				return err
+			}
+			if !ownerMatches {
+				return ErrExtensionSourceVariantOwnerMismatch
+			}
+		}
+		return ErrExtensionSourceVariantProvenanceMismatch
 	}
 	return nil
 }

@@ -101,7 +101,7 @@ func (q *Queries) DeleteMediaSource(ctx context.Context, id int64) error {
 }
 
 const getLocalMediaSource = `-- name: GetLocalMediaSource :one
-SELECT * FROM media_sources WHERE media_id = ? AND kind = 'local'
+SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources WHERE media_id = ? AND kind = 'local'
 `
 
 func (q *Queries) GetLocalMediaSource(ctx context.Context, mediaID int64) (MediaSource, error) {
@@ -131,7 +131,7 @@ func (q *Queries) GetLocalMediaSource(ctx context.Context, mediaID int64) (Media
 }
 
 const getMediaSource = `-- name: GetMediaSource :one
-SELECT * FROM media_sources WHERE id = ?
+SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources WHERE id = ?
 `
 
 func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, error) {
@@ -162,7 +162,7 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 
 const getMediaSourceByExtensionID = `-- name: GetMediaSourceByExtensionID :one
 -- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
-SELECT * FROM media_sources
+SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources
 WHERE kind = 'extension' AND extension_id = ? AND external_id = ?
   AND (? = 0 OR legacy_source_id = ? OR legacy_source_id IS NULL)
 ORDER BY CASE WHEN legacy_source_id = ? THEN 0
@@ -208,7 +208,7 @@ const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
 -- A retained package/source identity can be restored only while that package maps
 -- to exactly one extension row. Package-less numeric source IDs are intentionally
 -- not used to infer a repository; imported rows without provenance stay unassigned.
-SELECT s.* FROM media_sources s
+SELECT s.id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources s
 WHERE s.kind = 'extension'
   AND s.external_id = ?
   AND s.package_name = ?
@@ -344,15 +344,26 @@ LEFT JOIN extension_source_variants v
   ON v.source_id = s.legacy_source_id
  AND v.package_name = s.package_name
  AND (
-     v.extension_id = e.id
+     (
+         s.repository_key IS NOT NULL
+         AND v.repository_key = s.repository_key
+         AND (v.extension_id IS NULL OR v.extension_id = e.id)
+     )
      OR (
-         s.extension_id IS NULL
-         AND v.extension_id = (
-             SELECT candidate.id
-             FROM extensions candidate
-             WHERE candidate.package_name = s.package_name
+         s.repository_key IS NULL
+         AND v.repository_key IS NULL
+         AND (
+             v.extension_id = e.id
+             OR (
+                 s.extension_id IS NULL
+                 AND v.extension_id = (
+                     SELECT candidate.id
+                     FROM extensions candidate
+                     WHERE candidate.package_name = s.package_name
+                 )
+                 AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+             )
          )
-         AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
      )
  )
 WHERE s.media_id IN (/*SLICE:media_ids*/?)
@@ -537,7 +548,7 @@ UPDATE media_sources SET
     legacy_source_id = COALESCE(legacy_source_id, ?10),
     extension_removed_at = NULL
 WHERE id = ?11
-RETURNING *
+RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
 `
 
 type UpdateMediaSourceListingParams struct {
