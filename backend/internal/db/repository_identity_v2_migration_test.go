@@ -242,6 +242,9 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 103"); got != repository.SideloadRepositoryKey {
 		t.Errorf("explicit sideload source key = %q", got)
 	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.orphan'"); got.Valid {
+		t.Errorf("orphaned variant received guessed provenance %q", got.String)
+	}
 
 	// The new composite identity must permit the same package and Source ID in another repo,
 	// while still rejecting duplicates inside one repo.
@@ -270,6 +273,17 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	mustExec(t, conn, `INSERT INTO media_sources
 		(media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (6, 'Shared A duplicate', '/same-title', 'manga', 'Duplicate source title')`)
+	if _, err := conn.Exec(`INSERT INTO media_sources
+		(media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (6, 'extension', 10, 'Shared A', 'org.example.shared', '/same-title', 'Duplicate source title', 0, 101, ?, 'Repository A')`, wantA); err == nil {
+		t.Fatal("same repository accepted a duplicate source identity")
+	}
+	mustExec(t, conn, "UPDATE repositories SET archived_at = CURRENT_TIMESTAMP WHERE id = 1")
+	if got := scalar[string](t, conn, "SELECT repository_key FROM repositories WHERE id = 1"); got != wantA {
+		t.Errorf("archiving a repository changed its stable identity: %q", got)
+	}
 
 	fkViolations := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_foreign_key_check")
 	if fkViolations != 0 {
