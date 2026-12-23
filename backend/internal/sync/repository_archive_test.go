@@ -11,6 +11,23 @@ import (
 	"tsunagu/backend/internal/repository"
 )
 
+
+func mustRepositoryExec(t *testing.T, conn *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := conn.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func repositoryScalar[T any](t *testing.T, conn *sql.DB, query string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := conn.QueryRow(query, args...).Scan(&value); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return value
+}
+
 func newRepositoryTestSyncer(t *testing.T) (*Syncer, *sql.DB) {
 	t.Helper()
 	conn, err := db.Open(filepath.Join(t.TempDir(), "repositories.db"))
@@ -47,7 +64,7 @@ func TestEnsureRepositoryReusesCanonicalKeyAndReactivatesArchivedRow(t *testing.
 	if reactivated.ID != first.ID {
 		t.Fatalf("reactivation created row %d, want original row %d", reactivated.ID, first.ID)
 	}
-	if count := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 1 {
+	if count := repositoryScalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 1 {
 		t.Fatalf("canonical re-add created %d repository rows, want 1", count)
 	}
 	if archived := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = ? AND archived_at IS NOT NULL", first.ID); archived != 0 {
@@ -73,7 +90,7 @@ func TestDeleteRepositoryArchivesWithoutMovingInstalledExtensionsOrSources(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, conn, `INSERT INTO extensions
+	mustRepositoryExec(t, conn, `INSERT INTO extensions
 		(id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, installed_version)
 		VALUES (42, ?, 'org.example.reader', 'Reader', '2.0', 'manga', 'en',
 		        'https://repo.example/reader.apk', '/cache/reader-2.0.apk', TRUE, '2.0')`, repo.ID)
