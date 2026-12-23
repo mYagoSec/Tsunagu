@@ -7,6 +7,16 @@ RETURNING *;
 -- name: GetMediaSource :one
 SELECT * FROM media_sources WHERE id = ?;
 
+-- name: GetMediaSourceByExtensionID :one
+-- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
+SELECT * FROM media_sources
+WHERE kind = 'extension' AND extension_id = ? AND external_id = ?
+  AND (? = 0 OR legacy_source_id = ? OR legacy_source_id IS NULL)
+ORDER BY CASE WHEN legacy_source_id = ? THEN 0
+              WHEN legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         priority, id
+LIMIT 1;
+
 -- name: GetMediaSourceByIdentity :one
 -- Imported sources from an unavailable extension may have no package name yet.
 -- Match those by the original source ID and URL, then fill in the package on update.
