@@ -42,8 +42,8 @@ var (
 func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
 
 func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medium, sqlcgen.MediaSource, error) {
-	src, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-		PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+	src, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+		ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return create(ctx, q, l)
@@ -136,7 +136,7 @@ func create(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medium,
 	// the same title, not a duplicate library row. Reuse the existing media record
 	// and keep each chapter list attached to its own language-specific source row.
 	existing, lookupErr := q.GetMediaBySource(ctx, sqlcgen.GetMediaBySourceParams{
-		PackageName: l.Extension.PackageName,
+		ExtensionID: l.Extension.ID,
 		ExternalID:  l.ExternalID,
 		// Zero deliberately matches any variant; exact source identity was already
 		// checked by ForSource before it called create.
