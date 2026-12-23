@@ -2,6 +2,7 @@ package mokusync
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -183,5 +184,82 @@ func TestServeRejectsV2OperationsFromPeerWithoutCapability(t *testing.T) {
 	}
 	if got := hub.strings("SELECT origin FROM sync_vv"); len(got) != 0 {
 		t.Fatalf("rejected v2 exchange advanced the version vector: %v", got)
+	}
+}
+
+
+type testCapabilityPeer struct {
+	hello        PeerHello
+	helloCalls   int
+	exchangeCall int
+}
+
+func (p *testCapabilityPeer) Hello(context.Context) (PeerHello, error) {
+	p.helloCalls++
+	return p.hello, nil
+}
+
+func (p *testCapabilityPeer) Exchange(context.Context, ExchangeRequest) (ExchangeResponse, error) {
+	p.exchangeCall++
+	return ExchangeResponse{}, nil
+}
+
+func seedRepositoryV2Operation(t *testing.T, n *node) {
+	t.Helper()
+	err := n.e.write(n.ctx, "test_seed_repository_v2", func(tx *sql.Tx) error {
+		return n.e.emit(n.ctx, tx, Op{
+			Kind: KindTitleSource, Key: "title-key",
+			Field: syncIdentityV2Prefix + "source-key", Type: OpAdd,
+		}, nowMillis())
+	})
+	if err != nil {
+		t.Fatalf("seed v2 sync operation: %v", err)
+	}
+}
+
+func TestSyncWithPreflightsBeforeSendingV2ToLegacyPeer(t *testing.T) {
+	local := newNode(t, "desktop", nil)
+	seedRepositoryV2Operation(t, local)
+	peer := &testCapabilityPeer{hello: PeerHello{Node: "legacy-peer"}}
+
+	err := local.e.SyncWith(local.ctx, peer, "legacy-peer")
+	if !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("SyncWith() error = %v, want ErrPeerUpgradeRequired", err)
+	}
+	if peer.helloCalls != 1 {
+		t.Fatalf("Hello() called %d times, want once", peer.helloCalls)
+	}
+	if peer.exchangeCall != 0 {
+		t.Fatalf("Exchange() called %d times; v2 data must not be sent to a legacy peer", peer.exchangeCall)
+	}
+}
+
+func TestServeDoesNotSendV2OperationsToLegacyPeer(t *testing.T) {
+	local := newNode(t, "desktop", nil)
+	seedRepositoryV2Operation(t, local)
+
+	_, err := local.e.Serve(local.ctx, ExchangeRequest{
+		Node: "legacy-peer",
+		VV:   VersionVector{},
+	})
+	if !errors.Is(err, ErrPeerUpgradeRequired) {
+		t.Fatalf("Serve() error = %v, want ErrPeerUpgradeRequired", err)
+	}
+}
+
+func TestServeSendsV2OperationsToPeerThatAdvertisesCapability(t *testing.T) {
+	local := newNode(t, "desktop", nil)
+	seedRepositoryV2Operation(t, local)
+
+	resp, err := local.e.Serve(local.ctx, ExchangeRequest{
+		Node:         "capable-peer",
+		VV:           VersionVector{},
+		Capabilities: []string{CapabilityRepositorySourceIdentityV2},
+	})
+	if err != nil {
+		t.Fatalf("Serve() with the required capability: %v", err)
+	}
+	if len(resp.Ops) != 1 || resp.Ops[0].Field != syncIdentityV2Prefix+"source-key" {
+		t.Fatalf("Serve() returned operations %+v, want the v2 source operation", resp.Ops)
 	}
 }
