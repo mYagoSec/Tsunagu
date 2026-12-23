@@ -70,6 +70,7 @@ AFTER INSERT ON media_sources
 WHEN NEW.kind = 'extension'
  AND NEW.extension_id IS NOT NULL
  AND NEW.package_name != ''
+ AND NEW.repository_key IS NULL
 BEGIN
     UPDATE media_sources
     SET repository_key = COALESCE(repository_key, (
@@ -104,6 +105,7 @@ AFTER UPDATE OF extension_id, package_name ON media_sources
 WHEN NEW.kind = 'extension'
  AND NEW.extension_id IS NOT NULL
  AND NEW.package_name != ''
+ AND NEW.repository_key IS NULL
 BEGIN
     UPDATE media_sources
     SET repository_key = COALESCE(repository_key, (

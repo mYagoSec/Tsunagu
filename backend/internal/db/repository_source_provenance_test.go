@@ -23,12 +23,15 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		(11, 2, 'org.example.b', 'Extension B', '1', 'manga', 'fr', 'https://repo-b.example/b.apk', 502),
 		(12, 3, 'org.example.moved', 'Moved remote extension', '1', 'manga', 'en', 'https://old-repo.example/moved.apk', 503),
 		(13, 3, 'org.example.local', 'Explicit sideload', '1', 'manga', 'en', '', 504)`)
+	mustExec(t, conn, `UPDATE extension_source_variants
+		SET lang = 'pt-BR'
+		WHERE package_name = 'org.example.a' AND source_id = 501`)
+	mustExec(t, conn, `UPDATE extension_source_variants
+		SET extension_id = 10, name = 'Wrong package owner'
+		WHERE package_name = 'org.example.b' AND source_id = 502`)
 	mustExec(t, conn, `INSERT INTO extension_source_variants
 		(package_name, source_id, extension_id, name, lang, content_type, supports_latest, base_url, is_preferred)
-	VALUES
-		('org.example.a', 501, 10, 'Extension A', 'pt-BR', 'manga', 1, '', 1),
-		('org.example.b', 502, 10, 'Wrong package owner', 'fr', 'manga', 1, '', 1),
-		('org.example.orphan', 503, NULL, 'Unassigned variant', 'pt-BR', 'manga', 1, '', 0)`)
+	VALUES ('org.example.orphan', 999, NULL, 'Unassigned variant', 'pt-BR', 'manga', 1, '', 0)`)
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
 		(1, 'Extension A', '/a', 'manga', 'Source A'),
 		(2, 'Mismatched package', '/b', 'manga', 'Mismatched source'),
@@ -45,8 +48,10 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		(102, 3, 'extension', NULL, 'Detached import', 'org.example.a', '/detached', 'Detached source', 0, 501),
 		(103, 4, 'extension', 12, 'Moved remote extension', 'org.example.moved', '/moved', 'Moved source', 0, 503),
 		(104, 5, 'extension', 13, 'Explicit sideload', 'org.example.local', '/local', 'Local source', 0, 504),
-		(105, 6, 'local', NULL, 'Local file', '', 'local:6', 'Local library source', 0, NULL),
-		(108, 9, 'extension', 10, 'Foreign snapshot', 'org.example.a', '/foreign-snapshot', 'Foreign snapshot', 0, 501, CURRENT_TIMESTAMP)`)
+		(105, 6, 'local', NULL, 'Local file', '', 'local:6', 'Local library source', 0, NULL)`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, extension_removed_at)
+	VALUES (108, 9, 'extension', 10, 'Foreign snapshot', 'org.example.a', '/foreign-snapshot', 'Foreign snapshot', 0, 501, CURRENT_TIMESTAMP)`)
 
 	if err := migrate(conn); err != nil {
 		t.Fatalf("apply repository provenance migration: %v", err)
@@ -86,7 +91,7 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		SELECT
 			(SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.a' AND source_id = 501),
 			(SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.b' AND source_id = 502),
-			(SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.orphan' AND source_id = 503)
+			(SELECT repository_key FROM extension_source_variants WHERE package_name = 'org.example.orphan' AND source_id = 999)
 	`).Scan(&variantA, &mismatchedVariant, &orphanVariant); err != nil {
 		t.Fatal(err)
 	}
