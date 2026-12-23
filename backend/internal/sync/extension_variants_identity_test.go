@@ -67,8 +67,12 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 	if err := q.MarkExtensionSourceVariantsUnavailableByExtensionID(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.GetExtensionSourceVariantByExtensionID(ctx, 1, 123); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("row 1 variant lookup = %v, want sql.ErrNoRows after its own refresh was invalidated", err)
+	rowOne, err := q.GetExtensionSourceVariantByExtensionID(ctx, 1, 123)
+	if err != nil {
+		t.Fatalf("row 1 metadata should remain available for display: %v", err)
+	}
+	if !rowOne.ExtensionID.Valid || rowOne.ExtensionID.Int64 != 1 || rowOne.IsPreferred {
+		t.Fatalf("row 1 unavailable metadata lost its owner/preference state: %+v", rowOne)
 	}
 	remaining, err := q.GetExtensionSourceVariantByExtensionID(ctx, 2, 123)
 	if err != nil {
@@ -78,18 +82,19 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 		t.Fatalf("row 2 variant was affected by row 1 refresh: %+v", remaining)
 	}
 
-	var rowOneNull, rowTwo int
+	var rowOneAvailable, rowTwoAvailable, rowOne, rowTwo int
 	if err := conn.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM extension_source_variants WHERE extension_id IS NULL AND package_name = 'eu.example.reader.a'",
-	).Scan(&rowOneNull); err != nil {
+		"SELECT COUNT(*), COALESCE(MAX(available), 0) FROM extension_source_variants WHERE extension_id = 1 AND package_name = 'eu.example.reader.a'",
+	).Scan(&rowOne, &rowOneAvailable); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM extension_source_variants WHERE extension_id = 2 AND package_name = 'eu.example.reader.b'",
-	).Scan(&rowTwo); err != nil {
+		"SELECT COUNT(*), COALESCE(MAX(available), 0) FROM extension_source_variants WHERE extension_id = 2 AND package_name = 'eu.example.reader.b'",
+	).Scan(&rowTwo, &rowTwoAvailable); err != nil {
 		t.Fatal(err)
 	}
-	if rowOneNull != 1 || rowTwo != 1 {
-		t.Fatalf("variant ownership after invalidation: row1-null=%d row2=%d, want 1/1", rowOneNull, rowTwo)
+	if rowOne != 1 || rowOneAvailable != 0 || rowTwo != 1 || rowTwoAvailable != 1 {
+		t.Fatalf("variant availability after row 1 refresh: row1=(%d,%d) row2=(%d,%d), want (1,0)/(1,1)",
+			rowOne, rowOneAvailable, rowTwo, rowTwoAvailable)
 	}
 }
