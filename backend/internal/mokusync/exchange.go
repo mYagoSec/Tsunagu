@@ -184,6 +184,12 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if resp.Node != peerNode {
 			return fmt.Errorf("peer answered as %s, expected %s", resp.Node, peerNode)
 		}
+		// A peer may be older, buggy, or otherwise fail to honor the capability
+		// list in our request. Never apply a repository-aware delta unless this
+		// local build has implemented every projection and key codec it needs.
+		if err := requireLocalSyncCapabilities(resp.Ops); err != nil {
+			return err
+		}
 		err = e.write(ctx, "apply_peer_exchange", func(tx *sql.Tx) error {
 			if err := e.apply(ctx, tx, resp.Ops); err != nil {
 				return err
