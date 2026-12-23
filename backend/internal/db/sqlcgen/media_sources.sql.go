@@ -342,7 +342,8 @@ SELECT s.id, s.media_id, s.kind, s.extension_id,
 FROM media_sources s
 LEFT JOIN extensions e ON e.id = s.extension_id
 LEFT JOIN extension_source_variants v
-  ON v.extension_id = s.extension_id AND v.source_id = s.legacy_source_id
+  ON v.source_id = s.legacy_source_id
+ AND (v.extension_id = s.extension_id OR (s.extension_id IS NULL AND v.package_name = s.package_name))
 WHERE s.media_id IN (/*SLICE:media_ids*/?)
 ORDER BY s.media_id, s.priority
 `
