@@ -469,7 +469,28 @@ func (s *Syncer) AddRepository(ctx context.Context, indexURL string, name string
 	return s.syncFetchedRepository(ctx, repo, parsed)
 }
 
+var ErrRepositoryArchived = errors.New("repository is archived")
+
 func (s *Syncer) applyRepoIndex(ctx context.Context, repoID int64, parsed []repository.ParsedExtension) error {
+	// Serialize index application with archive and reactivation. SyncAllRepositories
+	// may have fetched an index before the user archived its repository; it must not
+	// write that stale result after archive completes.
+	s.repositoryAddMu.Lock()
+	defer s.repositoryAddMu.Unlock()
+
+	var active bool
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM repositories
+			WHERE id = ? AND archived_at IS NULL
+		)
+	`, repoID).Scan(&active); err != nil {
+		return fmt.Errorf("check repository %d before applying index: %w", repoID, err)
+	}
+	if !active {
+		return fmt.Errorf("%w: repository %d", ErrRepositoryArchived, repoID)
+	}
+
 	started := time.Now()
 	var upsertTotal, upsertMax, touchDuration time.Duration
 	slowUpserts := 0
