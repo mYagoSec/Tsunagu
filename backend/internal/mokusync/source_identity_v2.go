@@ -9,28 +9,30 @@ import (
 	"tsunagu/backend/internal/repository"
 )
 
-// sourceIdentityForMediaSourceV2 derives a sync identity only while the source's
-// local extension row still points at its owning repository. The current schema
-// does not retain repository provenance on media_sources after extension_id is
-// cleared, so those rows intentionally remain unresolved until the provenance
-// migration exists; package name, Source ID, or display name alone are not enough.
+// sourceIdentityForMediaSourceV2 prefers the repository snapshot retained on the
+// title source. That snapshot survives extension uninstall/archive and is more
+// authoritative than the extension's current owner if its catalog row later moves.
+// Older rows without a snapshot may derive V2 only while an exact extension/package
+// link still exists; package name or numeric source ID alone never establishes origin.
 func sourceIdentityForMediaSourceV2(ctx context.Context, q querier, mediaSourceID int64) (SourceIdentityV2, bool, error) {
-	var packageName, externalID, indexURL, apkURL string
-	var retainedSourceID, extensionSourceID sql.NullInt64
+	var packageName, externalID string
+	var retainedSourceID, extensionSourceID, linkedExtensionID sql.NullInt64
+	var retainedRepositoryKey, indexURL, apkURL sql.NullString
 	err := q.QueryRowContext(ctx, `
 		SELECT s.package_name, s.external_id, s.legacy_source_id,
-		       e.source_id, r.index_url, e.apk_url
+		       e.id, e.source_id, s.repository_key, r.index_url, e.apk_url
 		FROM media_sources s
-		JOIN extensions e ON e.id = s.extension_id
-		JOIN repositories r ON r.id = e.repository_id
+		LEFT JOIN extensions e
+		  ON e.id = s.extension_id
+		 AND e.package_name = s.package_name
+		LEFT JOIN repositories r ON r.id = e.repository_id
 		WHERE s.id = ?
 		  AND s.kind = 'extension'
-		  AND s.extension_id IS NOT NULL
 		  AND s.package_name != ''
-		  AND s.package_name = e.package_name
 	`, mediaSourceID).Scan(
 		&packageName, &externalID, &retainedSourceID,
-		&extensionSourceID, &indexURL, &apkURL,
+		&linkedExtensionID, &extensionSourceID, &retainedRepositoryKey,
+		&indexURL, &apkURL,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SourceIdentityV2{}, false, nil
@@ -49,21 +51,31 @@ func sourceIdentityForMediaSourceV2(ctx context.Context, q querier, mediaSourceI
 		return SourceIdentityV2{}, false, nil
 	}
 
-	var repositoryKey string
-	switch {
-	case indexURL == "local:sideload" && apkURL == "":
-		// An actual sideload has no repository APK URL. An extension moved from
-		// a removed repository keeps its old apk_url and must not be reclassified.
-		repositoryKey = repository.SideloadRepositoryKey
-	case indexURL == "local:sideload" || indexURL == repository.SideloadRepositoryKey:
-		// The row was moved into the shared sideload namespace after losing its
-		// original repository. Its previous origin cannot be recovered safely.
-		return SourceIdentityV2{}, false, nil
-	default:
-		var err error
-		repositoryKey, err = repository.RepositoryIdentityKey(indexURL)
-		if err != nil {
-			return SourceIdentityV2{}, false, fmt.Errorf("derive repository identity for media source %d: %w", mediaSourceID, err)
+	repositoryKey := ""
+	if retainedRepositoryKey.Valid && retainedRepositoryKey.String != "" {
+		// Migration 0042 snapshots this as soon as the owner is provable. Prefer
+		// it after extension removal or archive; never infer a different owner.
+		repositoryKey = retainedRepositoryKey.String
+	} else {
+		// A NULL snapshot is not enough to recover the repository after detachment.
+		// Legacy rows can use the live owner only when the extension/package join
+		// above proves that relationship.
+		if !linkedExtensionID.Valid || !indexURL.Valid {
+			return SourceIdentityV2{}, false, nil
+		}
+		switch {
+		case indexURL.String == "local:sideload" && apkURL.Valid && apkURL.String == "":
+			// An actual sideload has no repository APK URL. A remote extension moved
+			// into this namespace keeps its APK URL and cannot be reclassified.
+			repositoryKey = repository.SideloadRepositoryKey
+		case indexURL.String == "local:sideload" || indexURL.String == repository.SideloadRepositoryKey:
+			return SourceIdentityV2{}, false, nil
+		default:
+			var err error
+			repositoryKey, err = repository.RepositoryIdentityKey(indexURL.String)
+			if err != nil {
+				return SourceIdentityV2{}, false, fmt.Errorf("derive repository identity for media source %d: %w", mediaSourceID, err)
+			}
 		}
 	}
 

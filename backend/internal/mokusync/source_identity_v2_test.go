@@ -48,6 +48,36 @@ func TestSourceIdentityV2UsesRetainedExtensionRepositoryLink(t *testing.T) {
 	}
 }
 
+func TestSourceIdentityV2UsesPersistedRepositorySnapshotAfterExtensionRemoval(t *testing.T) {
+	n := newNode(t, "local", []int{0})
+	n.exec(`UPDATE extensions SET source_id = 4242 WHERE id = 1`)
+	mediaSourceID := mediaSourceIDForTitle(n, 0)
+	repositoryKey, err := repository.RepositoryIdentityKey("https://example.com/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.exec(`UPDATE media_sources
+		SET repository_key = ?, extension_id = NULL, extension_removed_at = CURRENT_TIMESTAMP
+		WHERE id = ?`, repositoryKey, mediaSourceID)
+
+	identity, ok, err := sourceIdentityForMediaSourceV2(n.ctx, n.db, mediaSourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("a detached source with a persisted repository snapshot should keep its V2 identity")
+	}
+	want := SourceIdentityV2{
+		RepositoryKey: repositoryKey,
+		PackageName:   "example.source",
+		SourceID:      4242,
+		ExternalID:    mediaExt(0),
+	}
+	if identity != want {
+		t.Fatalf("detached source identity = %+v, want %+v", identity, want)
+	}
+}
+
 func TestSourceIdentityV2DoesNotGuessPackageLessImportedSource(t *testing.T) {
 	n := newNode(t, "local", []int{0})
 	mediaID := n.mediaID(0)
