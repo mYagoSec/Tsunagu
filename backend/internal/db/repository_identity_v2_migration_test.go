@@ -207,6 +207,97 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			ON media_sources(repository_key, package_name, legacy_source_id, external_id)
 			WHERE kind = 'extension' AND repository_key IS NOT NULL
 				AND package_name != '' AND legacy_source_id IS NOT NULL;`,
+		`CREATE TRIGGER extension_source_variant_relink_insert_v2
+		AFTER INSERT ON extension_source_variants
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.extension_id,
+				extension_name = NEW.name,
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND repository_key = NEW.repository_key
+			  AND package_name = NEW.package_name
+			  AND legacy_source_id = NEW.source_id
+			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
+		END;`,
+		`CREATE TRIGGER extension_source_variant_relink_update_v2
+		AFTER UPDATE OF extension_id, available ON extension_source_variants
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.extension_id,
+				extension_name = NEW.name,
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND repository_key = NEW.repository_key
+			  AND package_name = NEW.package_name
+			  AND legacy_source_id = NEW.source_id
+			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
+		END;`,
+		`CREATE TRIGGER extension_source_variant_removed_v2
+		AFTER DELETE ON extension_source_variants
+		WHEN OLD.repository_key IS NOT NULL AND OLD.extension_id IS NOT NULL
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NULL,
+				extension_removed_at = CURRENT_TIMESTAMP
+			WHERE kind = 'extension'
+			  AND repository_key = OLD.repository_key
+			  AND package_name = OLD.package_name
+			  AND legacy_source_id = OLD.source_id
+			  AND extension_id = OLD.extension_id;
+		END;`,
+		`CREATE TRIGGER extension_source_default_insert_v2
+		AFTER INSERT ON extensions
+		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		BEGIN
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+				 content_type, supports_latest, base_url, is_preferred, available)
+			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
+				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
+			FROM repositories r
+			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
+			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
+				extension_id = excluded.extension_id,
+				name = excluded.name,
+				lang = excluded.lang,
+				icon_url = excluded.icon_url,
+				content_type = excluded.content_type,
+				supports_latest = excluded.supports_latest,
+				base_url = excluded.base_url,
+				is_preferred = TRUE,
+				available = TRUE,
+				updated_at = CURRENT_TIMESTAMP;
+		END;`,
+		`CREATE TRIGGER extension_source_default_update_v2
+		AFTER UPDATE OF source_id ON extensions
+		WHEN NEW.source_id != 0 AND OLD.source_id IS NOT NEW.source_id AND NEW.package_name != ''
+		BEGIN
+			UPDATE extension_source_variants
+			SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+			WHERE repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+			  AND package_name = NEW.package_name;
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+				 content_type, supports_latest, base_url, is_preferred, available)
+			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
+				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
+			FROM repositories r
+			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
+			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
+				extension_id = excluded.extension_id,
+				name = excluded.name,
+				lang = excluded.lang,
+				icon_url = excluded.icon_url,
+				content_type = excluded.content_type,
+				supports_latest = excluded.supports_latest,
+				base_url = excluded.base_url,
+				is_preferred = TRUE,
+				available = TRUE,
+				updated_at = CURRENT_TIMESTAMP;
+		END;`,
 	)
 	if err := migrateRebuild(conn, "synthetic_repository_identity_v2.sql", strings.Join(script, "\n")); err != nil {
 		t.Fatalf("synthetic rebuild failed: %v", err)
@@ -261,9 +352,44 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Errorf("source with a mismatched extension package received provenance %q", got.String)
 	}
 
+	// Repository-aware triggers must keep identical package/source pairs isolated.
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
+		        'org.example.shared', 'Shared B', '1', 'manga', 'pt-BR', 'https://repo-b.example/shared.apk', 101)`)
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (5, 'Shared B', '/same-title', 'manga', 'Shared title B')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+
+	mustExec(t, conn, `DELETE FROM extensions WHERE id = 10`)
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (21, '00000000-0000-4000-8000-000000000021', 1,
+		        'org.example.shared', 'Shared A Reinstalled', '2', 'manga', 'en', 'https://repo-a.example/shared-v2.apk', 101)`)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); !got.Valid || got.Int64 != 21 {
+		t.Fatalf("reinstall in repository A did not relink its source: %+v", got)
+	}
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); !got.Valid || got.Int64 != 20 {
+		t.Fatalf("repository A reinstall changed repository B source: %+v", got)
+	}
+	mustExec(t, conn, "DELETE FROM extension_source_variants WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101", wantA)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); got.Valid {
+		t.Fatalf("removing repository A variant left it attached: %+v", got)
+	}
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); !got.Valid || got.Int64 != 20 {
+		t.Fatalf("removing repository A variant detached repository B source: %+v", got)
+	}
+	mustExec(t, conn, `INSERT INTO extension_source_variants
+		(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (?, 'org.example.shared', 101, 21, 'Shared A Reinstalled', 'en', 'manga', TRUE)`, wantA)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); !got.Valid || got.Int64 != 21 {
+		t.Fatalf("reinserting repository A variant did not restore its source: %+v", got)
+	}
+
 	// The new composite identity must permit the same package and Source ID in another repo,
 	// while still rejecting duplicates inside one repo.
-	mustExec(t, conn, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
 		        'org.example.shared', 'Shared B', '1', 'manga', 'en', 'https://repo-b.example/shared.apk', 0)`)
