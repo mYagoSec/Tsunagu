@@ -68,7 +68,8 @@ LIMIT sqlc.arg('lim') OFFSET sqlc.arg('off');
 
 -- name: ListExtensionLanguages :many
 SELECT DISTINCT lang FROM extensions
-WHERE (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
   AND (CAST(sqlc.narg('content_type') AS TEXT) IS NULL OR content_type = sqlc.narg('content_type'))
   AND (CAST(sqlc.narg('installed') AS BOOLEAN) IS NULL OR installed = sqlc.narg('installed'))
   AND (CAST(sqlc.narg('search') AS TEXT) IS NULL
@@ -79,7 +80,8 @@ ORDER BY lang;
 
 -- name: CountExtensions :one
 SELECT COUNT(*) FROM extensions
-WHERE (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
   AND (CAST(sqlc.narg('content_type') AS TEXT) IS NULL OR content_type = sqlc.narg('content_type'))
   AND (CAST(sqlc.narg('lang') AS TEXT) IS NULL OR lang = sqlc.narg('lang'))
   AND (CAST(sqlc.narg('installed') AS BOOLEAN) IS NULL OR installed = sqlc.narg('installed'))
