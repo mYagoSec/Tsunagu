@@ -86,6 +86,11 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	legacyV1SyncKey := "org.example.shared\\x1f/same-title"
+	legacyV1AliasKey := "org.example.shared\\x1f/merged-title"
+	mustExec(t, conn, "UPDATE media SET sync_key = ? WHERE id = 1", legacyV1SyncKey)
+	mustExec(t, conn, "INSERT INTO media_sync_aliases (key, media_id) VALUES (?, 1)", legacyV1AliasKey)
+
 	var script []string
 	script = append(script,
 		"ALTER TABLE repositories ADD COLUMN repository_key TEXT;",
@@ -206,9 +211,8 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		WHERE extension_id IS NOT NULL;`,
 		"DROP INDEX IF EXISTS idx_media_sources_identity;",
 		`CREATE UNIQUE INDEX idx_media_sources_repository_identity
-			ON media_sources(repository_key, package_name, legacy_source_id, external_id)
-			WHERE kind = 'extension' AND repository_key IS NOT NULL
-				AND package_name != '' AND legacy_source_id IS NOT NULL;`,
+			ON media_sources(repository_key, package_name, COALESCE(legacy_source_id, 0), external_id)
+			WHERE kind = 'extension' AND repository_key IS NOT NULL AND package_name != '';`,
 		`CREATE TRIGGER extension_source_variant_relink_insert_v2
 		AFTER INSERT ON extension_source_variants
 		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
@@ -339,6 +343,13 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatalf("%d runtime IDs are not UUID-shaped", invalid)
 	}
 
+	if got := scalar[string](t, conn, "SELECT sync_key FROM media WHERE id = 1"); got != legacyV1SyncKey {
+		t.Fatalf("legacy V1 sync_key changed during rebuild: %q", got)
+	}
+	if aliases := scalar[int](t, conn, "SELECT COUNT(*) FROM media_sync_aliases WHERE key = ? AND media_id = 1", legacyV1AliasKey); aliases != 1 {
+		t.Fatalf("legacy V1 sync alias was not preserved: got %d rows", aliases)
+	}
+
 	wantA := repoKeys[1]
 	wantB := repoKeys[2]
 	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 100"); got != wantA {
@@ -376,6 +387,35 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+
+	// NULL legacy_source_id is an unknown source ID, not a wildcard or a match on packageName alone.
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
+		(9, 'Unknown Source ID A', '/unknown-source-id', 'manga', 'Unknown Source ID A'),
+		(10, 'Unknown Source ID B', '/unknown-source-id', 'manga', 'Unknown Source ID B'),
+		(11, 'Duplicate Unknown Source ID A', '/unknown-source-id', 'manga', 'Duplicate Unknown Source ID A'),
+		(12, 'Known Other Source ID A', '/unknown-source-id', 'manga', 'Known Other Source ID A')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES
+		(107, 9, 'extension', 'Shared A', 'org.example.shared', '/unknown-source-id', 'Unknown Source ID A', 0, NULL, ?, 'Repository A'),
+		(108, 10, 'extension', 'Shared B', 'org.example.shared', '/unknown-source-id', 'Unknown Source ID B', 0, NULL, ?, 'Repository B'),
+		(110, 12, 'extension', 'Shared A', 'org.example.shared', '/unknown-source-id', 'Known Other Source ID A', 0, 777, ?, 'Repository A')`,
+		wantA, wantB, wantA)
+	if _, err := conn.Exec(`INSERT INTO media_sources
+		(media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (11, 'extension', 'Duplicate Shared A', 'org.example.shared', '/unknown-source-id', 'Duplicate', 0, NULL, ?, 'Repository A')`, wantA); err == nil {
+		t.Fatal("same repository accepted duplicate source identity when legacy_source_id is NULL")
+	}
+	// Updating a variant must only relink the exact numeric source ID; NULL stays unknown.
+	mustExec(t, conn, `UPDATE extension_source_variants SET available = FALSE
+		WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101`, wantA)
+	mustExec(t, conn, `UPDATE extension_source_variants SET available = TRUE
+		WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101`, wantA)
+	for _, sourceID := range []int64{107, 108, 110} {
+		if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = ?", sourceID); got.Valid {
+			t.Fatalf("source with unknown/different legacy_source_id was guessed onto extension: source=%d owner=%+v", sourceID, got)
+		}
+	}
 
 	// Legacy title/source and source-variant lookups are allowed only while packageName
 	// remains unique. Variant-ID callers can still address each repository's row directly.
