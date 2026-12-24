@@ -198,7 +198,7 @@ class ExtensionRegistry(
                 file.extension == "apk" || file.extension == "jar" ||
                     (novelEnabled && file.extension == "js")
                 )
-        }.orEmpty()
+        }.orEmpty().toList()
         val reconciliation = reconcileLegacyArtifactFiles(legacyArtifacts)
         println(
             "sandbox_registry_perf stage=legacy_identity_reconcile duration_ms=${(System.nanoTime() - reconciliationStarted) / 1_000_000} " +
@@ -317,9 +317,16 @@ class ExtensionRegistry(
             }
 
             if (target.canonicalFile == source.canonicalFile) return@forEach
-            if (target.exists()) {
+            val occupiedRuntimePath = listOf("apk", "jar", "js")
+                .asSequence()
+                .map { extension -> File(extensionsDir, "$runtimeId.$extension") }
+                .firstOrNull { candidate ->
+                    candidate.exists() && candidate.canonicalFile != source.canonicalFile
+                }
+            if (occupiedRuntimePath != null || target.exists() && target.canonicalFile != source.canonicalFile) {
                 collisions++
-                println("Keeping legacy artifact ${source.name}: runtime target ${target.name} already exists")
+                val occupied = occupiedRuntimePath ?: target
+                println("Keeping legacy artifact ${source.name}: runtime ID $runtimeId is already occupied by ${occupied.name}")
                 return@forEach
             }
 

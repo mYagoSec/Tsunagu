@@ -20,7 +20,7 @@ class LegacyArtifactRuntimeIdsTest {
                     "reader.duplicate\text-4",
                     "reader.duplicate\text-5",
                     "reader.duplicate\text-6",
-                    "malformed-record",
+                    "reader.runtime-one\\text-10",\n                    "reader.runtime-two\\text-10",\n                    "malformed-record",
                 ).joinToString("\n"),
             )
         }

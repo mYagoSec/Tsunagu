@@ -355,6 +355,44 @@ class ExtensionRegistryTest {
         }
     }
 
+ 
+    @Test
+    fun artifactWithAnotherFormatAlreadyUsingRuntimeIdIsPreserved() {
+        val root = Files.createTempDirectory("extension-registry-legacy-cross-format").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val occupied = File(extensionDirectory, "ext-42.apk").apply { writeText("runtime-apk") }
+        val legacy = File(extensionDirectory, "sideload-100.js").apply { writeText("legacy-js") }
+        val registry = ExtensionRegistry(
+            extensionDirectory,
+            novelEnabled = true,
+            legacyRuntimeIdsByPackage = mapOf("reader.cross" to "ext-42"),
+        ).apply {
+            extensionPackageName = { "reader.cross" }
+            extensionLoader = { file ->
+                val source = FakeSource(file.readText())
+                LoadedExtension(
+                    packageName = "reader.cross",
+                    source = source,
+                    classLoader = object : ClassLoader() {},
+                    contentType = ContentType.NOVEL,
+                    sources = listOf(source),
+                )
+            }
+        }
+
+        try {
+            registry.loadAll()
+
+            assertTrue(occupied.isFile)
+            assertTrue(legacy.isFile, "legacy JS must remain when a different artifact format owns the runtime ID")
+            assertFalse(File(extensionDirectory, "ext-42.js").exists())
+            assertEquals("runtime-apk", registry.acquire("ext-42")!!.use { (it.extension.source as FakeSource).marker })
+            assertEquals("legacy-js", registry.acquire("sideload-100")!!.use { (it.extension.source as FakeSource).marker })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun assertSameSourceMarker(expected: String, source: Any) {
         assertEquals(expected, (source as FakeSource).marker)
     }

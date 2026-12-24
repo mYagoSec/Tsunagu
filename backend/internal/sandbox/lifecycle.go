@@ -389,7 +389,15 @@ func (sc *SupervisedClient) jvmCommand(port int) (*exec.Cmd, error) {
 		"-cp", resolved.JarPath,
 		sandboxMainClass,
 	)
-	cmd.Env = append(os.Environ(),
+	baseEnv := make([]string, 0, len(os.Environ()))
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, "SANDBOX_LEGACY_ARTIFACT_MAP") {
+			continue
+		}
+		baseEnv = append(baseEnv, entry)
+	}
+	cmd.Env = append(baseEnv,
 		"SANDBOX_PORT="+strconv.Itoa(port),
 		"SANDBOX_EXTENSIONS_DIR="+sc.extDir,
 		"SANDBOX_STORAGE_DIR="+sc.storageDir,

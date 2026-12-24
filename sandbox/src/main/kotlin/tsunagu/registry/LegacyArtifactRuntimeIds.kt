@@ -8,8 +8,7 @@ private val localRuntimeIdPattern = Regex("^ext-[1-9][0-9]*$")
 internal fun readLegacyArtifactRuntimeIds(file: File?): Map<String, String> {
     if (file == null || !file.isFile) return emptyMap()
 
-    val result = linkedMapOf<String, String>()
-    val ambiguous = mutableSetOf<String>()
+    val parsed = mutableListOf<Pair<String, String>>()
     runCatching {
         file.forEachLine(Charsets.UTF_8) { line ->
             if (line.isEmpty()) return@forEachLine
@@ -20,17 +19,18 @@ internal fun readLegacyArtifactRuntimeIds(file: File?): Map<String, String> {
             if (!legacyPackageNamePattern.matches(packageName) || !localRuntimeIdPattern.matches(runtimeId)) {
                 return@forEachLine
             }
-            if (packageName in ambiguous) return@forEachLine
-            if (result.containsKey(packageName)) {
-                result.remove(packageName)
-                ambiguous += packageName
-            } else {
-                result[packageName] = runtimeId
-            }
+            parsed += packageName to runtimeId
         }
     }.onFailure {
         println("sandbox_registry legacy artifact identity map could not be read: ${it.message}")
         return emptyMap()
     }
-    return result
+
+    val packageCounts = parsed.groupingBy { it.first }.eachCount()
+    val runtimeIdCounts = parsed.groupingBy { it.second }.eachCount()
+    return parsed.asSequence()
+        .filter { (packageName, runtimeId) ->
+            packageCounts[packageName] == 1 && runtimeIdCounts[runtimeId] == 1
+        }
+        .associate { it.first to it.second }
 }
