@@ -35,6 +35,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		('org.example.shared', 101, 10, 'Shared A', 'en', 'manga', 1, 'https://a.example', 1, 1),
 		('org.example.independent', 202, 11, 'Independent B', 'pt-BR', 'manga', 1, 'https://b.example', 1, 1),
 		('org.example.orphan', 303, NULL, 'Orphaned variant', 'pt-BR', 'manga', 1, '', 0, 0),
+		('org.example.moved', 404, 12, 'Moved from remote', 'en', 'manga', 1, '', 0, 1),
 		('org.example.foreign', 999, 10, 'Mismatched package variant', 'en', 'manga', 1, '', 0, 1)`)
 
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
@@ -224,41 +225,59 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			WHERE kind = 'extension' AND repository_key IS NULL AND package_name != '';`,
 		`CREATE TRIGGER extension_source_variant_relink_insert_v2
 		AFTER INSERT ON extension_source_variants
-		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
 		BEGIN
 			UPDATE media_sources
 			SET extension_id = NEW.extension_id,
 				extension_name = NEW.name,
 				extension_removed_at = NULL
 			WHERE kind = 'extension'
-			  AND repository_key = NEW.repository_key
+			  AND (
+			  repository_key = NEW.repository_key
+			  OR (
+				  repository_key IS NULL
+				  AND (
+					  extension_id = NEW.extension_id
+					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+		  )
 			  AND package_name = NEW.package_name
 			  AND legacy_source_id = NEW.source_id
 			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
 		END;`,
 		`CREATE TRIGGER extension_source_variant_relink_update_v2
 		AFTER UPDATE OF extension_id, available ON extension_source_variants
-		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
 		BEGIN
 			UPDATE media_sources
 			SET extension_id = NEW.extension_id,
 				extension_name = NEW.name,
 				extension_removed_at = NULL
 			WHERE kind = 'extension'
-			  AND repository_key = NEW.repository_key
+			  AND (
+			  repository_key = NEW.repository_key
+			  OR (
+				  repository_key IS NULL
+				  AND (
+					  extension_id = NEW.extension_id
+					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+		  )
 			  AND package_name = NEW.package_name
 			  AND legacy_source_id = NEW.source_id
 			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
 		END;`,
 		`CREATE TRIGGER extension_source_variant_removed_v2
 		AFTER DELETE ON extension_source_variants
-		WHEN OLD.repository_key IS NOT NULL AND OLD.extension_id IS NOT NULL
+		WHEN OLD.extension_id IS NOT NULL
 		BEGIN
 			UPDATE media_sources
 			SET extension_id = NULL,
 				extension_removed_at = CURRENT_TIMESTAMP
 			WHERE kind = 'extension'
-			  AND repository_key = OLD.repository_key
+			  AND (repository_key IS NULL OR OLD.repository_key IS NULL OR repository_key = OLD.repository_key)
 			  AND package_name = OLD.package_name
 			  AND legacy_source_id = OLD.source_id
 			  AND extension_id = OLD.extension_id;
@@ -326,6 +345,100 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 				updated_at = CURRENT_TIMESTAMP;
 		END;`,
 	)
+	script = append(script,
+		`CREATE TRIGGER mihon_source_relink_insert_v2
+		AFTER INSERT ON extensions
+		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM repositories owner_repo
+			WHERE owner_repo.id = NEW.repository_id
+			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.id,
+				extension_name = NEW.name,
+				package_name = NEW.package_name,
+				repository_key = COALESCE(repository_key, (
+					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				repository_name = COALESCE(repository_name, (
+					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
+					FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND package_name = NEW.package_name
+			  AND extension_id IS NULL
+			  AND legacy_source_id = NEW.source_id
+			  AND (
+				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+				  OR (
+					  repository_key IS NULL
+					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM media_sources existing
+				  WHERE existing.id != media_sources.id
+					AND existing.kind = 'extension'
+					AND existing.package_name = NEW.package_name
+					AND existing.external_id = media_sources.external_id
+					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
+					AND (
+						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
+					)
+			  );
+		END;`,
+		`CREATE TRIGGER mihon_source_relink_source_id_v2
+		AFTER UPDATE OF source_id ON extensions
+		WHEN NEW.source_id != 0 AND NEW.source_id IS NOT OLD.source_id AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM repositories owner_repo
+			WHERE owner_repo.id = NEW.repository_id
+			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.id,
+				extension_name = NEW.name,
+				package_name = NEW.package_name,
+				repository_key = COALESCE(repository_key, (
+					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				repository_name = COALESCE(repository_name, (
+					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
+					FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND package_name = NEW.package_name
+			  AND extension_id IS NULL
+			  AND legacy_source_id = NEW.source_id
+			  AND (
+				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+				  OR (
+					  repository_key IS NULL
+					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM media_sources existing
+				  WHERE existing.id != media_sources.id
+					AND existing.kind = 'extension'
+					AND existing.package_name = NEW.package_name
+					AND existing.external_id = media_sources.external_id
+					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
+					AND (
+						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
+					)
+			  );
+		END;`,
+
+	)
+
 	if err := migrateRebuild(conn, "synthetic_repository_identity_v2.sql", strings.Join(script, "\n")); err != nil {
 		t.Fatalf("synthetic rebuild failed: %v", err)
 	}
@@ -361,6 +474,18 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 
 	wantA := repoKeys[1]
 	wantB := repoKeys[2]
+
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (23, '00000000-0000-4000-8000-000000000023', 1,
+		        'org.example.orphan', 'Recovered orphan', '1', 'manga', 'pt-BR',
+		        'https://repo-a.example/orphan.apk', 303)`)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 101"); !got.Valid || got.Int64 != 23 {
+		t.Fatalf("unique package did not relink its detached legacy source: %+v", got)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 101"); got != wantA {
+		t.Fatalf("relinked legacy source repository key = %q, want %q", got, wantA)
+	}
 	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 100"); got != wantA {
 		t.Errorf("retained source provenance = %q, want repository A key %q", got, wantA)
 	}
@@ -386,6 +511,17 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Errorf("source with a mismatched extension package received provenance %q", got.String)
 	}
 
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 102"); !got.Valid || got.Int64 != 12 {
+		t.Fatalf("moved source fixture was not attached before variant removal: %+v", got)
+	}
+	mustExec(t, conn, "DELETE FROM extension_source_variants WHERE repository_key IS NULL AND package_name = 'org.example.moved' AND source_id = 404")
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 102"); got.Valid {
+		t.Fatalf("removing a NULL-provenance variant left the old extension attached: %+v", got)
+	}
+	if removedAt := scalar[sql.NullTime](t, conn, "SELECT extension_removed_at FROM media_sources WHERE id = 102"); !removedAt.Valid {
+		t.Fatal("removing a NULL-provenance variant did not stamp extension_removed_at")
+	}
+
 	if trigger := scalar[int](t, conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'title_sources_relink'"); trigger != 0 {
 		t.Fatalf("legacy package-only relink trigger survived the rebuild: %d", trigger)
 	}
@@ -396,6 +532,18 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	}
 
 	// Repository-aware triggers must keep identical package/source pairs isolated.
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (18, 'Independent B update source', '/variant-update', 'manga', 'Variant update source')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (117, 18, 'extension', 'Independent B', 'org.example.independent', '/variant-update',
+		        'Variant update source', 0, 202, ?, 'Repository B')`, wantB)
+	mustExec(t, conn, "UPDATE extension_source_variants SET available = FALSE WHERE repository_key = ? AND package_name = 'org.example.independent' AND source_id = 202", wantB)
+	mustExec(t, conn, "UPDATE extension_source_variants SET available = TRUE WHERE repository_key = ? AND package_name = 'org.example.independent' AND source_id = 202", wantB)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 117"); !got.Valid || got.Int64 != 11 {
+		t.Fatalf("available variant update did not relink the exact repository source: %+v", got)
+	}
+
 	mustExec(t, conn, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
@@ -629,6 +777,52 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	}
 	if repositories := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories WHERE id = 1 AND archived_at IS NOT NULL"); repositories != 1 {
 		t.Fatalf("archiving physically removed the repository row: got %d", repositories)
+	}
+
+	// Isolate Mihon-specific relink triggers from variant relink triggers.
+	mustExec(t, conn, "DROP TRIGGER extension_source_default_insert_v2")
+	mustExec(t, conn, "DROP TRIGGER extension_source_variant_relink_insert_v2")
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (19, 'Mihon insert source', '/mihon-insert', 'manga', 'Mihon insert source')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (118, 19, 'extension', 'Mihon insert source', 'org.example.mihon.insert', '/mihon-insert',
+		        'Mihon insert source', 0, 701, ?, 'Repository A')`, wantA)
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (20, 'Mihon unknown insert source', '/mihon-insert-unknown', 'manga', 'Mihon unknown insert source')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id)
+		VALUES (120, 20, 'extension', 'Mihon unknown insert source', 'org.example.mihon.insert', '/mihon-insert-unknown',
+		        'Mihon unknown insert source', 0, 701)`)
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (24, '00000000-0000-4000-8000-000000000024', 1,
+		        'org.example.mihon.insert', 'Mihon Insert', '1', 'manga', 'en',
+		        'https://repo-a.example/mihon.apk', 701)`)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 118"); !got.Valid || got.Int64 != 24 {
+		t.Fatalf("Mihon insert trigger did not relink exact repository provenance: %+v", got)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 120"); !got.Valid || got.String != wantA {
+		t.Fatalf("Mihon insert trigger did not promote unique NULL provenance: %+v", got)
+	}
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 120"); !got.Valid || got.Int64 != 24 {
+		t.Fatalf("Mihon insert trigger failed to relink unique NULL provenance: %+v", got)
+	}
+
+	mustExec(t, conn, "DROP TRIGGER extension_source_default_update_v2")
+	mustExec(t, conn, "DROP TRIGGER extension_source_variant_relink_update_v2")
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (21, 'Shared B Mihon update', '/mihon-update', 'manga', 'Shared B Mihon update')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (119, 21, 'extension', 'Shared B Mihon update', 'org.example.shared', '/mihon-update',
+		        'Shared B Mihon update', 0, 111, ?, 'Repository B')`, wantB)
+	mustExec(t, conn, "UPDATE extensions SET source_id = 111 WHERE id = 20")
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 119"); !got.Valid || got.Int64 != 20 {
+		t.Fatalf("Mihon source_id trigger failed to relink exact repository B with duplicate package: %+v", got)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 119"); got != wantB {
+		t.Fatalf("Mihon source_id trigger changed repository B provenance: %q", got)
 	}
 
 	fkViolations := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_foreign_key_check")
