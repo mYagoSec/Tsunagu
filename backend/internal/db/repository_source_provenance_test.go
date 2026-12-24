@@ -174,3 +174,59 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 		t.Fatalf("provenance migration was recorded %d times, want one", applied)
 	}
 }
+
+
+func TestRepositorySourceProvenanceMigrationRollsBackPartialDDL(t *testing.T) {
+	conn := openAt(t, filepath.Join(t.TempDir(), "source-provenance-rollback.db"), "0041_repository_identity_foundation.sql")
+	mustExec(t, conn, `CREATE TRIGGER media_source_repository_provenance_insert
+		BEFORE INSERT ON media_sources
+		BEGIN
+			SELECT 1;
+		END`)
+
+	// 0042 adds two provenance columns and indexes before creating this trigger.
+	// An existing trigger with the same name forces a late failure in that script.
+	if err := migrate(conn); err == nil {
+		t.Fatal("provenance migration unexpectedly replaced an existing trigger")
+	}
+
+	for _, column := range []struct {
+		table string
+		name  string
+	}{
+		{table: "extension_source_variants", name: "repository_key"},
+		{table: "media_sources", name: "repository_key"},
+		{table: "media_sources", name: "repository_name"},
+	} {
+		if exists := scalar[int](t, conn, `
+			SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?
+		`, column.table, column.name); exists != 0 {
+			t.Errorf("failed provenance migration left %s.%s behind", column.table, column.name)
+		}
+	}
+	for _, index := range []string{
+		"idx_extension_source_variants_repository_identity",
+		"idx_media_sources_repository_identity",
+	} {
+		if exists := scalar[int](t, conn,
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", index,
+		); exists != 0 {
+			t.Errorf("failed provenance migration left index %s behind", index)
+		}
+	}
+	if applied := scalar[int](t, conn,
+		"SELECT COUNT(*) FROM schema_migrations WHERE name = '0042_source_repository_provenance.sql'",
+	); applied != 0 {
+		t.Fatal("failed provenance migration was recorded as applied")
+	}
+	if existing := scalar[int](t, conn,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'media_source_repository_provenance_insert'",
+	); existing != 1 {
+		t.Fatalf("pre-existing trigger changed during rollback: count=%d", existing)
+	}
+	if later := scalar[int](t, conn,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'media_source_repository_provenance_update'",
+	); later != 0 {
+		t.Fatalf("trigger created after the collision survived rollback: count=%d", later)
+	}
+}
