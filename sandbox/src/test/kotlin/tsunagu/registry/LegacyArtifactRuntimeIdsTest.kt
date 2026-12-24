@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 
 class LegacyArtifactRuntimeIdsTest {
     @Test
-    fun acceptsOnlyUniquePackageToLocalRuntimeMappings() {
+    fun acceptsOnlyUniquePackageAndRuntimeMappings() {
         val directory = Files.createTempDirectory("legacy-artifact-map").toFile()
         val mapFile = File(directory, "legacy.map").apply {
             writeText(
@@ -20,7 +20,9 @@ class LegacyArtifactRuntimeIdsTest {
                     "reader.duplicate\text-4",
                     "reader.duplicate\text-5",
                     "reader.duplicate\text-6",
-                    "reader.runtime-one\\text-10",\n                    "reader.runtime-two\\text-10",\n                    "malformed-record",
+                    "reader.runtime-one\text-10",
+                    "reader.runtime-two\text-10",
+                    "malformed-record",
                 ).joinToString("\n"),
             )
         }
