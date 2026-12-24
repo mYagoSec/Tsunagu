@@ -3,7 +3,7 @@ package tsunagu.registry
 import java.io.File
 
 private val legacyPackageNamePattern = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
-private val localRuntimeIdPattern = Regex("^ext-[1-9][0-9]*$")
+private val localRuntimeIdPattern = Regex("^(?:ext-[1-9][0-9]*|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$")
 
 internal fun readLegacyArtifactRuntimeIds(file: File?): Map<String, String> {
     if (file == null || !file.isFile) return emptyMap()

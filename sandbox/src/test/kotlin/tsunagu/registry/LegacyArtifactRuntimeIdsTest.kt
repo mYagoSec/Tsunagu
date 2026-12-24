@@ -38,6 +38,32 @@ class LegacyArtifactRuntimeIdsTest {
     }
 
     @Test
+    fun acceptsCanonicalPersistedUuidV4AliasesAndRejectsMalformedUuids() {
+        val directory = Files.createTempDirectory("legacy-artifact-uuid-map").toFile()
+        val mapFile = File(directory, "legacy.map").apply {
+            writeText(
+                listOf(
+                    "reader.uuid\\t8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa",
+                    "reader.bad-version\\t8b24a6af-3d2e-1a43-8d2d-28f9b9b2edaa",
+                    "reader.bad-variant\\t8b24a6af-3d2e-4a43-0d2d-28f9b9b2edaa",
+                    "reader.bad-format\\t8b24a6af3d2e4a438d2d28f9b9b2edaa",
+                    "reader.duplicate-a\\t8b24a6af-3d2e-4a43-8d2d-28f9b9b2edab",
+                    "reader.duplicate-b\\t8b24a6af-3d2e-4a43-8d2d-28f9b9b2edab",
+                ).joinToString("\\n"),
+            )
+        }
+
+        try {
+            assertEquals(
+                mapOf("reader.uuid" to "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"),
+                readLegacyArtifactRuntimeIds(mapFile),
+            )
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun missingMapDoesNotProduceAliases() {
         assertTrue(readLegacyArtifactRuntimeIds(null).isEmpty())
         assertTrue(readLegacyArtifactRuntimeIds(File("missing-legacy-map")).isEmpty())
