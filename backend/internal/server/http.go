@@ -28,97 +28,9 @@ import (
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/mokusync"
 	"tsunagu/backend/internal/sandbox"
-	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
-	"tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/titles"
 	"tsunagu/backend/internal/webui"
 )
-
-func logStartupExtensionPerf(stage string, started time.Time, err error) {
-	status := "success"
-	if err != nil {
-		status = "error"
-	}
-	log.Printf("extension_perf operation=startup stage=%s duration_ms=%d status=%s",
-		stage, time.Since(started).Milliseconds(), status)
-}
-
-func startupExtensionLoadBatch(installed []sqlcgen.Extension) ([]*sandboxv1.ExtensionToLoad, map[string]sqlcgen.Extension, int) {
-	toLoad := make([]*sandboxv1.ExtensionToLoad, 0, len(installed))
-	byRuntimeID := make(map[string]sqlcgen.Extension, len(installed))
-	sandboxOnly := 0
-	for _, ext := range installed {
-		// Sideloads with no external cache path already live in the sandbox dir.
-		if !ext.JarPath.Valid || ext.JarPath.String == "" {
-			sandboxOnly++
-			continue
-		}
-		runtimeID := sync.RuntimeExtensionBaseID(ext)
-		if runtimeID == "" {
-			log.Printf("startup: skipping extension row with invalid local ID %d", ext.ID)
-			continue
-		}
-		byRuntimeID[runtimeID] = ext
-		toLoad = append(toLoad, &sandboxv1.ExtensionToLoad{
-			ExtensionId: runtimeID,
-			JarPath:     ext.JarPath.String,
-			ContentType: sandbox.ContentTypeToProto(ext.ContentType),
-			Lang:        ext.Lang,
-		})
-	}
-	return toLoad, byRuntimeID, sandboxOnly
-}
-
-func groupStartupLoadedVariantsByRuntimeID(loaded []*sandboxv1.Extension) map[string][]*sandboxv1.Extension {
-	grouped := make(map[string][]*sandboxv1.Extension, len(loaded))
-	for _, item := range loaded {
-		if item == nil || item.GetId() == "" {
-			continue
-		}
-		grouped[item.GetId()] = append(grouped[item.GetId()], item)
-	}
-	return grouped
-}
-
-func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient, installed []sqlcgen.Extension) error {
-	if len(installed) == 0 {
-		return nil
-	}
-
-	toLoad, byRuntimeID, sandboxOnly := startupExtensionLoadBatch(installed)
-	if sandboxOnly > 0 {
-		log.Printf("%d extensions without a cached jar load from the sandbox extensions dir", sandboxOnly)
-	}
-	if len(toLoad) == 0 {
-		return nil
-	}
-	log.Printf("reloading %d installed extensions", len(toLoad))
-
-	stageStarted := time.Now()
-	c, err := sc.Ensure(ctx)
-	logStartupExtensionPerf("sandbox_ensure", stageStarted, err)
-	if err != nil {
-		return err
-	}
-	stageStarted = time.Now()
-	resp, err := c.LoadExtensions(ctx, toLoad)
-	logStartupExtensionPerf("load_extensions", stageStarted, err)
-	if err != nil {
-		return err
-	}
-
-	loadedByRuntimeID := groupStartupLoadedVariantsByRuntimeID(resp.GetExtensions())
-	stageStarted = time.Now()
-	for runtimeID, variants := range loadedByRuntimeID {
-		ext, ok := byRuntimeID[runtimeID]
-		if !ok {
-			continue
-		}
-		sy.PersistExtensionVariants(ctx, ext, variants)
-	}
-	logStartupExtensionPerf("persist_variants", stageStarted, nil)
-	return nil
-}
 
 type statusRecorder struct {
 	http.ResponseWriter
