@@ -81,10 +81,13 @@ func (s *Scanner) SetLocalDir(dir string) {
 }
 
 type Result struct {
-	MediaTouched  int `json:"mediaTouched"`
-	ChaptersAdded int `json:"chaptersAdded"`
-	FilesLinked   int `json:"filesLinked"`
-	RowsPruned    int `json:"rowsPruned"`
+	MediaTouched           int `json:"mediaTouched"`
+	ChaptersAdded          int `json:"chaptersAdded"`
+	FilesLinked            int `json:"filesLinked"`
+	RowsPruned             int `json:"rowsPruned"`
+	TitlesChecked          int `json:"titlesChecked"`
+	TitlesSkippedUnchanged int `json:"titlesSkippedUnchanged"`
+	ChapterEntriesChecked  int `json:"chapterEntriesChecked"`
 }
 
 var dirKind = map[string]string{
@@ -123,8 +126,21 @@ var archiveExts = map[string]bool{
 	".cb7": true, ".7z": true, ".cbt": true, ".tar": true, ".pdf": true,
 }
 
-func (s *Scanner) Scan(ctx context.Context) (Result, error) {
-	var res Result
+func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
+	started := time.Now()
+	defer func() {
+		elapsed := time.Since(started)
+		if err == nil && elapsed < 100*time.Millisecond {
+			return
+		}
+		status := "success"
+		if err != nil {
+			status = "error"
+		}
+		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d",
+			status, elapsed.Milliseconds(), res.TitlesChecked, res.TitlesSkippedUnchanged,
+			res.ChapterEntriesChecked, res.MediaTouched, res.ChaptersAdded, res.FilesLinked, res.RowsPruned)
+	}()
 
 	root := s.LocalDir()
 	if fi, err := os.Stat(root); err == nil && fi.IsDir() {
@@ -161,6 +177,7 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		if !td.IsDir() {
 			continue
 		}
+		res.TitlesChecked++
 		title := td.Name()
 		titleDir := filepath.Join(kindDir, title)
 		externalID := "local:" + strings.ToLower(kindSegment) + "/" + title
@@ -202,9 +219,11 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 				" or, for manga, a .cbz/.zip file", e.Name(), titleDir)
 		}
 		sort.Sort(naturalSort(names))
+		res.ChapterEntriesChecked += len(names)
 
 		stamp := titleStamp(titleDir, names)
 		if prev, err := s.q.GetLocalTitleStamp(ctx, titleDir); err == nil && stamp != "" && prev == stamp {
+			res.TitlesSkippedUnchanged++
 			continue
 		}
 		failed := false
