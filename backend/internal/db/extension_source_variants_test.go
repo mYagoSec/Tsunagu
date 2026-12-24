@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -389,5 +390,78 @@ func TestExtensionSourceVariantReadersRespectRepositoryProvenance(t *testing.T) 
 	}
 	if _, err := q.GetExtensionSourceVariantByExtensionID(ctx, 41, 901); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("explicit sideload extension accepted a foreign repository variant: %v", err)
+	}
+}
+
+// sourceVariantSchemaCountingDB counts the one schema probe that selects the
+// source-variant conflict target. Other SQL continues through the embedded DB.
+type sourceVariantSchemaCountingDB struct {
+	*sql.DB
+	indexListQueries int
+}
+
+func (db *sourceVariantSchemaCountingDB) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	if strings.Contains(query, "pragma_index_list('extension_source_variants')") {
+		db.indexListQueries++
+	}
+	return db.DB.QueryContext(ctx, query, args...)
+}
+
+func TestExtensionSourceVariantIdentityModeIsCachedAcrossTransactions(t *testing.T) {
+	ctx := context.Background()
+	conn, err := Open(filepath.Join(t.TempDir(), "variant-schema-cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	repoURL := "https://variant-cache.example/index.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO repositories (id, index_url, repository_key)
+		VALUES (1, ?, ?)
+	`, repoURL, repoKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extensions
+			(id, repository_id, package_name, name, version, content_type, lang, apk_url)
+		VALUES
+			(1, 1, 'org.example.variant-cache', 'Variant cache', '1.0', 'manga', 'en', 'https://example.invalid/reader.apk')
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	countingDB := &sourceVariantSchemaCountingDB{DB: conn}
+	q := sqlcgen.New(countingDB)
+	for i := int64(10); i < 13; i++ {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		variantQueries := q.WithTx(tx)
+		err = variantQueries.UpsertExtensionSourceVariant(ctx, sqlcgen.ExtensionSourceVariant{
+			PackageName: "org.example.variant-cache",
+			SourceID:    i,
+			ExtensionID: sql.NullInt64{Int64: 1, Valid: true},
+			Name:        "Variant cache",
+			Lang:        "en",
+			ContentType: "manga",
+			IsPreferred: i == 10,
+		})
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("upsert source variant %d: %v", i, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit source variant %d: %v", i, err)
+		}
+	}
+
+	if countingDB.indexListQueries != 1 {
+		t.Fatalf("source-variant schema probes = %d, want 1 across three transactions", countingDB.indexListQueries)
 	}
 }

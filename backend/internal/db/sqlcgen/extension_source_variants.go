@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 var (
@@ -20,7 +21,37 @@ const (
 	extensionSourceVariantRepositoryIdentity
 )
 
+type extensionSourceVariantIdentityCache struct {
+	mu             sync.Mutex
+	checked        bool
+	mode           extensionSourceVariantIdentityMode
+	partialUnknown bool
+}
+
+// extensionSourceVariantIdentityMode caches only successful schema inspection.
+// The cache is shared with WithTx query sets because the database schema does
+// not change during normal operation. Failed/cancelled inspections remain retryable.
 func (q *Queries) extensionSourceVariantIdentityMode(ctx context.Context) (extensionSourceVariantIdentityMode, bool, error) {
+	cache := q.sourceVariantIdentityCache
+	if cache == nil {
+		return q.inspectExtensionSourceVariantIdentityMode(ctx)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.checked {
+		return cache.mode, cache.partialUnknown, nil
+	}
+	mode, partialUnknown, err := q.inspectExtensionSourceVariantIdentityMode(ctx)
+	if err != nil {
+		return extensionSourceVariantLegacyIdentity, false, err
+	}
+	cache.mode = mode
+	cache.partialUnknown = partialUnknown
+	cache.checked = true
+	return mode, partialUnknown, nil
+}
+
+func (q *Queries) inspectExtensionSourceVariantIdentityMode(ctx context.Context) (extensionSourceVariantIdentityMode, bool, error) {
 	rows, err := q.db.QueryContext(ctx, `
 		SELECT name, partial FROM pragma_index_list('extension_source_variants')
 		WHERE "unique" = 1

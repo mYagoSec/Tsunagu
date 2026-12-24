@@ -18,11 +18,18 @@ type DBTX interface {
 }
 
 func New(db DBTX) *Queries {
-	return &Queries{db: db}
+	return &Queries{
+		db:                         db,
+		sourceVariantIdentityCache: &extensionSourceVariantIdentityCache{},
+	}
 }
 
 type Queries struct {
 	db DBTX
+
+	// Shared by transaction-bound query sets so schema inspection happens once
+	// for the lifetime of this database connection's query set.
+	sourceVariantIdentityCache *extensionSourceVariantIdentityCache
 
 	extensionIdentityMu      sync.Mutex
 	extensionIdentityInfo    extensionIdentitySchemaInfo
@@ -41,10 +48,11 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	runtimeAvailable, runtimeChecked := q.extensionRuntimeIDAvailable, q.extensionRuntimeIDChecked
 	q.extensionRuntimeIDMu.Unlock()
 	return &Queries{
-		db: tx,
-		extensionIdentityInfo: info,
-		extensionIdentityInfoSet: infoSet,
+		db:                          tx,
+		sourceVariantIdentityCache:  q.sourceVariantIdentityCache,
+		extensionIdentityInfo:       info,
+		extensionIdentityInfoSet:    infoSet,
 		extensionRuntimeIDAvailable: runtimeAvailable,
-		extensionRuntimeIDChecked: runtimeChecked,
+		extensionRuntimeIDChecked:   runtimeChecked,
 	}
 }
