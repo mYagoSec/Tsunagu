@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 )
@@ -58,7 +57,7 @@ func validateSourceIdentityV2(repositoryKey, packageName string, sourceID int64,
 // UTF-8 fields, then uses unpadded base64url. Field boundaries remain
 // unambiguous even when IDs contain separators, punctuation or Unicode.
 func encodeIdentityKeyV2(kind string, fields ...string) (string, error) {
-	if len(fields) > math.MaxUint8 {
+	if len(fields) > int(^uint8(0)) {
 		return "", fmt.Errorf("identity v2 has too many fields: %d", len(fields))
 	}
 
@@ -66,7 +65,7 @@ func encodeIdentityKeyV2(kind string, fields ...string) (string, error) {
 	payload.WriteByte(2)
 	payload.WriteByte(byte(len(fields)))
 	for _, field := range fields {
-		if uint64(len(field)) > math.MaxUint32 {
+		if uint64(len(field)) > uint64(^uint32(0)) {
 			return "", fmt.Errorf("identity v2 field is too large")
 		}
 		var length [4]byte
