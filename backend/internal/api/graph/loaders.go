@@ -81,7 +81,7 @@ func LoadersFromContext(ctx context.Context) *Loaders {
 
 func shouldProfileGraphQLLoaderOperation(operationName string) bool {
 	switch operationName {
-	case "Library", "OrphanedDownloads", "Media", "Chapters", "SyncChapters":
+	case "Library", "OrphanedDownloads", "Media", "Chapters", "SyncChapters", "RescanLocalMedia":
 		return true
 	default:
 		return false
