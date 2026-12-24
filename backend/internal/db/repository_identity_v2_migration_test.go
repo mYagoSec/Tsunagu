@@ -52,7 +52,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(102, 3, 'extension', 12, 'Moved from remote', 'org.example.moved', '/moved-title', 'Moved extension', 0, 404),
 		(103, 4, 'extension', 13, 'Local sideload', 'org.example.local', '/local-title', 'Sideload title', 0, 505),
 		(104, 7, 'extension', 10, 'Shared A', 'org.example.foreign', '/mismatched-title', 'Mismatched provenance', 0, 999),
-		(105, 14, 'extension', NULL, 'Detached shared source', 'org.example.shared', '/orphan-entry', 'Detached shared source', 0, 303)`)
+		(115, 14, 'extension', NULL, 'Detached shared source', 'org.example.shared', '/orphan-entry', 'Detached shared source', 0, 303)`)
 	mustExec(t, conn, `INSERT INTO chapters (id, media_id, source_id, external_id, number)
 		VALUES (1000, 1, 100, '/chapter-1', 1), (1001, 3, 102, '/chapter-2', 2)`)
 	mustExec(t, conn, `INSERT INTO reading_progress (id, media_id, chapter_id, progress, completed)
@@ -400,10 +400,10 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
 		        'org.example.shared', 'Shared B', '1', 'manga', 'pt-BR', 'https://repo-b.example/shared.apk', 101)`)
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); got.Valid {
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 115"); got.Valid {
 		t.Fatalf("legacy package-only relink attached an unprovenanced source to repository B: %+v", got)
 	}
-	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 105"); got.Valid {
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 115"); got.Valid {
 		t.Fatalf("ambiguous source received guessed repository provenance: %q", got.String)
 	}
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
@@ -412,7 +412,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
 
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); got.Valid {
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 115"); got.Valid {
 		t.Fatalf("ambiguous detached source was linked to repository B: %+v", got)
 	}
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES (15, 'Duplicate orphan identity', '/orphan-entry', 'manga', 'Duplicate orphan identity')`)
