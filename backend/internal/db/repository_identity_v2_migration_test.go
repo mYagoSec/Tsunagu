@@ -104,6 +104,42 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatalf("row counts changed across rebuild: before=%v after=%v", before, after)
 	}
 
+	// Row counts alone do not prove that the rebuild preserved user-facing data.
+	// Assert representative values and relationships from the dependent tables too.
+	if got := scalar[string](t, conn, "SELECT title FROM media WHERE id = 1"); got != "Shared title" {
+		t.Fatalf("media title changed across rebuild: %q", got)
+	}
+	if got := scalar[string](t, conn, "SELECT external_id FROM media WHERE id = 1"); got != "/same-title" {
+		t.Fatalf("media external ID changed across rebuild: %q", got)
+	}
+	if got := scalar[int64](t, conn, "SELECT source_id FROM chapters WHERE id = 1000"); got != 100 {
+		t.Fatalf("chapter source link changed across rebuild: %d", got)
+	}
+	if got := scalar[string](t, conn, "SELECT external_id FROM chapters WHERE id = 1000"); got != "/chapter-1" {
+		t.Fatalf("chapter external ID changed across rebuild: %q", got)
+	}
+	if got := scalar[float64](t, conn, "SELECT progress FROM reading_progress WHERE id = 2000"); got != 0.75 {
+		t.Fatalf("reading progress changed across rebuild: %v", got)
+	}
+	if got := scalar[bool](t, conn, "SELECT completed FROM reading_progress WHERE id = 2000"); got {
+		t.Fatalf("reading completion state changed across rebuild: %v", got)
+	}
+	if got := scalar[int64](t, conn, "SELECT chapter_id FROM downloads WHERE id = 3000"); got != 1001 {
+		t.Fatalf("download chapter link changed across rebuild: %d", got)
+	}
+	if got := scalar[string](t, conn, "SELECT status FROM downloads WHERE id = 3000"); got != "done" {
+		t.Fatalf("download status changed across rebuild: %q", got)
+	}
+	if got := scalar[string](t, conn, "SELECT name FROM folders WHERE id = 4000"); got != "Migration fixture" {
+		t.Fatalf("folder name changed across rebuild: %q", got)
+	}
+	if got := scalar[int64](t, conn, "SELECT folder_id FROM media_folders WHERE media_id = 1"); got != 4000 {
+		t.Fatalf("media-folder relationship changed across rebuild: %d", got)
+	}
+	if got := scalar[string](t, conn, "SELECT base_url FROM extension_source_variants WHERE package_name = 'org.example.shared' AND source_id = 101"); got != "https://a.example" {
+		t.Fatalf("source variant base URL changed across rebuild: %q", got)
+	}
+
 	for id, want := range repoKeys {
 		got := scalar[string](t, conn, "SELECT repository_key FROM repositories WHERE id = ?", id)
 		if got != want {
