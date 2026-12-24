@@ -136,12 +136,19 @@ func TestScanCBZRescanIsIdempotent(t *testing.T) {
 	s := localsource.New(q, mediaDir)
 	ctx := context.Background()
 
-	if _, err := s.Scan(ctx); err != nil {
+	first, err := s.Scan(ctx)
+	if err != nil {
 		t.Fatalf("first scan: %v", err)
+	}
+	if first.TitlesChecked != 1 || first.TitlesSkippedUnchanged != 0 || first.ChapterEntriesChecked != 1 {
+		t.Fatalf("first scan counters = %+v, want one checked title and one chapter entry without skips", first)
 	}
 	res, err := s.Scan(ctx)
 	if err != nil {
 		t.Fatalf("second scan: %v", err)
+	}
+	if res.TitlesChecked != 1 || res.TitlesSkippedUnchanged != 1 || res.ChapterEntriesChecked != 1 {
+		t.Fatalf("second scan counters = %+v, want one unchanged title and one chapter entry", res)
 	}
 	if res.ChaptersAdded != 0 {
 		t.Errorf("second scan ChaptersAdded = %d, want 0 (already exists)", res.ChaptersAdded)
@@ -157,6 +164,9 @@ func TestScanCBZRescanIsIdempotent(t *testing.T) {
 	res, err = s.Scan(ctx)
 	if err != nil {
 		t.Fatalf("third scan: %v", err)
+	}
+	if res.TitlesChecked != 1 || res.TitlesSkippedUnchanged != 0 || res.ChapterEntriesChecked != 2 {
+		t.Fatalf("third scan counters = %+v, want one changed title and two chapter entries", res)
 	}
 	if res.ChaptersAdded != 1 {
 		t.Errorf("third scan ChaptersAdded = %d, want 1 (new file picked up)", res.ChaptersAdded)
