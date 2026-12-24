@@ -53,7 +53,7 @@ func startupExtensionLoadBatch(installed []sqlcgen.Extension) ([]*sandboxv1.Exte
 			sandboxOnly++
 			continue
 		}
-		runtimeID := sync.RuntimeExtensionID(ext.ID, 0)
+		runtimeID := sync.RuntimeExtensionBaseID(ext)
 		if runtimeID == "" {
 			log.Printf("startup: skipping extension row with invalid local ID %d", ext.ID)
 			continue

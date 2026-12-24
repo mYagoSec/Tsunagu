@@ -703,18 +703,11 @@ func parseExtensionVariantID(value string) (int64, int64, bool) {
 // runtimeExtensionBaseID is a device-local, persistent ID for the extension row.
 // Package names are APK metadata and are not unique across repositories.
 func runtimeExtensionBaseID(ext sqlcgen.Extension) string {
-	if ext.ID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("ext-%d", ext.ID)
+	return syncpkg.RuntimeExtensionBaseID(ext)
 }
 
 func runtimeExtensionID(ext sqlcgen.Extension) string {
-	base := runtimeExtensionBaseID(ext)
-	if base == "" || ext.SourceID <= 0 {
-		return base
-	}
-	return fmt.Sprintf("%s@%d", base, ext.SourceID)
+	return syncpkg.RuntimeExtensionIDForExtension(ext, ext.SourceID)
 }
 
 func graphExtensionVariantID(ext sqlcgen.Extension, sourceID int64) string {

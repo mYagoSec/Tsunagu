@@ -791,7 +791,7 @@ func (s *Syncer) InstallExtensionFile(ctx context.Context, c *sandbox.Client, pa
 	// PeekExtension uses and removes its own one-shot inspection ID. The installed copy
 	// is now loaded directly under the persistent local row ID.
 	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
-		ExtensionId: sandboxExtensionID(installed.ID, 0),
+		ExtensionId: RuntimeExtensionIDForExtension(installed, 0),
 		JarPath:     path,
 		ContentType: sandbox.ContentTypeToProto(installed.ContentType),
 		Lang:        installed.Lang,
@@ -988,7 +988,7 @@ func (s *Syncer) InstallExtensionByID(ctx context.Context, extensionID int64) (s
 	}
 
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, sandboxExtensionID(ext.ID, 0), ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, RuntimeExtensionIDForExtension(ext, 0), ext.Version, downloadURL, fileExt)
 	logExtensionPerf("install", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
@@ -1217,7 +1217,7 @@ func (s *Syncer) UpdateExtensionByID(ctx context.Context, extensionID int64) (sq
 
 	oldPath := ext.JarPath
 	stageStarted = time.Now()
-	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, sandboxExtensionID(ext.ID, 0), ext.Version, downloadURL, fileExt)
+	path, err := repository.DownloadExtensionFileContext(ctx, s.cacheDir, RuntimeExtensionIDForExtension(ext, 0), ext.Version, downloadURL, fileExt)
 	logExtensionPerf("update", "artifact_download_or_cache", stageStarted, err)
 	if err != nil {
 		return sqlcgen.Extension{}, err
@@ -1349,7 +1349,7 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 		return s.q.GetMedia(ctx, existing.ID)
 	}
 
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), sourceEntryID)
+	details, err := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, sourceID), sourceEntryID)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", ext.PackageName, sourceEntryID, sourceID, err)
 	}
@@ -1509,7 +1509,7 @@ func (s *Syncer) RefreshMetadata(ctx context.Context, c *sandbox.Client, library
 	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), active.ExternalID)
+	details, err := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, sourceID), active.ExternalID)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s@%d: %w", ext.PackageName, active.ExternalID, sourceID, err)
 	}
@@ -1545,7 +1545,7 @@ func (s *Syncer) upsertEntryFromDetails(ctx context.Context, c *sandbox.Client, 
 		coverURL = entry.CoverPath.String
 	}
 	if coverURL != "" && !entry.CoverLocalPath.Valid {
-		img, err := c.GetImageBytes(ctx, sandboxExtensionID(ext.ID, ext.SourceID), coverURL)
+		img, err := c.GetImageBytes(ctx, RuntimeExtensionIDForExtension(ext, ext.SourceID), coverURL)
 		if err != nil {
 			log.Printf("sync: caching cover for entry %d failed: %v", entry.ID, err)
 		} else {
@@ -1658,7 +1658,7 @@ func (s *Syncer) hydrateNow(ctx context.Context, sc *sandbox.SupervisedClient, i
 		log.Printf("hydrate media %d: sandbox unavailable: %v", id, err)
 		return
 	}
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, sourceID), active.ExternalID)
+	details, err := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, sourceID), active.ExternalID)
 	if err != nil {
 		log.Printf("hydrate media %d: get details for %s/%s@%d: %v", id, ext.PackageName, active.ExternalID, sourceID, err)
 		return
@@ -2122,7 +2122,7 @@ func (s *Syncer) syncSourceChapters(ctx context.Context, c *sandbox.Client, src 
 	if src.LegacySourceID.Valid {
 		sourceID = src.LegacySourceID.Int64
 	}
-	summaries, err := s.fetchChapterSummaries(ctx, c, sandboxExtensionID(ext.ID, sourceID), ext.ContentType, src.ExternalID)
+	summaries, err := s.fetchChapterSummaries(ctx, c, RuntimeExtensionIDForExtension(ext, sourceID), ext.ContentType, src.ExternalID)
 	if err != nil {
 		return err
 	}

@@ -46,7 +46,7 @@ func (s *Syncer) AttachSourceByID(ctx context.Context, c *sandbox.Client, mediaI
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
 	}
-	details, err := c.GetDetails(ctx, sandboxExtensionID(ext.ID, ext.SourceID), externalID)
+	details, err := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, ext.SourceID), externalID)
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get details for %s/%s: %w", ext.PackageName, externalID, err)
 	}
