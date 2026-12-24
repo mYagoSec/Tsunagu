@@ -43,26 +43,49 @@ func logStartupExtensionPerf(stage string, started time.Time, err error) {
 		stage, time.Since(started).Milliseconds(), status)
 }
 
-func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient, installed []sqlcgen.Extension) error {
-	if len(installed) == 0 {
-		return nil
-	}
-
+func startupExtensionLoadBatch(installed []sqlcgen.Extension) ([]*sandboxv1.ExtensionToLoad, map[string]sqlcgen.Extension, int) {
 	toLoad := make([]*sandboxv1.ExtensionToLoad, 0, len(installed))
+	byRuntimeID := make(map[string]sqlcgen.Extension, len(installed))
 	sandboxOnly := 0
 	for _, ext := range installed {
-		// Sideloads live only in the sandbox's extensions dir.
+		// Sideloads with no external cache path already live in the sandbox dir.
 		if !ext.JarPath.Valid || ext.JarPath.String == "" {
 			sandboxOnly++
 			continue
 		}
+		runtimeID := sync.RuntimeExtensionID(ext.ID, 0)
+		if runtimeID == "" {
+			log.Printf("startup: skipping extension row with invalid local ID %d", ext.ID)
+			continue
+		}
+		byRuntimeID[runtimeID] = ext
 		toLoad = append(toLoad, &sandboxv1.ExtensionToLoad{
-			ExtensionId: ext.PackageName,
+			ExtensionId: runtimeID,
 			JarPath:     ext.JarPath.String,
 			ContentType: sandbox.ContentTypeToProto(ext.ContentType),
 			Lang:        ext.Lang,
 		})
 	}
+	return toLoad, byRuntimeID, sandboxOnly
+}
+
+func groupStartupLoadedVariantsByRuntimeID(loaded []*sandboxv1.Extension) map[string][]*sandboxv1.Extension {
+	grouped := make(map[string][]*sandboxv1.Extension, len(loaded))
+	for _, item := range loaded {
+		if item == nil || item.GetId() == "" {
+			continue
+		}
+		grouped[item.GetId()] = append(grouped[item.GetId()], item)
+	}
+	return grouped
+}
+
+func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient, installed []sqlcgen.Extension) error {
+	if len(installed) == 0 {
+		return nil
+	}
+
+	toLoad, byRuntimeID, sandboxOnly := startupExtensionLoadBatch(installed)
 	if sandboxOnly > 0 {
 		log.Printf("%d extensions without a cached jar load from the sandbox extensions dir", sandboxOnly)
 	}
@@ -83,19 +106,15 @@ func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox
 	if err != nil {
 		return err
 	}
-	byPackage := make(map[string]sqlcgen.Extension, len(installed))
-	loadedByPackage := make(map[string][]*sandboxv1.Extension, len(installed))
-	for _, ext := range installed {
-		byPackage[ext.PackageName] = ext
-	}
-	for _, loaded := range resp.GetExtensions() {
-		if _, ok := byPackage[loaded.GetId()]; ok {
-			loadedByPackage[loaded.GetId()] = append(loadedByPackage[loaded.GetId()], loaded)
-		}
-	}
+
+	loadedByRuntimeID := groupStartupLoadedVariantsByRuntimeID(resp.GetExtensions())
 	stageStarted = time.Now()
-	for packageName, variants := range loadedByPackage {
-		sy.PersistExtensionVariants(ctx, byPackage[packageName], variants)
+	for runtimeID, variants := range loadedByRuntimeID {
+		ext, ok := byRuntimeID[runtimeID]
+		if !ok {
+			continue
+		}
+		sy.PersistExtensionVariants(ctx, ext, variants)
 	}
 	logStartupExtensionPerf("persist_variants", stageStarted, nil)
 	return nil

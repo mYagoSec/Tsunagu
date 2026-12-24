@@ -1295,6 +1295,12 @@ func sandboxExtensionID(extensionRowID int64, sourceID int64) string {
 	return fmt.Sprintf("%s@%d", base, sourceID)
 }
 
+// RuntimeExtensionID returns the device-local sandbox key for one extension row.
+// It intentionally derives identity from the local database ID, never package metadata.
+func RuntimeExtensionID(extensionRowID, sourceID int64) string {
+	return sandboxExtensionID(extensionRowID, sourceID)
+}
+
 // ResolveMedia preserves compatibility for callers that still address the default language.
 // ResolveMedia remains as a compatibility wrapper for legacy package-name callers.
 func (s *Syncer) ResolveMedia(ctx context.Context, c *sandbox.Client, packageName, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
