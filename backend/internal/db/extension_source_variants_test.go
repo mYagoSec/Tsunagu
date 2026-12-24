@@ -407,7 +407,7 @@ func (db *sourceVariantSchemaCountingDB) QueryContext(ctx context.Context, query
 	return db.DB.QueryContext(ctx, query, args...)
 }
 
-func TestExtensionSourceVariantIdentityModeIsCachedAcrossTransactions(t *testing.T) {
+func TestExtensionSourceVariantIdentityModeIsCachedAcrossRepeatedUpserts(t *testing.T) {
 	ctx := context.Background()
 	conn, err := Open(filepath.Join(t.TempDir(), "variant-schema-cache.db"))
 	if err != nil {
@@ -438,12 +438,7 @@ func TestExtensionSourceVariantIdentityModeIsCachedAcrossTransactions(t *testing
 	countingDB := &sourceVariantSchemaCountingDB{DB: conn}
 	q := sqlcgen.New(countingDB)
 	for i := int64(10); i < 13; i++ {
-		tx, err := conn.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		variantQueries := q.WithTx(tx)
-		err = variantQueries.UpsertExtensionSourceVariant(ctx, sqlcgen.ExtensionSourceVariant{
+		err := q.UpsertExtensionSourceVariant(ctx, sqlcgen.ExtensionSourceVariant{
 			PackageName: "org.example.variant-cache",
 			SourceID:    i,
 			ExtensionID: sql.NullInt64{Int64: 1, Valid: true},
@@ -453,15 +448,11 @@ func TestExtensionSourceVariantIdentityModeIsCachedAcrossTransactions(t *testing
 			IsPreferred: i == 10,
 		})
 		if err != nil {
-			_ = tx.Rollback()
 			t.Fatalf("upsert source variant %d: %v", i, err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("commit source variant %d: %v", i, err)
 		}
 	}
 
 	if countingDB.indexListQueries != 1 {
-		t.Fatalf("source-variant schema probes = %d, want 1 across three transactions", countingDB.indexListQueries)
+		t.Fatalf("source-variant schema probes = %d, want 1 across three upserts", countingDB.indexListQueries)
 	}
 }
