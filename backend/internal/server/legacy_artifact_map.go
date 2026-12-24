@@ -29,7 +29,7 @@ func buildLegacyArtifactRuntimeIDs(rows []legacyArtifactExtensionRow) map[string
 	mapped := make(map[string]string, len(rows))
 	ambiguous := make(map[string]struct{})
 	for _, row := range rows {
-		if row.id <= 0 || row.packageCount != 1 || !legacyArtifactPackageNamePattern.MatchString(row.packageName) {
+		if row.id <= 0 || !legacyArtifactPackageNamePattern.MatchString(row.packageName) {
 			continue
 		}
 		if _, blocked := ambiguous[row.packageName]; blocked {
@@ -40,11 +40,20 @@ func buildLegacyArtifactRuntimeIDs(rows []legacyArtifactExtensionRow) map[string
 			ambiguous[row.packageName] = struct{}{}
 			continue
 		}
+
 		runtimeID := row.runtimeID
 		if runtimeID == "" {
-			if row.runtimeIDRequired { continue }
+			// Without a persisted ID, preserve the old global-package uniqueness
+			// guard. Composite schemas may have the same package in remote repos.
+			if row.runtimeIDRequired || row.packageCount != 1 {
+				continue
+			}
 			runtimeID = syncpkg.RuntimeExtensionID(row.id, 0)
-		} else if !runtimeid.IsValid(runtimeID) { continue }
+		} else if !runtimeid.IsValid(runtimeID) {
+			continue
+		}
+		// When the UUID is present, the SQL query already selected the exact
+		// local:sideload row; remote rows with this package do not make it ambiguous.
 		mapped[row.packageName] = runtimeID
 	}
 	return mapped

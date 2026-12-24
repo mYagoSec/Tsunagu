@@ -30,7 +30,7 @@ func TestBuildLegacyArtifactRuntimeIDsRequiresOneDatabaseRow(t *testing.T) {
 func TestBuildLegacyArtifactRuntimeIDsUsesPersistedUUIDAndRejectsInvalidValues(t *testing.T) {
 	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
 	rows := []legacyArtifactExtensionRow{
-		{id: 42, packageName: "reader.persisted", runtimeID: persisted, runtimeIDRequired: true, packageCount: 1},
+		{id: 42, packageName: "reader.persisted", runtimeID: persisted, runtimeIDRequired: true, packageCount: 2},
 		{id: 43, packageName: "reader.missing", runtimeIDRequired: true, packageCount: 1},
 		{id: 44, packageName: "reader.invalid", runtimeID: "not-a-uuid", runtimeIDRequired: true, packageCount: 1},
 	}
