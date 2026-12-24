@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -175,6 +176,11 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		return err
 	}
 	defer tx.Rollback()
+
+	repositoryScopedExtensions, hasRuntimeID, schemaErr := extensionRestoreIdentityMode(ctx, tx)
+	if schemaErr != nil {
+		err = schemaErr
+	}
 	exec := func(q string, args ...any) {
 		if err == nil {
 			if _, e := tx.ExecContext(ctx, q, args...); e != nil {
@@ -233,27 +239,23 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 				JOIN restore_media_ext m ON m.repository_key = s.repository_key AND m.package_name = e.package_name
 				WHERE e.repository_id = s.id
 			  )`)
-		exec(`INSERT INTO extensions (repository_id, package_name, name, version, content_type, lang, icon_url,
-				apk_url, jar_url, installed, enabled, discovered_at, is_nsfw, supports_latest, source_id, base_url)
-			SELECT r.id, s.package_name, s.name, s.version, s.content_type, s.lang, s.icon_url,
-				s.apk_url, s.jar_url, FALSE, s.enabled, s.discovered_at, s.is_nsfw, s.supports_latest, s.source_id, s.base_url
-			FROM restore_exts s
-			JOIN restore_repos sr ON sr.id = s.repository_id
-			JOIN repositories r ON r.repository_key = sr.repository_key
-			WHERE EXISTS (
-				SELECT 1 FROM restore_media_ext m
-				WHERE m.repository_key = sr.repository_key AND m.package_name = s.package_name
-			)
-			  AND NOT EXISTS (
-				SELECT 1 FROM extensions e
-				WHERE e.package_name = s.package_name
-			  )`)
+
+		if err == nil {
+			if restoreErr := restoreMissingExtensions(ctx, tx, repositoryScopedExtensions, hasRuntimeID); restoreErr != nil {
+				err = restoreErr
+			}
+		}
 		exec(`DROP TABLE restore_repos`)
 		exec(`DROP TABLE restore_exts`)
 	} else {
 		// A device with no database yet: keep the catalog, but nothing is installed here.
 		exec(`DELETE FROM app_settings`)
 		exec(`UPDATE extensions SET installed = FALSE, installed_at = NULL, jar_path = NULL, icon_local_path = NULL`)
+		if err == nil && hasRuntimeID {
+			if regenerateErr := regenerateExtensionRuntimeIDs(ctx, tx); regenerateErr != nil {
+				err = regenerateErr
+			}
+		}
 	}
 	// Prefer the same canonical repository/package. A legacy backup can still
 	// reuse one package row from another repository while packageName remains
@@ -309,6 +311,221 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 		return err
 	}
 	return tx.Commit()
+}
+
+
+
+// extensionRestoreIdentityMode identifies the schema contract without guessing from
+// a version number. Old databases have UNIQUE(package_name); the repository-scoped
+// rebuild has UNIQUE(repository_id, package_name). runtime_id is present only after
+// that rebuild and must always be generated locally when extensions are imported.
+func extensionRestoreIdentityMode(ctx context.Context, tx *sql.Tx) (repositoryScoped, hasRuntimeID bool, err error) {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('extensions') WHERE name = 'runtime_id'
+	)`).Scan(&hasRuntimeID); err != nil {
+		return false, false, fmt.Errorf("inspect extension runtime identity: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_index_list('extensions') WHERE "unique" = 1`)
+	if err != nil {
+		return false, hasRuntimeID, fmt.Errorf("inspect extension identity indexes: %w", err)
+	}
+	var indexes []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, hasRuntimeID, fmt.Errorf("read extension identity index: %w", err)
+		}
+		indexes = append(indexes, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, hasRuntimeID, fmt.Errorf("iterate extension identity indexes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return false, hasRuntimeID, fmt.Errorf("close extension identity indexes: %w", err)
+	}
+
+	globalPackageUnique := false
+	repositoryPackageUnique := false
+	for _, index := range indexes {
+		columnRows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_index_info(?) ORDER BY seqno`, index)
+		if err != nil {
+			return false, hasRuntimeID, fmt.Errorf("inspect extension identity index %q: %w", index, err)
+		}
+		var columns []string
+		for columnRows.Next() {
+			var name string
+			if err := columnRows.Scan(&name); err != nil {
+				columnRows.Close()
+				return false, hasRuntimeID, fmt.Errorf("read columns for extension index %q: %w", index, err)
+			}
+			columns = append(columns, name)
+		}
+		if err := columnRows.Err(); err != nil {
+			columnRows.Close()
+			return false, hasRuntimeID, fmt.Errorf("iterate columns for extension index %q: %w", index, err)
+		}
+		if err := columnRows.Close(); err != nil {
+			return false, hasRuntimeID, fmt.Errorf("close columns for extension index %q: %w", index, err)
+		}
+		switch strings.Join(columns, `\x1f`) {
+		case "package_name":
+			globalPackageUnique = true
+		case "repository_id\x1fpackage_name":
+			repositoryPackageUnique = true
+		}
+	}
+
+	if globalPackageUnique {
+		return false, hasRuntimeID, nil
+	}
+	if repositoryPackageUnique {
+		return true, hasRuntimeID, nil
+	}
+	return false, hasRuntimeID, errors.New("unsupported extension identity schema: neither package_name nor repository_id/package_name is uniquely constrained")
+}
+
+type restoreExtensionRecord struct {
+	repositoryID   int64
+	packageName    string
+	name           string
+	version        string
+	contentType    string
+	lang           string
+	iconURL        sql.NullString
+	apkURL         string
+	jarURL         sql.NullString
+	enabled        bool
+	discoveredAt   any
+	isNSFW         bool
+	supportsLatest bool
+	sourceID       int64
+	baseURL        string
+}
+
+// restoreMissingExtensions keeps old global-package databases compatible while
+// using repository + package identity after the composite-key rebuild. Imported
+// rows receive fresh runtime IDs; IDs and installed state from the backup are not
+// portable to this device.
+func restoreMissingExtensions(ctx context.Context, tx *sql.Tx, repositoryScoped, hasRuntimeID bool) error {
+	identityMatch := "e.package_name = s.package_name"
+	if repositoryScoped {
+		identityMatch = "e.repository_id = r.id AND e.package_name = s.package_name"
+	}
+	query := fmt.Sprintf(`
+		SELECT r.id, s.package_name, s.name, s.version, s.content_type, s.lang,
+		       s.icon_url, s.apk_url, s.jar_url, s.enabled, s.discovered_at,
+		       s.is_nsfw, s.supports_latest, s.source_id, s.base_url
+		FROM restore_exts s
+		JOIN restore_repos sr ON sr.id = s.repository_id
+		JOIN repositories r ON r.repository_key = sr.repository_key
+		WHERE EXISTS (
+			SELECT 1 FROM restore_media_ext m
+			WHERE m.repository_key = sr.repository_key
+			  AND m.package_name = s.package_name
+		)
+		  AND NOT EXISTS (
+			SELECT 1 FROM extensions e
+			WHERE %s
+		)`, identityMatch)
+
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("find extensions needed by restored library: %w", err)
+	}
+	var candidates []restoreExtensionRecord
+	for rows.Next() {
+		var record restoreExtensionRecord
+		if err := rows.Scan(
+			&record.repositoryID, &record.packageName, &record.name, &record.version,
+			&record.contentType, &record.lang, &record.iconURL, &record.apkURL,
+			&record.jarURL, &record.enabled, &record.discoveredAt, &record.isNSFW,
+			&record.supportsLatest, &record.sourceID, &record.baseURL,
+		); err != nil {
+			rows.Close()
+			return fmt.Errorf("read extension needed by restored library: %w", err)
+		}
+		candidates = append(candidates, record)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate extensions needed by restored library: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close extensions needed by restored library: %w", err)
+	}
+
+	for _, record := range candidates {
+		columns := `repository_id, package_name, name, version, content_type, lang, icon_url, apk_url, jar_url, installed, enabled, discovered_at, is_nsfw, supports_latest, source_id, base_url`
+		values := `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?)`
+		args := []any{
+			record.repositoryID, record.packageName, record.name, record.version,
+			record.contentType, record.lang, record.iconURL, record.apkURL, record.jarURL,
+			record.enabled, record.discoveredAt, record.isNSFW, record.supportsLatest,
+			record.sourceID, record.baseURL,
+		}
+		if hasRuntimeID {
+			runtimeID, err := newRestoreRuntimeID()
+			if err != nil {
+				return fmt.Errorf("generate local runtime ID for extension %q: %w", record.packageName, err)
+			}
+			columns = "runtime_id, " + columns
+			values = `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?)`
+			args = append([]any{runtimeID}, args...)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO extensions ("+columns+") "+values, args...); err != nil {
+			return fmt.Errorf("restore extension %q from repository row %d: %w", record.packageName, record.repositoryID, err)
+		}
+	}
+	return nil
+}
+
+// regenerateExtensionRuntimeIDs is used only when restoring onto a device with
+// no existing database. Every extension then originates from another device, so
+// none of its runtime IDs may be reused locally.
+func regenerateExtensionRuntimeIDs(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM extensions ORDER BY id`)
+	if err != nil {
+		return fmt.Errorf("read extension IDs for fresh restore: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("read extension ID for fresh restore: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate extension IDs for fresh restore: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close extension IDs for fresh restore: %w", err)
+	}
+	for _, id := range ids {
+		runtimeID, err := newRestoreRuntimeID()
+		if err != nil {
+			return fmt.Errorf("generate local runtime ID for extension row %d: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE extensions SET runtime_id = ? WHERE id = ?`, runtimeID, id); err != nil {
+			return fmt.Errorf("assign local runtime ID to extension row %d: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func newRestoreRuntimeID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16]), nil
 }
 
 func vacuumInto(ctx context.Context, src, dest string) error {

@@ -367,3 +367,243 @@ func TestRestoreReusesCanonicalRepositoryIdentityInsteadOfURLLiteral(t *testing.
 		t.Fatalf("restore left %d foreign-key violations", violations)
 	}
 }
+
+
+func scopedRestoreDatabase(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := tdb.OpenRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`PRAGMA foreign_keys = ON`,
+		`CREATE TABLE repositories (
+			id INTEGER PRIMARY KEY,
+			index_url TEXT NOT NULL UNIQUE,
+			name TEXT,
+			content_type TEXT NOT NULL DEFAULT 'manga',
+			added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			last_synced_at TIMESTAMP,
+			repository_key TEXT NOT NULL UNIQUE,
+			archived_at TIMESTAMP
+		)`,
+		`CREATE TABLE extensions (
+			id INTEGER PRIMARY KEY,
+			runtime_id TEXT NOT NULL UNIQUE,
+			repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+			package_name TEXT NOT NULL,
+			name TEXT NOT NULL,
+			version TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			lang TEXT NOT NULL,
+			icon_url TEXT,
+			icon_local_path TEXT,
+			apk_url TEXT NOT NULL,
+			jar_url TEXT,
+			jar_path TEXT,
+			installed BOOLEAN NOT NULL DEFAULT FALSE,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			installed_at TIMESTAMP,
+			installed_version TEXT,
+			is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			source_id INTEGER NOT NULL DEFAULT 0,
+			base_url TEXT NOT NULL DEFAULT '',
+			UNIQUE(repository_id, package_name)
+		)`,
+		`CREATE TABLE media (
+			id INTEGER PRIMARY KEY,
+			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+			external_id TEXT NOT NULL,
+			content_type TEXT NOT NULL,
+			title TEXT NOT NULL,
+			cover_local_path TEXT
+		)`,
+		`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE downloads (id INTEGER PRIMARY KEY, chapter_id INTEGER, status TEXT)`,
+		`CREATE TABLE scheduled_deletions (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE manga_pages (chapter_id INTEGER, page_number INTEGER, local_path TEXT)`,
+		`CREATE TABLE novel_chapter_content (chapter_id INTEGER PRIMARY KEY, local_path TEXT)`,
+		`CREATE TABLE anime_episode_streams (chapter_id INTEGER PRIMARY KEY, local_path TEXT)`,
+		`CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE sync_dirty (id INTEGER PRIMARY KEY, kind TEXT)`,
+	} {
+		mustExec(t, db, statement)
+	}
+	return db
+}
+
+func insertScopedRestoreRepository(t *testing.T, db *sql.DB, id int64, url, name string) string {
+	t.Helper()
+	key, err := repository.RepositoryIdentityKey(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `INSERT INTO repositories (id, index_url, name, repository_key) VALUES (?, ?, ?, ?)`, id, url, name, key)
+	return key
+}
+
+func TestRestoreCompositeIdentityPreservesDeviceExtensionsAndRegeneratesImportedRuntimeIDs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	backupPath := filepath.Join(dir, "backup.db")
+	phonePath := filepath.Join(dir, "phone.db")
+	backupDB := scopedRestoreDatabase(t, backupPath)
+	defer backupDB.Close()
+	phoneDB := scopedRestoreDatabase(t, phonePath)
+
+	keyA := insertScopedRestoreRepository(t, backupDB, 1, "https://repo-a.example/index.json", "Repository A")
+	keyB := insertScopedRestoreRepository(t, backupDB, 2, "https://repo-b.example/index.json", "Repository B")
+	phoneKey := insertScopedRestoreRepository(t, phoneDB, 5, "https://phone.example/index.json", "Phone Repository")
+
+	const (
+		backupRuntimeA = "10000000-0000-4000-8000-000000000010"
+		backupRuntimeB = "10000000-0000-4000-8000-000000000011"
+		phoneRuntime   = "20000000-0000-4000-8000-000000000007"
+	)
+	// The backup contains the same APK package from two different repository owners.
+	mustExec(t, backupDB, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, source_id)
+		VALUES
+		(10, ?, 1, 'org.example.shared', 'Shared A', '1', 'manga', 'en', 'a.apk', 'C:\\PC\\a.jar', TRUE, 0),
+		(11, ?, 2, 'org.example.shared', 'Shared B', '1', 'manga', 'en', 'b.apk', 'C:\\PC\\b.jar', TRUE, 0)`, backupRuntimeA, backupRuntimeB)
+	mustExec(t, backupDB, `INSERT INTO media (id, extension_id, external_id, content_type, title, cover_local_path)
+		VALUES (100, 10, '/a', 'manga', 'Title from A', 'C:\\PC\\a.jpg'),
+		       (101, 11, '/b', 'manga', 'Title from B', 'C:\\PC\\b.jpg')`)
+	mustExec(t, backupDB, `INSERT INTO app_settings (key, value) VALUES
+		('downloads_dir', 'C:\\PC\\Downloads'), ('auth_password_hash', 'backup-secret')`)
+	mustExec(t, backupDB, `INSERT INTO sync_meta (key, value) VALUES ('name', 'PC')`)
+	mustExec(t, backupDB, `INSERT INTO downloads (id, chapter_id, status) VALUES (1, 1, 'done')`)
+
+	// The receiving device already has that same package from an unrelated repository.
+	mustExec(t, phoneDB, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, source_id)
+		VALUES (7, ?, 5, 'org.example.shared', 'Phone Shared', '2', 'manga', 'en', 'phone.apk', '/phone/shared.jar', TRUE, 0)`, phoneRuntime)
+	mustExec(t, phoneDB, `INSERT INTO media (id, extension_id, external_id, content_type, title)
+		VALUES (1, 7, '/old', 'manga', 'Old phone title')`)
+	mustExec(t, phoneDB, `INSERT INTO app_settings (key, value) VALUES
+		('downloads_dir', '/phone/Downloads'), ('auth_password_hash', 'phone-secret')`)
+	mustExec(t, phoneDB, `INSERT INTO sync_meta (key, value) VALUES ('name', 'Phone')`)
+	if err := phoneDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := adopt(ctx, backupDB, phonePath, true); err != nil {
+		t.Fatalf("adopt composite-identity backup: %v", err)
+	}
+
+	// The PC's two extensions are imported independently and each title resolves to its own repository.
+	for _, test := range []struct {
+		title string
+		key   string
+		oldID string
+	}{
+		{title: "Title from A", key: keyA, oldID: backupRuntimeA},
+		{title: "Title from B", key: keyB, oldID: backupRuntimeB},
+	} {
+		var gotKey, runtimeID string
+		var installed bool
+		var jarPath sql.NullString
+		if err := backupDB.QueryRowContext(ctx, `
+			SELECT r.repository_key, e.runtime_id, e.installed, e.jar_path
+			FROM media m
+			JOIN extensions e ON e.id = m.extension_id
+			JOIN repositories r ON r.id = e.repository_id
+			WHERE m.title = ?`, test.title).Scan(&gotKey, &runtimeID, &installed, &jarPath); err != nil {
+			t.Fatalf("%s extension mapping: %v", test.title, err)
+		}
+		if gotKey != test.key {
+			t.Errorf("%s mapped to repository %q, want %q", test.title, gotKey, test.key)
+		}
+		if runtimeID == test.oldID || len(runtimeID) != 36 {
+			t.Errorf("%s kept foreign/invalid runtime ID %q", test.title, runtimeID)
+		}
+		if installed || jarPath.Valid {
+			t.Errorf("%s imported foreign install state: installed=%v jar=%+v", test.title, installed, jarPath)
+		}
+	}
+	if count := scalar[int](t, backupDB, `SELECT count(*) FROM extensions`); count != 3 {
+		t.Errorf("restored extension count = %d, want phone's row plus two repository-scoped imports", count)
+	}
+	var localRuntime string
+	var localInstalled bool
+	var localJar string
+	if err := backupDB.QueryRowContext(ctx, `
+		SELECT runtime_id, installed, jar_path
+		FROM extensions e JOIN repositories r ON r.id = e.repository_id
+		WHERE r.repository_key = ? AND e.package_name = 'org.example.shared'`, phoneKey).
+		Scan(&localRuntime, &localInstalled, &localJar); err != nil {
+		t.Fatal(err)
+	}
+	if localRuntime != phoneRuntime || !localInstalled || localJar != "/phone/shared.jar" {
+		t.Errorf("device-local extension was not preserved: runtime=%q installed=%v jar=%q", localRuntime, localInstalled, localJar)
+	}
+	if count := scalar[int](t, backupDB, `SELECT count(*) FROM repositories`); count != 3 {
+		t.Errorf("repository count = %d, want three independent owners", count)
+	}
+	if got := scalar[string](t, backupDB, `SELECT value FROM app_settings WHERE key = 'downloads_dir'`); got != "/phone/Downloads" {
+		t.Errorf("downloads directory = %q, want phone's path", got)
+	}
+	if got := scalar[string](t, backupDB, `SELECT value FROM app_settings WHERE key = 'auth_password_hash'`); got != "phone-secret" {
+		t.Errorf("password setting = %q, want phone's local credential", got)
+	}
+	if count := scalar[int](t, backupDB, `SELECT count(*) FROM downloads`); count != 0 {
+		t.Errorf("download rows imported: %d", count)
+	}
+	if count := scalar[int](t, backupDB, `SELECT count(*) FROM media WHERE cover_local_path IS NOT NULL`); count != 0 {
+		t.Errorf("local cover paths imported: %d", count)
+	}
+	if count := scalar[int](t, backupDB, `SELECT count(*) FROM pragma_foreign_key_check`); count != 0 {
+		t.Errorf("restore left %d foreign-key violations", count)
+	}
+}
+
+func TestRestoreFreshDeviceRegeneratesEveryRuntimeID(t *testing.T) {
+	ctx := context.Background()
+	db := scopedRestoreDatabase(t, filepath.Join(t.TempDir(), "fresh.db"))
+	defer db.Close()
+	insertScopedRestoreRepository(t, db, 1, "https://fresh.example/index.json", "Fresh repository")
+	mustExec(t, db, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed)
+		VALUES
+		(10, '30000000-0000-4000-8000-000000000010', 1, 'org.example.alpha', 'Alpha', '1', 'manga', 'en', 'a.apk', '/pc/a.jar', TRUE),
+		(11, '30000000-0000-4000-8000-000000000011', 1, 'org.example.beta', 'Beta', '1', 'manga', 'en', 'b.apk', '/pc/b.jar', TRUE)`)
+	mustExec(t, db, `INSERT INTO media (id, extension_id, external_id, content_type, title)
+		VALUES (100, 10, '/a', 'manga', 'Alpha'), (101, 11, '/b', 'manga', 'Beta')`)
+
+	if err := adopt(ctx, db, filepath.Join(t.TempDir(), "no-current-db.db"), false); err != nil {
+		t.Fatalf("adopt onto empty device: %v", err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT runtime_id, installed, jar_path FROM extensions ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var runtimeID string
+		var installed bool
+		var jarPath sql.NullString
+		if err := rows.Scan(&runtimeID, &installed, &jarPath); err != nil {
+			t.Fatal(err)
+		}
+		if len(runtimeID) != 36 || strings.HasPrefix(runtimeID, "30000000-") {
+			t.Errorf("fresh-device restore reused invalid/foreign runtime ID %q", runtimeID)
+		}
+		if seen[runtimeID] {
+			t.Errorf("fresh-device restore generated duplicate runtime ID %q", runtimeID)
+		}
+		seen[runtimeID] = true
+		if installed || jarPath.Valid {
+			t.Errorf("fresh-device extension retained foreign install state: installed=%v jar=%+v", installed, jarPath)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 {
+		t.Errorf("runtime IDs generated = %d, want 2", len(seen))
+	}
+}
