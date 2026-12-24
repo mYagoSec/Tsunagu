@@ -193,7 +193,7 @@ func TestExtensionFirstUseSharesOneLoadAcrossConcurrentLanguageVariants(t *testi
 	client.setExtensionLoadHooks(func(_ context.Context, requested string) (string, *sandboxv1.ExtensionToLoad, error) {
 		resolutions.Add(1)
 		if requested != "legacy-package" {
-			t.Fatalf("resolver received %q, want base ID legacy-package", requested)
+			return "", nil, fmt.Errorf("resolver received %q, want base ID legacy-package", requested)
 		}
 		return "runtime-42", &sandboxv1.ExtensionToLoad{
 			ExtensionId: "runtime-42", JarPath: "/cache/extension.apk", ContentType: sandboxv1.ContentType_MANGA,

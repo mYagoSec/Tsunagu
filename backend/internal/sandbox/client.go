@@ -273,7 +273,7 @@ func (c *Client) UnloadExtension(ctx context.Context, extensionID string) (*sand
 }
 
 func (c *Client) Search(ctx context.Context, extensionID, query string, page int32, filters []*sandboxv1.FilterNode) (*sandboxv1.SearchResponse, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +283,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetDetails(ctx context.Context, extensionID, sourceEntryID string) (*sandboxv1.EntryDetails, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +293,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetChapters(ctx context.Context, extensionID, sourceEntryID string) (*sandboxv1.ChapterList, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetPages(ctx context.Context, extensionID, sourceEntryID, sourceChapterID string) (*sandboxv1.PageList, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +317,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetChapterText(ctx context.Context, extensionID, sourceEntryID, sourceChapterID string) (*sandboxv1.TextContent, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +331,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetEpisodes(ctx context.Context, extensionID, sourceEntryID string) (*sandboxv1.EpisodeList, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetVideoStream(ctx context.Context, extensionID, sourceEntryID, sourceEpisodeID string) (*sandboxv1.StreamInfo, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +355,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetPopularManga(ctx context.Context, extensionID string, page int32) (*sandboxv1.SearchResponse, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +365,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetLatestUpdates(ctx context.Context, extensionID string, page int32) (*sandboxv1.SearchResponse, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetFilterList(ctx context.Context, extensionID string) (*sandboxv1.GetFilterListResponse, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) GetSourcePreferences(ctx context.Context, extensionID string) (*sandboxv1.GetSourcePreferencesResponse, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -395,13 +395,13 @@ extensionID, err := c.prepareExtension(ctx, extensionID)
 }
 
 func (c *Client) SetSourcePreference(ctx context.Context, extensionID, key, value string) error {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
-	_, err := c.rpc.SetSourcePreference(ctx, &sandboxv1.SetSourcePreferenceRequest{
+	_, err = c.rpc.SetSourcePreference(ctx, &sandboxv1.SetSourcePreferenceRequest{
 		ExtensionId: extensionID, Key: key, Value: value,
 	})
 	return err
@@ -425,7 +425,7 @@ func (c *Client) PeekExtension(ctx context.Context, filePath string) (*sandboxv1
 }
 
 func (c *Client) GetImageBytes(ctx context.Context, extensionID, imageURL string) (*sandboxv1.ImageData, error) {
-extensionID, err := c.prepareExtension(ctx, extensionID)
+	extensionID, err := c.prepareExtension(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
