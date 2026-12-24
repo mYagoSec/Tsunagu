@@ -27,6 +27,18 @@ func TestBuildLegacyArtifactRuntimeIDsRequiresOneDatabaseRow(t *testing.T) {
 	}
 }
 
+func TestBuildLegacyArtifactRuntimeIDsUsesPersistedUUIDAndRejectsInvalidValues(t *testing.T) {
+	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	rows := []legacyArtifactExtensionRow{
+		{id: 42, packageName: "reader.persisted", runtimeID: persisted, runtimeIDRequired: true, packageCount: 1},
+		{id: 43, packageName: "reader.missing", runtimeIDRequired: true, packageCount: 1},
+		{id: 44, packageName: "reader.invalid", runtimeID: "not-a-uuid", runtimeIDRequired: true, packageCount: 1},
+	}
+	got := buildLegacyArtifactRuntimeIDs(rows)
+	want := map[string]string{"reader.persisted": persisted}
+	if !reflect.DeepEqual(got, want) { t.Fatalf("persisted map = %#v, want %#v", got, want) }
+}
+
 func TestEncodeLegacyArtifactRuntimeIDMapIsDeterministic(t *testing.T) {
 	got := string(encodeLegacyArtifactRuntimeIDMap(map[string]string{
 		"reader.two": "ext-91",
@@ -102,4 +114,16 @@ func TestCreateLegacyArtifactRuntimeIDMapUsesRealSQLiteInstalledState(t *testing
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("map permissions = %o, want 600", info.Mode().Perm())
 	}
+
+	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	if _, err := database.ExecContext(context.Background(), "ALTER TABLE extensions ADD COLUMN runtime_id TEXT"); err != nil { t.Fatalf("add runtime_id column: %v", err) }
+	if _, err := database.ExecContext(context.Background(), "CREATE UNIQUE INDEX idx_extensions_runtime_id_test ON extensions(runtime_id)"); err != nil { t.Fatalf("add runtime_id index: %v", err) }
+	if _, err := database.ExecContext(context.Background(), "UPDATE extensions SET runtime_id = ? WHERE id = 42", persisted); err != nil { t.Fatalf("set runtime ID: %v", err) }
+	persistedPath, persistedCount, err := createLegacyArtifactRuntimeIDMap(context.Background(), database, storageDir)
+	if err != nil { t.Fatalf("create persisted map: %v", err) }
+	if persistedCount != 1 { t.Fatalf("persisted mapped count = %d, want 1", persistedCount) }
+	persistedBytes, err := os.ReadFile(persistedPath)
+	if err != nil { t.Fatalf("read persisted map: %v", err) }
+	if string(persistedBytes) != "reader.legacy\t"+persisted+"\n" { t.Fatalf("persisted map = %q, want UUID", persistedBytes) }
+	_ = os.Remove(persistedPath)
 }

@@ -36,3 +36,15 @@ func TestSandboxExtensionIDIsNotDerivedFromPackageName(t *testing.T) {
 		t.Fatalf("same APK package did not retain independent runtime IDs: %q / %q", firstID, secondID)
 	}
 }
+
+
+func TestRuntimeExtensionIdentityPrefersPersistedUUIDAndKeepsLegacyFallback(t *testing.T) {
+	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	extension := sqlcgen.Extension{ID: 42, PackageName: "eu.example.reader", RuntimeID: persisted}
+	if got := RuntimeExtensionBaseID(extension); got != persisted { t.Fatalf("runtime base = %q, want %q", got, persisted) }
+	if got := RuntimeExtensionIDForExtension(extension, 123); got != persisted+"@123" { t.Fatalf("runtime variant = %q, want UUID@123", got) }
+	extension.RuntimeID = ""
+	if got := RuntimeExtensionIDForExtension(extension, 123); got != "ext-42@123" { t.Fatalf("legacy fallback = %q, want ext-42@123", got) }
+	extension.RuntimeID = "not-a-uuid"
+	if got := RuntimeExtensionBaseID(extension); got != "" { t.Fatalf("invalid runtime ID should fail closed, got %q", got) }
+}

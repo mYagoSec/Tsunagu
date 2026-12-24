@@ -143,6 +143,13 @@ func TestExtensionIdentityUpsertsScopeRemoteAndSideloadRows(t *testing.T) {
 	runtimeA := extensionIdentityScalar[string](t, conn, "SELECT runtime_id FROM extensions WHERE id = ?", a.ID)
 	runtimeB := extensionIdentityScalar[string](t, conn, "SELECT runtime_id FROM extensions WHERE id = ?", b.ID)
 	if runtimeA == "" || runtimeB == "" || runtimeA == runtimeB { t.Fatalf("runtime IDs invalid or shared: A=%q B=%q", runtimeA, runtimeB) }
+	if a.RuntimeID != runtimeA || b.RuntimeID != runtimeB { t.Fatalf("upsert results not hydrated: A=%q/%q B=%q/%q", a.RuntimeID, runtimeA, b.RuntimeID, runtimeB) }
+	loadedA, err := q.GetExtension(ctx, a.ID)
+	if err != nil { t.Fatalf("get hydrated A: %v", err) }
+	if loadedA.RuntimeID != runtimeA { t.Fatalf("GetExtension runtime ID = %q, want %q", loadedA.RuntimeID, runtimeA) }
+	listed, err := q.ListExtensionsByRepository(ctx, 2)
+	if err != nil { t.Fatalf("list hydrated B: %v", err) }
+	if len(listed) != 1 || listed[0].RuntimeID != runtimeB { t.Fatalf("list runtime IDs = %#v, want %q", listed, runtimeB) }
 
 	aUpdated, err := q.UpsertExtension(ctx, extensionIdentityParams(1, "org.example.shared", "Reader-A-Updated", "2.0"))
 	if err != nil { t.Fatalf("refresh repository A: %v", err) }
@@ -166,6 +173,7 @@ func TestExtensionIdentityUpsertsScopeRemoteAndSideloadRows(t *testing.T) {
 		t.Fatalf("sideload reused a remote row: sideload=%d A=%d B=%d", sideloaded.ID, a.ID, b.ID)
 	}
 	sideloadRuntimeID := extensionIdentityScalar[string](t, conn, "SELECT runtime_id FROM extensions WHERE id = ?", sideloaded.ID)
+	if sideloaded.RuntimeID != sideloadRuntimeID { t.Fatalf("sideload runtime ID = %q, want %q", sideloaded.RuntimeID, sideloadRuntimeID) }
 	sideloadedUpdated, err := q.UpsertSideloadedExtension(ctx, sqlcgen.UpsertSideloadedExtensionParams{
 		RepositoryID: 3, PackageName: "org.example.shared", Name: "Reader-Local-Updated",
 		Version: "2.0-local", ContentType: "manga", Lang: "pt-br",

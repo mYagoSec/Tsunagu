@@ -32,3 +32,13 @@ func TestRuntimeExtensionBaseIDIgnoresVariant(t *testing.T) {
 		t.Fatalf("runtimeExtensionBaseID() = %q, want ext-42", got)
 	}
 }
+
+
+func TestRuntimeExtensionIDPrefersPersistedUUIDWithoutChangingGraphQLIDs(t *testing.T) {
+	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	ext := sqlcgen.Extension{ID: 42, RuntimeID: persisted, SourceID: 1234}
+	if got := runtimeExtensionBaseID(ext); got != persisted { t.Fatalf("runtime base = %q, want UUID", got) }
+	if got := runtimeExtensionID(ext); got != persisted+"@1234" { t.Fatalf("runtime variant = %q, want UUID@1234", got) }
+	if got := graphExtensionVariantID(ext, 1234); got != "42" { t.Fatalf("public preferred ID = %q, want 42", got) }
+	if got := graphExtensionVariantID(ext, 456); got != "42@456" { t.Fatalf("public variant ID = %q, want 42@456", got) }
+}

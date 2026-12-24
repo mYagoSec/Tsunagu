@@ -136,3 +136,54 @@ func TestExtensionLifecycleByIDTouchesOnlySelectedLocalRow(t *testing.T) {
 		t.Fatalf("runtime identity = %q, want ext-2", got)
 	}
 }
+
+
+func TestExtensionLifecycleUsesPersistedRuntimeIDWhenAvailable(t *testing.T) {
+	const persisted = "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	var secondVersionRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reader-v1.apk": _, _ = w.Write([]byte("reader-v1"))
+		case "/reader-v2.apk": secondVersionRequests++; _, _ = w.Write([]byte("reader-v2"))
+		default: http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	conn, err := db.Open(filepath.Join(root, "extensions-runtime.db"))
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+	repoURL := "https://runtime.example/index.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil { t.Fatal(err) }
+	if _, err := conn.ExecContext(ctx, "INSERT INTO repositories (id, index_url, name, repository_key) VALUES (1, ?, 'Runtime IDs', ?)", repoURL, repoKey); err != nil { t.Fatal(err) }
+	if _, err := conn.ExecContext(ctx, "ALTER TABLE extensions ADD COLUMN runtime_id TEXT"); err != nil { t.Fatalf("add runtime_id column: %v", err) }
+	if _, err := conn.ExecContext(ctx, "CREATE UNIQUE INDEX idx_extensions_runtime_id_test ON extensions(runtime_id)"); err != nil { t.Fatalf("add runtime_id unique index: %v", err) }
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extensions (repository_id, package_name, name, version, content_type, lang, apk_url, runtime_id)
+		VALUES (1, 'eu.example.reader', 'Reader', '1.0', 'manga', 'en', ?, ?)
+	`, server.URL+"/reader-v1.apk", persisted); err != nil { t.Fatalf("insert runtime extension: %v", err) }
+
+	q := sqlcgen.New(conn)
+	ext, err := q.GetExtension(ctx, 1)
+	if err != nil { t.Fatalf("get hydrated runtime extension: %v", err) }
+	if ext.RuntimeID != persisted { t.Fatalf("hydrated runtime ID = %q, want %q", ext.RuntimeID, persisted) }
+	s := New(conn, q, filepath.Join(root, "cache"), filepath.Join(root, "media"))
+	installed, err := s.InstallExtensionByID(ctx, ext.ID)
+	if err != nil { t.Fatalf("install runtime extension: %v", err) }
+	if installed.RuntimeID != persisted { t.Fatalf("install changed runtime ID: %q", installed.RuntimeID) }
+	if got, want := filepath.Base(installed.JarPath.String), persisted+"-1.0.apk"; got != want { t.Fatalf("runtime artifact filename = %q, want %q", got, want) }
+
+	if _, err := conn.ExecContext(ctx, "UPDATE extensions SET version = '2.0', apk_url = ? WHERE id = 1", server.URL+"/reader-v2.apk"); err != nil { t.Fatal(err) }
+	updated, err := s.UpdateExtensionByID(ctx, 1)
+	if err != nil { t.Fatalf("update runtime extension: %v", err) }
+	if updated.RuntimeID != persisted { t.Fatalf("update changed runtime ID: %q", updated.RuntimeID) }
+	if got, want := filepath.Base(updated.JarPath.String), persisted+"-2.0.apk"; got != want { t.Fatalf("updated artifact filename = %q, want %q", got, want) }
+	if secondVersionRequests != 1 { t.Fatalf("second version downloaded %d times, want 1", secondVersionRequests) }
+
+	uninstalled, err := s.UninstallExtensionByID(ctx, 1)
+	if err != nil { t.Fatalf("uninstall runtime extension: %v", err) }
+	if uninstalled.RuntimeID != persisted { t.Fatalf("uninstall lost runtime ID: %q", uninstalled.RuntimeID) }
+	if _, err := os.Stat(updated.JarPath.String); !os.IsNotExist(err) { t.Fatalf("persisted-ID artifact should be removed; stat error=%v", err) }
+}
