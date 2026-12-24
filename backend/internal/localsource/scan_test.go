@@ -143,12 +143,22 @@ func TestScanCBZRescanIsIdempotent(t *testing.T) {
 	if first.TitlesChecked != 1 || first.TitlesSkippedUnchanged != 0 || first.ChapterEntriesChecked != 1 {
 		t.Fatalf("first scan counters = %+v, want one checked title and one chapter entry without skips", first)
 	}
+	if first.IngestDuration < first.TitleStampDuration+first.ChapterIngestDuration {
+		t.Fatalf("first scan phase totals overlap incorrectly: %+v", first)
+	}
+	if first.ChapterIngestDuration < first.TransactionBeginDuration+first.TransactionBodyDuration+first.TransactionCommitDuration {
+		t.Fatalf("chapter transaction phases exceed chapter ingestion: %+v", first)
+	}
 	res, err := s.Scan(ctx)
 	if err != nil {
 		t.Fatalf("second scan: %v", err)
 	}
 	if res.TitlesChecked != 1 || res.TitlesSkippedUnchanged != 1 || res.ChapterEntriesChecked != 1 {
 		t.Fatalf("second scan counters = %+v, want one unchanged title and one chapter entry", res)
+	}
+	if res.ChapterIngestDuration != 0 || res.TransactionBeginDuration != 0 ||
+		res.TransactionBodyDuration != 0 || res.TransactionCommitDuration != 0 {
+		t.Fatalf("unchanged scan performed chapter writes: %+v", res)
 	}
 	if res.ChaptersAdded != 0 {
 		t.Errorf("second scan ChaptersAdded = %d, want 0 (already exists)", res.ChaptersAdded)

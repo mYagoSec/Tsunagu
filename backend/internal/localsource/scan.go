@@ -42,19 +42,33 @@ func (s *Scanner) SetEnricher(e Enricher) { s.enricher = e }
 
 func (s *Scanner) SetDB(db *sql.DB) { s.db = db }
 
-func (s *Scanner) inTx(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
+func (s *Scanner) inTx(ctx context.Context, res *Result, fn func(*sqlcgen.Queries) error) error {
 	if s.db == nil {
-		return fn(s.q)
+		bodyStarted := time.Now()
+		err := fn(s.q)
+		res.TransactionBodyDuration += time.Since(bodyStarted)
+		return err
 	}
+
+	beginStarted := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
+	res.TransactionBeginDuration += time.Since(beginStarted)
 	if err != nil {
 		return err
 	}
-	if err := fn(s.q.WithTx(tx)); err != nil {
+
+	bodyStarted := time.Now()
+	err = fn(s.q.WithTx(tx))
+	res.TransactionBodyDuration += time.Since(bodyStarted)
+	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+
+	commitStarted := time.Now()
+	err = tx.Commit()
+	res.TransactionCommitDuration += time.Since(commitStarted)
+	return err
 }
 
 // chapterWriter writes one local title's chapter rows.
@@ -88,6 +102,15 @@ type Result struct {
 	TitlesChecked          int `json:"titlesChecked"`
 	TitlesSkippedUnchanged int `json:"titlesSkippedUnchanged"`
 	ChapterEntriesChecked  int `json:"chapterEntriesChecked"`
+
+	// Diagnostic phase timings are internal and intentionally excluded from JSON.
+	IngestDuration            time.Duration `json:"-"`
+	PruneDuration             time.Duration `json:"-"`
+	TitleStampDuration        time.Duration `json:"-"`
+	ChapterIngestDuration     time.Duration `json:"-"`
+	TransactionBeginDuration  time.Duration `json:"-"`
+	TransactionBodyDuration   time.Duration `json:"-"`
+	TransactionCommitDuration time.Duration `json:"-"`
 }
 
 var dirKind = map[string]string{
@@ -137,11 +160,15 @@ func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
 		if err != nil {
 			status = "error"
 		}
-		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d",
+		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d ingest_ms=%d prune_ms=%d title_stamp_ms=%d chapter_ingest_ms=%d tx_begin_ms=%d tx_body_ms=%d tx_commit_ms=%d",
 			status, elapsed.Milliseconds(), res.TitlesChecked, res.TitlesSkippedUnchanged,
-			res.ChapterEntriesChecked, res.MediaTouched, res.ChaptersAdded, res.FilesLinked, res.RowsPruned)
+			res.ChapterEntriesChecked, res.MediaTouched, res.ChaptersAdded, res.FilesLinked, res.RowsPruned,
+			res.IngestDuration.Milliseconds(), res.PruneDuration.Milliseconds(), res.TitleStampDuration.Milliseconds(),
+			res.ChapterIngestDuration.Milliseconds(), res.TransactionBeginDuration.Milliseconds(),
+			res.TransactionBodyDuration.Milliseconds(), res.TransactionCommitDuration.Milliseconds())
 	}()
 
+	ingestStarted := time.Now()
 	root := s.LocalDir()
 	if fi, err := os.Stat(root); err == nil && fi.IsDir() {
 		kinds, _ := os.ReadDir(root)
@@ -155,12 +182,16 @@ func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
 				continue
 			}
 			if err := s.ingestKind(ctx, filepath.Join(root, kd.Name()), kd.Name(), ct, &res); err != nil {
+				res.IngestDuration = time.Since(ingestStarted)
 				return res, err
 			}
 		}
 	}
+	res.IngestDuration = time.Since(ingestStarted)
 
+	pruneStarted := time.Now()
 	pruned, err := s.prune(ctx)
+	res.PruneDuration = time.Since(pruneStarted)
 	if err != nil {
 		return res, err
 	}
@@ -221,7 +252,9 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		sort.Sort(naturalSort(names))
 		res.ChapterEntriesChecked += len(names)
 
+		stampStarted := time.Now()
 		stamp := titleStamp(titleDir, names)
+		res.TitleStampDuration += time.Since(stampStarted)
 		if prev, err := s.q.GetLocalTitleStamp(ctx, titleDir); err == nil && stamp != "" && prev == stamp {
 			res.TitlesSkippedUnchanged++
 			continue
@@ -236,7 +269,8 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 			)
 			ext := strings.ToLower(filepath.Ext(chapName))
 			// One transaction per chapter: a bad file rolls back only itself and the scan goes on.
-			err = s.inTx(ctx, func(q *sqlcgen.Queries) error {
+			chapterStarted := time.Now()
+			err = s.inTx(ctx, res, func(q *sqlcgen.Queries) error {
 				w := chapterWriter{q: q, mediaID: media.ID, sourceID: src.ID, externalID: externalID}
 				var err error
 				switch {
@@ -252,6 +286,7 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 				}
 				return err
 			})
+			res.ChapterIngestDuration += time.Since(chapterStarted)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
