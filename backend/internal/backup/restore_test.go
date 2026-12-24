@@ -269,7 +269,6 @@ func TestFailedRestoreKeepsTheDatabase(t *testing.T) {
 	}
 }
 
-
 func TestRestoreReusesCanonicalRepositoryIdentityInsteadOfURLLiteral(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -368,7 +367,6 @@ func TestRestoreReusesCanonicalRepositoryIdentityInsteadOfURLLiteral(t *testing.
 	}
 }
 
-
 func scopedRestoreDatabase(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	db, err := tdb.OpenRaw(path)
@@ -413,6 +411,45 @@ func scopedRestoreDatabase(t *testing.T, path string) *sql.DB {
 			base_url TEXT NOT NULL DEFAULT '',
 			UNIQUE(repository_id, package_name)
 		)`,
+		`CREATE TABLE extension_source_variants (
+			repository_key TEXT,
+			package_name TEXT NOT NULL,
+			source_id INTEGER NOT NULL,
+			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+			name TEXT NOT NULL DEFAULT '',
+			lang TEXT NOT NULL DEFAULT 'all',
+			icon_url TEXT,
+			content_type TEXT NOT NULL DEFAULT 'manga',
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			base_url TEXT NOT NULL DEFAULT '',
+			is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			available BOOLEAN NOT NULL DEFAULT TRUE,
+			PRIMARY KEY(repository_key, package_name, source_id)
+		)`,
+		`CREATE TRIGGER extension_source_default_insert_v2
+		AFTER INSERT ON extensions
+		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		BEGIN
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+				 content_type, supports_latest, base_url, is_preferred, available)
+			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
+				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
+			FROM repositories r
+			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
+			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
+				extension_id = excluded.extension_id,
+				name = excluded.name,
+				lang = excluded.lang,
+				icon_url = excluded.icon_url,
+				content_type = excluded.content_type,
+				supports_latest = excluded.supports_latest,
+				base_url = excluded.base_url,
+				is_preferred = TRUE,
+				available = TRUE,
+				updated_at = CURRENT_TIMESTAMP;
+		END;`,
 		`CREATE TABLE media (
 			id INTEGER PRIMARY KEY,
 			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
@@ -467,8 +504,13 @@ func TestRestoreCompositeIdentityPreservesDeviceExtensionsAndRegeneratesImported
 	mustExec(t, backupDB, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, source_id)
 		VALUES
-		(10, ?, 1, 'org.example.shared', 'Shared A', '1', 'manga', 'en', 'a.apk', 'C:\\PC\\a.jar', TRUE, 0),
-		(11, ?, 2, 'org.example.shared', 'Shared B', '1', 'manga', 'en', 'b.apk', 'C:\\PC\\b.jar', TRUE, 0)`, backupRuntimeA, backupRuntimeB)
+		(10, ?, 1, 'org.example.shared', 'Shared A', '1', 'manga', 'en', 'a.apk', 'C:\\PC\\a.jar', TRUE, 777),
+		(11, ?, 2, 'org.example.shared', 'Shared B', '1', 'manga', 'en', 'b.apk', 'C:\\PC\\b.jar', TRUE, 777)`, backupRuntimeA, backupRuntimeB)
+	mustExec(t, backupDB, `INSERT INTO extension_source_variants
+		(repository_key, package_name, source_id, extension_id, name, lang, content_type, supports_latest, base_url)
+		VALUES
+		(?, 'org.example.shared', 888, 10, 'Shared A Portuguese', 'pt-BR', 'manga', TRUE, 'https://repo-a.example/pt'),
+		(?, 'org.example.shared', 888, 11, 'Shared B English', 'en', 'manga', FALSE, 'https://repo-b.example/en')`, keyA, keyB)
 	mustExec(t, backupDB, `INSERT INTO media (id, extension_id, external_id, content_type, title, cover_local_path)
 		VALUES (100, 10, '/a', 'manga', 'Title from A', 'C:\\PC\\a.jpg'),
 		       (101, 11, '/b', 'manga', 'Title from B', 'C:\\PC\\b.jpg')`)
@@ -480,7 +522,7 @@ func TestRestoreCompositeIdentityPreservesDeviceExtensionsAndRegeneratesImported
 	// The receiving device already has that same package from an unrelated repository.
 	mustExec(t, phoneDB, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, jar_path, installed, source_id)
-		VALUES (7, ?, 5, 'org.example.shared', 'Phone Shared', '2', 'manga', 'en', 'phone.apk', '/phone/shared.jar', TRUE, 0)`, phoneRuntime)
+		VALUES (7, ?, 5, 'org.example.shared', 'Phone Shared', '2', 'manga', 'en', 'phone.apk', '/phone/shared.jar', TRUE, 777)`, phoneRuntime)
 	mustExec(t, phoneDB, `INSERT INTO media (id, extension_id, external_id, content_type, title)
 		VALUES (1, 7, '/old', 'manga', 'Old phone title')`)
 	mustExec(t, phoneDB, `INSERT INTO app_settings (key, value) VALUES
@@ -494,6 +536,59 @@ func TestRestoreCompositeIdentityPreservesDeviceExtensionsAndRegeneratesImported
 		t.Fatalf("adopt composite-identity backup: %v", err)
 	}
 
+	// Default variants are relinked to the exact local extension row. Non-default
+	// snapshot variants retain their repository provenance until that extension is
+	// installed and its runtime publishes the variant again.
+	for _, test := range []struct {
+		key  string
+		name string
+	}{
+		{key: keyA, name: "Shared A"},
+		{key: keyB, name: "Shared B"},
+		{key: phoneKey, name: "Phone Shared"},
+	} {
+		var extensionID, variantExtensionID int64
+		if err := backupDB.QueryRowContext(ctx, `
+			SELECT id FROM extensions e
+			JOIN repositories r ON r.id = e.repository_id
+			WHERE r.repository_key = ? AND e.package_name = 'org.example.shared'
+		`, test.key).Scan(&extensionID); err != nil {
+			t.Fatalf("%s extension row: %v", test.name, err)
+		}
+		if err := backupDB.QueryRowContext(ctx, `
+			SELECT extension_id FROM extension_source_variants
+			WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 777
+		`, test.key).Scan(&variantExtensionID); err != nil {
+			t.Fatalf("%s default variant: %v", test.name, err)
+		}
+		if variantExtensionID != extensionID {
+			t.Errorf("%s default variant owner = %d, want local extension %d", test.name, variantExtensionID, extensionID)
+		}
+	}
+	for _, test := range []struct {
+		key  string
+		lang string
+		url  string
+	}{
+		{key: keyA, lang: "pt-BR", url: "https://repo-a.example/pt"},
+		{key: keyB, lang: "en", url: "https://repo-b.example/en"},
+	} {
+		var gotKey, lang, baseURL string
+		var extensionID sql.NullInt64
+		if err := backupDB.QueryRowContext(ctx, `
+			SELECT repository_key, extension_id, lang, base_url
+			FROM extension_source_variants
+			WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 888
+		`, test.key).Scan(&gotKey, &extensionID, &lang, &baseURL); err != nil {
+			t.Fatalf("supplemental variant for %s: %v", test.key, err)
+		}
+		if gotKey != test.key || extensionID.Valid || lang != test.lang || baseURL != test.url {
+			t.Errorf("supplemental variant was mis-scoped or prematurely linked: key=%q extension=%+v lang=%q base=%q", gotKey, extensionID, lang, baseURL)
+		}
+	}
+	if count := scalar[int](t, backupDB, `SELECT COUNT(*) FROM extension_source_variants`); count != 5 {
+		t.Errorf("restored source variant count = %d, want 3 default owners + 2 retained variants", count)
+	}
 	// The PC's two extensions are imported independently and each title resolves to its own repository.
 	for _, test := range []struct {
 		title string
