@@ -62,6 +62,9 @@ type SupervisedClient struct {
 	boot       *start // the start in progress, shared by every caller waiting on it
 
 	stopReaper chan struct{}
+
+	extensionLoadResolver ExtensionLoadResolver
+	extensionLoaded       ExtensionLoadedObserver
 }
 
 // start is one attempt to bring the sandbox up; done closes when it ends.
@@ -72,6 +75,8 @@ type start struct {
 }
 
 type SupervisedConfig struct {
+	ExtensionLoadResolver ExtensionLoadResolver
+	ExtensionLoaded       ExtensionLoadedObserver
 	JarPath               string
 	Port                  int
 	ExtensionsDir         string
@@ -103,6 +108,8 @@ func NewSupervised(cfg SupervisedConfig) *SupervisedClient {
 		idleTimeout:       cfg.IdleTimeout,
 		heapMB:            cfg.HeapMB,
 		flaresolverrURLFn: cfg.FlareSolverrURLFunc,
+		extensionLoadResolver: cfg.ExtensionLoadResolver,
+		extensionLoaded:       cfg.ExtensionLoaded,
 		readyTimeout:      defaultReadyTimeout,
 		life:              life,
 		stopLife:          stopLife,
@@ -171,6 +178,7 @@ func (sc *SupervisedClient) runStart(b *start) {
 	if sc.boot == b {
 		sc.boot = nil
 		if err == nil {
+			client.setExtensionLoadHooks(sc.extensionLoadResolver, sc.extensionLoaded)
 			sc.client = client
 			sc.adopted = adopted
 			clearPageLists()

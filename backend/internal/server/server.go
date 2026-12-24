@@ -32,6 +32,7 @@ import (
 	"tsunagu/backend/internal/metadata"
 	"tsunagu/backend/internal/mokusync"
 	"tsunagu/backend/internal/sandbox"
+	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	"tsunagu/backend/internal/streamresolve"
 	"tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/titles"
@@ -270,6 +271,49 @@ func Start(opts Options) (*Server, error) {
 	}
 
 	supervised := sandbox.NewSupervised(sandbox.SupervisedConfig{
+		ExtensionLoadResolver: func(ctx context.Context, requestedID string) (string, *sandboxv1.ExtensionToLoad, error) {
+			ext, lookupErr := q.GetExtensionByRuntimeID(ctx, requestedID)
+			if errors.Is(lookupErr, sql.ErrNoRows) || errors.Is(lookupErr, sqlcgen.ErrExtensionRuntimeIDInvalid) {
+				ext, lookupErr = sync.ResolveUniqueExtensionByPackageName(ctx, conn, q, requestedID)
+			}
+			if lookupErr != nil {
+				return "", nil, lookupErr
+			}
+			if !ext.Installed {
+				return "", nil, fmt.Errorf("extension %q is not installed", requestedID)
+			}
+			runtimeID := sync.RuntimeExtensionBaseID(ext)
+			if runtimeID == "" {
+				return "", nil, fmt.Errorf("extension %q has no valid local runtime ID", requestedID)
+			}
+			if !ext.JarPath.Valid || strings.TrimSpace(ext.JarPath.String) == "" {
+				// Sideloads already indexed from the sandbox extensions directory
+				// remain lazily loadable by the JVM registry itself.
+				return runtimeID, nil, nil
+			}
+			return runtimeID, &sandboxv1.ExtensionToLoad{
+				ExtensionId: runtimeID,
+				JarPath:     ext.JarPath.String,
+				ContentType: sandbox.ContentTypeToProto(ext.ContentType),
+				Lang:        ext.Lang,
+			}, nil
+		},
+		ExtensionLoaded: func(ctx context.Context, runtimeID string, loaded *sandboxv1.ExtensionList) {
+			ext, lookupErr := q.GetExtensionByRuntimeID(ctx, runtimeID)
+			if lookupErr != nil {
+				log.Printf("extension first-use metadata %s: lookup failed: %v", runtimeID, lookupErr)
+				return
+			}
+			variants := make([]*sandboxv1.Extension, 0, len(loaded.GetExtensions()))
+			for _, variant := range loaded.GetExtensions() {
+				if variant != nil && variant.GetId() == runtimeID && variant.GetSourceId() != 0 {
+					variants = append(variants, variant)
+				}
+			}
+			if len(variants) > 0 {
+				syncer.PersistExtensionVariants(ctx, ext, variants)
+			}
+		},
 		JarPath:       cfg.SandboxJarPath,
 		Port:          cfg.SandboxPort,
 		ExtensionsDir: cfg.SandboxExtDir,
@@ -449,44 +493,7 @@ func Start(opts Options) (*Server, error) {
 		Md: metadataMgr, Sr: streamResolver, Q: q, DB: conn, Fs: fsMgr, Cfg: store, Cf: cfMgr, Am: authMgr, Ms: syncEngine, Wu: webUI, Sv: serving,
 		MediaDir: absMediaDir, Name: Name, Version: opts.Version, BuildTime: opts.BuildTime,
 	}
-	// Reserve the startup batch before HTTP starts accepting requests. The
-	// InstalledExtensions query can then return persisted catalog data without
-	// issuing a duplicate LoadExtensions RPC while this batch is in progress.
-	startupListStarted := time.Now()
-	log.Printf("startup: listing installed extensions")
-	installedForReload, reloadListErr := syncer.ListInstalledExtensions(life)
-	logStartupExtensionPerf("list_installed", startupListStarted, reloadListErr)
-	log.Printf("startup: installed extension list ready (%d entries)", len(installedForReload))
-	var startupExtensionIDs []int64
-	if reloadListErr != nil {
-		log.Printf("warning: could not list installed extensions for startup reload: %v", reloadListErr)
-	} else {
-		for _, ext := range installedForReload {
-			if ext.JarPath.Valid && ext.JarPath.String != "" {
-				startupExtensionIDs = append(startupExtensionIDs, ext.ID)
-			}
-		}
-		graphResolver.MarkExtensionVariantsAttempted(startupExtensionIDs)
-	}
 	registerGraphQL(mux, graphResolver)
-	if reloadListErr == nil && len(startupExtensionIDs) > 0 {
-		s.goBG(func() {
-			ctx, cancel := context.WithTimeout(life, 3*time.Minute)
-			defer cancel()
-			start := time.Now()
-			reloadErr := reloadInstalledExtensions(ctx, syncer, supervised, installedForReload)
-			logStartupExtensionPerf("total", start, reloadErr)
-			if reloadErr != nil {
-				graphResolver.ClearExtensionVariantsAttempted(startupExtensionIDs)
-				log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", reloadErr, time.Since(start).Round(time.Second))
-			} else {
-				if graphResolver.Ms != nil {
-					graphResolver.Ms.ExtensionsChanged()
-				}
-				log.Printf("reloaded installed extensions in %s", time.Since(start).Round(time.Second))
-			}
-		})
-	}
 
 	s.http = &http.Server{
 		Addr: cfg.HTTPAddr,
