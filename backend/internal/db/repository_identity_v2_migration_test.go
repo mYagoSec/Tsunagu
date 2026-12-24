@@ -42,7 +42,8 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(2, 'Unknown import', '/unknown-title', 'manga', 'Unknown provenance'),
 		(3, 'Moved from remote', '/moved-title', 'manga', 'Moved extension'),
 		(4, 'Local sideload', '/local-title', 'manga', 'Sideload title'),
-		(7, 'Mismatched source package', '/mismatched-title', 'manga', 'Mismatched provenance')`)
+		(7, 'Mismatched source package', '/mismatched-title', 'manga', 'Mismatched provenance'),
+		(14, 'Detached shared source', '/orphan-entry', 'manga', 'Detached shared source')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
 	VALUES
@@ -50,7 +51,8 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		(101, 2, 'extension', NULL, 'Unknown import', 'org.example.orphan', '/unknown-title', 'Unknown provenance', 0, 303),
 		(102, 3, 'extension', 12, 'Moved from remote', 'org.example.moved', '/moved-title', 'Moved extension', 0, 404),
 		(103, 4, 'extension', 13, 'Local sideload', 'org.example.local', '/local-title', 'Sideload title', 0, 505),
-		(104, 7, 'extension', 10, 'Shared A', 'org.example.foreign', '/mismatched-title', 'Mismatched provenance', 0, 999)`)
+		(104, 7, 'extension', 10, 'Shared A', 'org.example.foreign', '/mismatched-title', 'Mismatched provenance', 0, 999),
+		(105, 14, 'extension', NULL, 'Detached shared source', 'org.example.shared', '/orphan-entry', 'Detached shared source', 0, 303)`)
 	mustExec(t, conn, `INSERT INTO chapters (id, media_id, source_id, external_id, number)
 		VALUES (1000, 1, 100, '/chapter-1', 1), (1001, 3, 102, '/chapter-2', 2)`)
 	mustExec(t, conn, `INSERT INTO reading_progress (id, media_id, chapter_id, progress, completed)
@@ -186,6 +188,9 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		"ALTER TABLE extension_source_variants_new RENAME TO extension_source_variants;",
 		"CREATE INDEX idx_extension_source_variants_extension ON extension_source_variants(extension_id);",
 		"CREATE INDEX idx_extension_source_variants_source_id ON extension_source_variants(source_id);",
+		`CREATE UNIQUE INDEX idx_extension_source_variants_unknown_identity
+			ON extension_source_variants(package_name, source_id)
+			WHERE repository_key IS NULL;`,
 		"ALTER TABLE media_sources ADD COLUMN repository_key TEXT;",
 		"ALTER TABLE media_sources ADD COLUMN repository_name TEXT;",
 		`UPDATE media_sources
@@ -214,6 +219,9 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		`CREATE UNIQUE INDEX idx_media_sources_repository_identity
 			ON media_sources(repository_key, package_name, COALESCE(legacy_source_id, 0), external_id)
 			WHERE kind = 'extension' AND repository_key IS NOT NULL AND package_name != '';`,
+		`CREATE UNIQUE INDEX idx_media_sources_unknown_identity
+			ON media_sources(package_name, COALESCE(legacy_source_id, 0), external_id)
+			WHERE kind = 'extension' AND repository_key IS NULL AND package_name != '';`,
 		`CREATE TRIGGER extension_source_variant_relink_insert_v2
 		AFTER INSERT ON extension_source_variants
 		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.repository_key IS NOT NULL
@@ -378,16 +386,39 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Errorf("source with a mismatched extension package received provenance %q", got.String)
 	}
 
+	if trigger := scalar[int](t, conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'title_sources_relink'"); trigger != 0 {
+		t.Fatalf("legacy package-only relink trigger survived the rebuild: %d", trigger)
+	}
+	if _, err := conn.Exec(`INSERT INTO extension_source_variants
+		(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (NULL, 'org.example.orphan', 303, NULL, 'Duplicate orphan', 'pt-BR', 'manga', FALSE)`); err == nil {
+		t.Fatal("unknown-provenance source variant accepted a duplicate package/source identity")
+	}
+
 	// Repository-aware triggers must keep identical package/source pairs isolated.
 	mustExec(t, conn, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (20, '00000000-0000-4000-8000-000000000020', 2,
 		        'org.example.shared', 'Shared B', '1', 'manga', 'pt-BR', 'https://repo-b.example/shared.apk', 101)`)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); got.Valid {
+		t.Fatalf("legacy package-only relink attached an unprovenanced source to repository B: %+v", got)
+	}
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 105"); got.Valid {
+		t.Fatalf("ambiguous source received guessed repository provenance: %q", got.String)
+	}
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (5, 'Shared B', '/same-title', 'manga', 'Shared title B')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
 		VALUES (105, 5, 'extension', 20, 'Shared B', 'org.example.shared', '/same-title', 'Shared title B', 0, 101, ?, 'Repository B')`, wantB)
+
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); got.Valid {
+		t.Fatalf("ambiguous detached source was linked to repository B: %+v", got)
+	}
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES (15, 'Duplicate orphan identity', '/orphan-entry', 'manga', 'Duplicate orphan identity')`)
+	if _, err := conn.Exec(`INSERT INTO media_sources (media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name) VALUES (15, 'extension', 'Duplicate orphan identity', 'org.example.shared', '/orphan-entry', 'Duplicate', 0, 303, NULL, NULL)`); err == nil {
+		t.Fatal("unknown-provenance media source accepted a duplicate package/source/external identity")
+	}
 
 	// NULL legacy_source_id is an unknown source ID, not a wildcard or a match on packageName alone.
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES
@@ -407,6 +438,13 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		VALUES (11, 'extension', 'Duplicate Shared A', 'org.example.shared', '/unknown-source-id', 'Duplicate', 0, NULL, ?, 'Repository A')`, wantA); err == nil {
 		t.Fatal("same repository accepted duplicate source identity when legacy_source_id is NULL")
 	}
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES (16, 'Unknown repository source', '/unknown-repo-source', 'manga', 'Unknown repository source')`)
+	mustExec(t, conn, `INSERT INTO media_sources (media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id) VALUES (16, 'extension', 'Unknown repository source', 'org.example.unknown', '/unknown-repo-source', 'Unknown', 0, NULL)`)
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title) VALUES (17, 'Duplicate unknown repository source', '/unknown-repo-source', 'manga', 'Duplicate unknown repository source')`)
+	if _, err := conn.Exec(`INSERT INTO media_sources (media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id) VALUES (17, 'extension', 'Duplicate unknown repository source', 'org.example.unknown', '/unknown-repo-source', 'Duplicate', 0, NULL)`); err == nil {
+		t.Fatal("unknown repository key lost uniqueness for NULL legacy_source_id")
+	}
+
 	// Updating a variant must only relink the exact numeric source ID; NULL stays unknown.
 	mustExec(t, conn, `UPDATE extension_source_variants SET available = FALSE
 		WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 101`, wantA)
