@@ -253,11 +253,26 @@ func Start(opts Options) (*Server, error) {
 		// No fallback to the configured port: it could dial an unrelated listener.
 		sandboxAddr = opts.SandboxAddr
 	}
+	legacyArtifactMapPath := ""
+	if !opts.ExternalSandbox {
+		mapStarted := time.Now()
+		path, mapped, mapErr := createLegacyArtifactRuntimeIDMap(life, conn, cfg.SandboxStorageDir)
+		logStartupExtensionPerf("legacy_artifact_map", mapStarted, mapErr)
+		if mapErr != nil {
+			log.Printf("warning: could not prepare legacy extension artifact map; ambiguous legacy files will remain untouched: %v", mapErr)
+		} else if path != "" {
+			legacyArtifactMapPath = path
+			s.cleanups = append(s.cleanups, func() { _ = os.Remove(path) })
+			log.Printf("startup: prepared legacy artifact identity map (%d unique installed packages)", mapped)
+		}
+	}
+
 	supervised := sandbox.NewSupervised(sandbox.SupervisedConfig{
 		JarPath:       cfg.SandboxJarPath,
 		Port:          cfg.SandboxPort,
 		ExtensionsDir: cfg.SandboxExtDir,
 		StorageDir:    cfg.SandboxStorageDir,
+		LegacyArtifactMapPath: legacyArtifactMapPath,
 		NovelEnabled:  cfg.NovelEnabled,
 		Addr:          sandboxAddr,
 		Token:         opts.SandboxToken,

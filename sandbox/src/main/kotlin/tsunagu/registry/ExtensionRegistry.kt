@@ -53,6 +53,7 @@ internal fun closeLoadedExtension(extension: LoadedExtension) {
 class ExtensionRegistry(
     private val extensionsDir: File,
     private val novelEnabled: Boolean = false,
+    private val legacyRuntimeIdsByPackage: Map<String, String> = emptyMap(),
 ) {
     private val extensions = ConcurrentHashMap<String, LoadedExtension>()
     private val pendingFiles = ConcurrentHashMap<String, File>()
@@ -191,9 +192,23 @@ class ExtensionRegistry(
 
     internal fun loadAll() {
         val totalStarted = System.nanoTime()
+        val reconciliationStarted = System.nanoTime()
+        val legacyArtifacts = extensionsDir.listFiles { file ->
+            file.isFile && (
+                file.extension == "apk" || file.extension == "jar" ||
+                    (novelEnabled && file.extension == "js")
+                )
+        }.orEmpty()
+        val reconciliation = reconcileLegacyArtifactFiles(legacyArtifacts)
+        println(
+            "sandbox_registry_perf stage=legacy_identity_reconcile duration_ms=${(System.nanoTime() - reconciliationStarted) / 1_000_000} " +
+                "candidates=${reconciliation.candidates} migrated=${reconciliation.migrated} " +
+                "ambiguous=${reconciliation.ambiguous} collisions=${reconciliation.collisions} failures=${reconciliation.failures}",
+        )
+
         val listingStarted = System.nanoTime()
         val packaged = extensionsDir.listFiles { file ->
-            file.extension == "apk" || file.extension == "jar"
+            file.isFile && (file.extension == "apk" || file.extension == "jar")
         }.orEmpty()
         println(
             "sandbox_registry_perf stage=list_files duration_ms=${(System.nanoTime() - listingStarted) / 1_000_000} files=${packaged.size}",
@@ -228,10 +243,9 @@ class ExtensionRegistry(
         var indexedNovel = 0
         if (novelEnabled) {
             val novelStarted = System.nanoTime()
-            val novelFiles = extensionsDir.listFiles { file -> file.extension == "js" }.orEmpty()
+            val novelFiles = extensionsDir.listFiles { file -> file.isFile && file.extension == "js" }.orEmpty()
             novelFiles.forEach { file ->
-                val named = renameSideload(file)
-                pendingFiles[named.nameWithoutExtension] = named
+                pendingFiles[file.nameWithoutExtension] = file
                 indexedNovel++
             }
             println(
@@ -244,29 +258,91 @@ class ExtensionRegistry(
         )
     }
 
-    // Migrate legacy sideload-<nanos>.js names when the declared ID is free.
-    // If it collides with a runtime-ID artifact, preserve the legacy file under
-    // its unique filename instead of deleting either extension.
-    private fun renameSideload(file: File): File {
-        if (!file.name.startsWith("sideload-")) return file
-        return runCatching {
-            val target = targetFile(extensionPackageName(file), "js")
-            if (target.exists()) {
-                println("Keeping legacy sideloaded plugin ${file.name}: runtime artifact ${target.name} already exists")
-                return@runCatching file
-            }
-            try {
-                Files.move(file.toPath(), target.toPath())
-                target
-            } catch (_: FileAlreadyExistsException) {
-                // Do not overwrite or discard an artifact created during migration.
-                println("Keeping legacy sideloaded plugin ${file.name}: runtime artifact ${target.name} appeared during migration")
-                file
-            }
-        }.getOrElse {
-            println("FAILED to rename sideloaded plugin $file: ${it.message}")
-            file
+    private data class LegacyReconciliationSummary(
+        val candidates: Int,
+        val migrated: Int,
+        val ambiguous: Int,
+        val collisions: Int,
+        val failures: Int,
+    )
+
+    // A legacy artifact is assigned a local runtime ID only when the backend supplied
+    // an exact, unique package-to-row mapping and the artifact itself confirms that package.
+    // Missing mappings and every collision remain on disk under their old names.
+    private fun reconcileLegacyArtifactFiles(files: List<File>): LegacyReconciliationSummary {
+        if (legacyRuntimeIdsByPackage.isEmpty()) {
+            return LegacyReconciliationSummary(0, 0, 0, 0, 0)
         }
+
+        val candidatesByPackage = linkedMapOf<String, MutableList<File>>()
+        files.forEach { file ->
+            val packageName = when {
+                file.extension == "js" && file.name.startsWith("sideload-") ->
+                    runCatching { extensionPackageName(file) }.getOrNull()
+
+                legacyRuntimeIdsByPackage.containsKey(file.nameWithoutExtension) ->
+                    runCatching { extensionPackageName(file) }
+                        .getOrNull()
+                        ?.takeIf { it == file.nameWithoutExtension }
+
+                else -> null
+            } ?: return@forEach
+
+            if (legacyRuntimeIdsByPackage.containsKey(packageName)) {
+                candidatesByPackage.getOrPut(packageName) { mutableListOf() }.add(file)
+            }
+        }
+
+        var migrated = 0
+        var ambiguous = 0
+        var collisions = 0
+        var failures = 0
+        candidatesByPackage.forEach { (packageName, candidates) ->
+            if (candidates.size != 1) {
+                ambiguous++
+                println(
+                    "Keeping legacy artifacts for $packageName: ${candidates.size} physical candidates make the mapping ambiguous",
+                )
+                return@forEach
+            }
+
+            val source = candidates.single()
+            val runtimeId = legacyRuntimeIdsByPackage[packageName] ?: return@forEach
+            val target = try {
+                targetFile(runtimeId, source.extension)
+            } catch (failure: Throwable) {
+                failures++
+                println("FAILED to map legacy artifact ${source.name}: ${failure.message}")
+                return@forEach
+            }
+
+            if (target.canonicalFile == source.canonicalFile) return@forEach
+            if (target.exists()) {
+                collisions++
+                println("Keeping legacy artifact ${source.name}: runtime target ${target.name} already exists")
+                return@forEach
+            }
+
+            try {
+                Files.move(source.toPath(), target.toPath())
+                migrated++
+                println("Migrated legacy artifact ${source.name} to runtime ID $runtimeId")
+            } catch (_: FileAlreadyExistsException) {
+                collisions++
+                println("Keeping legacy artifact ${source.name}: runtime target ${target.name} appeared during migration")
+            } catch (failure: Throwable) {
+                failures++
+                println("FAILED to migrate legacy artifact ${source.name}: ${failure.message}")
+            }
+        }
+
+        return LegacyReconciliationSummary(
+            candidates = candidatesByPackage.values.sumOf { it.size },
+            migrated = migrated,
+            ambiguous = ambiguous,
+            collisions = collisions,
+            failures = failures,
+        )
     }
 
     private fun load(file: File, runtimeId: String): LoadedExtension {

@@ -186,11 +186,17 @@ class ExtensionRegistryTest {
         val runtimeFile = File(extensionDirectory, "ext-7.js").apply { writeText("runtime-artifact") }
         val collidingLegacyFile = File(extensionDirectory, "sideload-100.js").apply { writeText("legacy-collision") }
         val migratableLegacyFile = File(extensionDirectory, "sideload-200.js").apply { writeText("legacy-free") }
-        val registry = ExtensionRegistry(extensionDirectory, novelEnabled = true).apply {
+        val unknownLegacyFile = File(extensionDirectory, "sideload-300.js").apply { writeText("legacy-unknown") }
+        val registry = ExtensionRegistry(
+            extensionDirectory,
+            novelEnabled = true,
+            legacyRuntimeIdsByPackage = mapOf("ext-7" to "ext-7", "legacy-plugin" to "ext-9"),
+        ).apply {
             extensionPackageName = { file ->
                 when (file.name) {
                     "sideload-100.js" -> "ext-7"
                     "sideload-200.js" -> "legacy-plugin"
+                    "sideload-300.js" -> "unknown-plugin"
                     else -> error("unexpected legacy fixture: ${file.name}")
                 }
             }
@@ -213,8 +219,10 @@ class ExtensionRegistryTest {
             assertEquals("runtime-artifact", runtimeFile.readText())
             assertTrue(collidingLegacyFile.isFile, "a colliding legacy file must not be deleted")
             assertEquals("legacy-collision", collidingLegacyFile.readText())
-            assertFalse(migratableLegacyFile.exists(), "a legacy file with a free target should still migrate")
-            assertEquals("legacy-free", File(extensionDirectory, "legacy-plugin.js").readText())
+            assertFalse(migratableLegacyFile.exists(), "a uniquely mapped legacy file should migrate")
+            assertEquals("legacy-free", File(extensionDirectory, "ext-9.js").readText())
+            assertTrue(unknownLegacyFile.isFile, "an artifact without a database mapping must remain under its legacy name")
+            assertEquals("legacy-unknown", unknownLegacyFile.readText())
 
             fun marker(runtimeId: String): String {
                 val lease = assertNotNull(registry.acquire(runtimeId), "runtime $runtimeId should remain independently loadable")
@@ -223,7 +231,125 @@ class ExtensionRegistryTest {
 
             assertEquals("runtime-artifact", marker("ext-7"))
             assertEquals("legacy-collision", marker("sideload-100"))
-            assertEquals("legacy-free", marker("legacy-plugin"))
+            assertEquals("legacy-free", marker("ext-9"))
+            assertEquals("legacy-unknown", marker("sideload-300"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun duplicatePhysicalLegacyCandidatesArePreservedWithoutGuessing() {
+        val root = Files.createTempDirectory("extension-registry-legacy-ambiguous").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val first = File(extensionDirectory, "sideload-100.js").apply { writeText("legacy-first") }
+        val second = File(extensionDirectory, "sideload-200.js").apply { writeText("legacy-second") }
+        val registry = ExtensionRegistry(
+            extensionDirectory,
+            novelEnabled = true,
+            legacyRuntimeIdsByPackage = mapOf("shared.legacy" to "ext-42"),
+        ).apply {
+            extensionPackageName = { "shared.legacy" }
+            extensionLoader = { file ->
+                val source = FakeSource(file.readText())
+                LoadedExtension(
+                    packageName = "shared.legacy",
+                    source = source,
+                    classLoader = object : ClassLoader() {},
+                    contentType = ContentType.NOVEL,
+                    sources = listOf(source),
+                )
+            }
+        }
+
+        try {
+            registry.loadAll()
+
+            assertTrue(first.isFile, "first ambiguous legacy candidate must remain")
+            assertTrue(second.isFile, "second ambiguous legacy candidate must remain")
+            assertFalse(File(extensionDirectory, "ext-42.js").exists(), "ambiguous candidates must not be assigned")
+            assertEquals("legacy-first", registry.acquire("sideload-100")!!.use { (it.extension.source as FakeSource).marker })
+            assertEquals("legacy-second", registry.acquire("sideload-200")!!.use { (it.extension.source as FakeSource).marker })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun packageNamedApkMigratesOnlyAfterMetadataConfirmation() {
+        val root = Files.createTempDirectory("extension-registry-legacy-apk").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val legacyApk = File(extensionDirectory, "legacy.reader.apk").apply { writeText("apk-payload") }
+        val registry = ExtensionRegistry(
+            extensionDirectory,
+            legacyRuntimeIdsByPackage = mapOf("legacy.reader" to "ext-42"),
+        ).apply {
+            extensionPackageName = { file ->
+                if (file.name == "legacy.reader.apk") "legacy.reader" else "unexpected"
+            }
+            extensionLoader = { file ->
+                val source = FakeSource(file.readText())
+                LoadedExtension(
+                    packageName = "legacy.reader",
+                    source = source,
+                    classLoader = object : ClassLoader() {},
+                    contentType = ContentType.MANGA,
+                    sources = listOf(source),
+                )
+            }
+        }
+
+        try {
+            registry.loadAll()
+
+            assertFalse(legacyApk.exists(), "confirmed unique APK should be renamed")
+            assertEquals("apk-payload", File(extensionDirectory, "ext-42.apk").readText())
+            val lease = assertNotNull(registry.acquire("ext-42"))
+            assertEquals("apk-payload", lease.use { (it.extension.source as FakeSource).marker })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun apkAndSideloadWithSameDeclaredPackageRemainUnassigned() {
+        val root = Files.createTempDirectory("extension-registry-legacy-mixed-candidates").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val legacyApk = File(extensionDirectory, "legacy.reader.apk").apply { writeText("apk-payload") }
+        val legacySideload = File(extensionDirectory, "sideload-300.js").apply { writeText("js-payload") }
+        val registry = ExtensionRegistry(
+            extensionDirectory,
+            novelEnabled = true,
+            legacyRuntimeIdsByPackage = mapOf("legacy.reader" to "ext-42"),
+        ).apply {
+            extensionPackageName = { file ->
+                when (file.name) {
+                    "legacy.reader.apk", "sideload-300.js" -> "legacy.reader"
+                    else -> error("unexpected candidate ${file.name}")
+                }
+            }
+            extensionLoader = { file ->
+                val source = FakeSource(file.readText())
+                LoadedExtension(
+                    packageName = "legacy.reader",
+                    source = source,
+                    classLoader = object : ClassLoader() {},
+                    contentType = if (file.extension == "js") ContentType.NOVEL else ContentType.MANGA,
+                    sources = listOf(source),
+                )
+            }
+        }
+
+        try {
+            registry.loadAll()
+
+            assertTrue(legacyApk.isFile, "APK candidate must remain when another physical candidate exists")
+            assertTrue(legacySideload.isFile, "JS candidate must remain when another physical candidate exists")
+            assertFalse(File(extensionDirectory, "ext-42.apk").exists())
+            assertFalse(File(extensionDirectory, "ext-42.js").exists())
+            assertEquals("apk-payload", registry.acquire("legacy.reader")!!.use { (it.extension.source as FakeSource).marker })
+            assertEquals("js-payload", registry.acquire("sideload-300")!!.use { (it.extension.source as FakeSource).marker })
         } finally {
             root.deleteRecursively()
         }

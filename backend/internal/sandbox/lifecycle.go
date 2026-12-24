@@ -30,11 +30,12 @@ const defaultReadyTimeout = 3 * time.Minute
 const sandboxMainClass = "tsunagu.MainKt"
 
 type SupervisedClient struct {
-	jarPath           string
-	port              int
-	extDir            string
-	storageDir        string
-	novelEnabled      bool
+	jarPath                string
+	port                   int
+	extDir                 string
+	storageDir             string
+	legacyArtifactMapPath  string
+	novelEnabled           bool
 	addr              string
 	token             string
 	external          bool
@@ -71,11 +72,12 @@ type start struct {
 }
 
 type SupervisedConfig struct {
-	JarPath       string
-	Port          int
-	ExtensionsDir string
-	StorageDir    string
-	NovelEnabled  bool
+	JarPath               string
+	Port                  int
+	ExtensionsDir         string
+	StorageDir            string
+	LegacyArtifactMapPath string
+	NovelEnabled          bool
 	Addr          string
 	// Token is sent with every call; an embedder's host checks it.
 	Token string
@@ -89,11 +91,12 @@ type SupervisedConfig struct {
 func NewSupervised(cfg SupervisedConfig) *SupervisedClient {
 	life, stopLife := context.WithCancel(context.Background())
 	sc := &SupervisedClient{
-		jarPath:           cfg.JarPath,
-		port:              cfg.Port,
-		extDir:            cfg.ExtensionsDir,
-		storageDir:        cfg.StorageDir,
-		novelEnabled:      cfg.NovelEnabled,
+		jarPath:               cfg.JarPath,
+		port:                  cfg.Port,
+		extDir:                cfg.ExtensionsDir,
+		storageDir:            cfg.StorageDir,
+		legacyArtifactMapPath: cfg.LegacyArtifactMapPath,
+		novelEnabled:           cfg.NovelEnabled,
 		addr:              cfg.Addr,
 		token:             cfg.Token,
 		external:          cfg.External,
@@ -392,6 +395,9 @@ func (sc *SupervisedClient) jvmCommand(port int) (*exec.Cmd, error) {
 		"SANDBOX_STORAGE_DIR="+sc.storageDir,
 		"SANDBOX_ENABLE_NOVEL="+strconv.FormatBool(sc.novelEnabled),
 	)
+	if sc.legacyArtifactMapPath != "" {
+		cmd.Env = append(cmd.Env, "SANDBOX_LEGACY_ARTIFACT_MAP="+sc.legacyArtifactMapPath)
+	}
 	if sc.flaresolverrURLFn != nil {
 		if u := sc.flaresolverrURLFn(); u != "" {
 			cmd.Env = append(cmd.Env, "SANDBOX_FLARESOLVERR_URL="+u)

@@ -15,6 +15,7 @@ import tsunagu.grpc.PageRequests
 import tsunagu.novel.PluginStorage
 import tsunagu.loader.Dex2JarConverter
 import tsunagu.registry.ExtensionRegistry
+import tsunagu.registry.readLegacyArtifactRuntimeIds
 import tsunagu.source.GetSource
 
 internal fun bootstrap(extensionsDir: File, storageDir: File, novelEnabled: Boolean): ExtensionRegistry {
@@ -25,7 +26,15 @@ internal fun bootstrap(extensionsDir: File, storageDir: File, novelEnabled: Bool
     MemoStore.baseDir = File(storageDir, "memo")
     android.app.Application.prefsRoot = File(storageDir, "shared-prefs")
     Dex2JarConverter.cacheDir = File(storageDir, "converted-extensions")
-    val registry = ExtensionRegistry(extensionsDir, novelEnabled)
+    val legacyArtifactMap = System.getenv("SANDBOX_LEGACY_ARTIFACT_MAP")
+        ?.takeIf { it.isNotBlank() }
+        ?.let(::File)
+        ?.let(::readLegacyArtifactRuntimeIds)
+        ?: emptyMap()
+    if (legacyArtifactMap.isNotEmpty()) {
+        println("sandbox_registry legacy_artifact_identity_map entries=${legacyArtifactMap.size}")
+    }
+    val registry = ExtensionRegistry(extensionsDir, novelEnabled, legacyArtifactMap)
     GetSource.bind(registry) { extensionId ->
         EntryModelCache.clearExtension(extensionId)
         PageRequests.clearExtension(extensionId)
