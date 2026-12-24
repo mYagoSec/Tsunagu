@@ -270,6 +270,9 @@ func Start(opts Options) (*Server, error) {
 		}
 	}
 
+	var extensionChangeNotifierMu gosync.RWMutex
+	var extensionChangeNotifier func()
+
 	supervised := sandbox.NewSupervised(sandbox.SupervisedConfig{
 		ExtensionLoadResolver: func(ctx context.Context, requestedID string) (string, *sandboxv1.ExtensionToLoad, error) {
 			ext, lookupErr := q.GetExtensionByRuntimeID(ctx, requestedID)
@@ -312,6 +315,12 @@ func Start(opts Options) (*Server, error) {
 			}
 			if len(variants) > 0 {
 				syncer.PersistExtensionVariants(ctx, ext, variants)
+			}
+			extensionChangeNotifierMu.RLock()
+			notify := extensionChangeNotifier
+			extensionChangeNotifierMu.RUnlock()
+			if notify != nil {
+				notify()
 			}
 		},
 		JarPath:       cfg.SandboxJarPath,
@@ -465,6 +474,9 @@ func Start(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening moku-sync: %w", err)
 	}
+	extensionChangeNotifierMu.Lock()
+	extensionChangeNotifier = syncEngine.ExtensionsChanged
+	extensionChangeNotifierMu.Unlock()
 	log.Printf("startup: Moku Sync ready")
 	mux.Handle("/api/sync/v1/", &mokusync.Handler{E: syncEngine})
 	syncEngine.SetResolver(syncResolver{sy: syncer, sc: supervised})

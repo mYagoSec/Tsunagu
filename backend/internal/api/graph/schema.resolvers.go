@@ -702,8 +702,7 @@ func (r *mutationResolver) InstallExtension(ctx context.Context, packageName str
 	}
 
 	stageStarted = time.Now()
-	ext = r.persistSupportsLatest(ctx, ext, loaded)
-	r.markExtensionVariantsAttempted(ext.ID)
+	ext = r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 	logExtensionPerf("install", "persist_variants", stageStarted, nil)
 	if r.Ms != nil {
 		stageStarted = time.Now()
@@ -792,8 +791,7 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 		return nil, err
 	}
 	stageStarted = time.Now()
-	ext = r.persistSupportsLatest(ctx, ext, loaded)
-	r.markExtensionVariantsAttempted(ext.ID)
+	ext = r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 	logExtensionPerf("update", "persist_variants", stageStarted, nil)
 	return toExtension(ext, r.MediaDir), nil
 }
