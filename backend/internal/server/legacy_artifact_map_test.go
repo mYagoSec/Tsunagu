@@ -48,27 +48,30 @@ func TestCreateLegacyArtifactRuntimeIDMapUsesRealSQLiteInstalledState(t *testing
 
 	if _, err := database.ExecContext(context.Background(), `
 		INSERT INTO repositories (id, index_url, name, content_type)
-		VALUES (1, 'local:sideload', 'Local sideloads', 'manga')
+		VALUES
+			(1, 'local:sideload', 'Local sideloads', 'manga'),
+			(2, 'https://example.org/index.min.json', 'Remote repository', 'manga')
 	`); err != nil {
-		t.Fatalf("insert synthetic repository: %v", err)
+		t.Fatalf("insert synthetic repositories: %v", err)
 	}
 
-	insertExtension := func(id int64, packageName string, jarPath any, installed, enabled bool) {
+	insertExtension := func(id, repositoryID int64, packageName string, jarPath any, installed, enabled bool) {
 		t.Helper()
 		_, err := database.ExecContext(context.Background(), `
 			INSERT INTO extensions (
 				id, repository_id, package_name, name, version, content_type, lang,
 				apk_url, jar_path, installed, enabled
-			) VALUES (?, 1, ?, ?, '1.0', 'manga', 'en', '', ?, ?, ?)
-		`, id, packageName, packageName, jarPath, installed, enabled)
+			) VALUES (?, ?, ?, ?, '1.0', 'manga', 'en', '', ?, ?, ?)
+		`, id, repositoryID, packageName, packageName, jarPath, installed, enabled)
 		if err != nil {
 			t.Fatalf("insert synthetic extension %s: %v", packageName, err)
 		}
 	}
-	insertExtension(42, "reader.legacy", nil, true, true)
-	insertExtension(43, "reader.cached", "/cache/reader-cached.apk", true, true)
-	insertExtension(44, "reader.disabled", nil, true, false)
-	insertExtension(45, "reader.not-installed", nil, false, true)
+	insertExtension(42, 1, "reader.legacy", nil, true, true)
+	insertExtension(43, 1, "reader.cached", "/cache/reader-cached.apk", true, true)
+	insertExtension(44, 1, "reader.disabled", nil, true, false)
+	insertExtension(45, 1, "reader.not-installed", nil, false, true)
+	insertExtension(46, 2, "reader.remote-without-jar", nil, true, true)
 
 	storageDir := filepath.Join(root, "sandbox-storage")
 	path, mapped, err := createLegacyArtifactRuntimeIDMap(context.Background(), database, storageDir)

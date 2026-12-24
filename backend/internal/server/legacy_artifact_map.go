@@ -66,7 +66,9 @@ func createLegacyArtifactRuntimeIDMap(ctx context.Context, database *sql.DB, sto
 				WHERE candidate.package_name = extension.package_name
 			) AS package_count
 		FROM extensions AS extension
-		WHERE extension.installed = TRUE
+		JOIN repositories AS repo ON repo.id = extension.repository_id
+		WHERE repo.index_url = 'local:sideload'
+		  AND extension.installed = TRUE
 		  AND extension.enabled = TRUE
 		  AND (extension.jar_path IS NULL OR extension.jar_path = '')
 		ORDER BY extension.package_name, extension.id
