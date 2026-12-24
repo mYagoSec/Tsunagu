@@ -569,17 +569,17 @@ if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHER
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name, extension_removed_at)
 		VALUES
-			(9005, 23, 'extension', 'Cross-repo variant insert', 'org.example.shared', '/cross-repo-insert', 'Cross-repo insert', 0, 888, ?, 'Repository A', CURRENT_TIMESTAMP),
-			(9006, 24, 'extension', 'Cross-repo variant update', 'org.example.shared', '/cross-repo-update', 'Cross-repo update', 0, 889, ?, 'Repository A', CURRENT_TIMESTAMP)`, wantA, wantA)
+			(9005, 23, 'extension', 'Cross-repo variant insert', 'org.example.independent', '/cross-repo-insert', 'Cross-repo insert', 0, 888, ?, 'Repository A', CURRENT_TIMESTAMP),
+			(9006, 24, 'extension', 'Cross-repo variant update', 'org.example.independent', '/cross-repo-update', 'Cross-repo update', 0, 889, ?, 'Repository A', CURRENT_TIMESTAMP)`, wantA, wantA)
 	mustExec(t, conn, `INSERT INTO extension_source_variants
 		(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
-		VALUES (?, 'org.example.shared', 888, 20, 'Wrong repository owner', 'en', 'manga', TRUE)`, wantA)
+		VALUES (?, 'org.example.independent', 888, 11, 'Wrong repository owner', 'en', 'manga', TRUE)`, wantA)
 	mustExec(t, conn, `INSERT INTO extension_source_variants
 		(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
-		VALUES (?, 'org.example.shared', 889, NULL, 'Pending wrong repository owner', 'en', 'manga', TRUE)`, wantA)
+		VALUES (?, 'org.example.independent', 889, NULL, 'Pending wrong repository owner', 'en', 'manga', TRUE)`, wantA)
 	mustExec(t, conn, `UPDATE extension_source_variants
-		SET extension_id = 20
-		WHERE repository_key = ? AND package_name = 'org.example.shared' AND source_id = 889`, wantA)
+		SET extension_id = 11
+		WHERE repository_key = ? AND package_name = 'org.example.independent' AND source_id = 889`, wantA)
 	for _, sourceID := range []int64{9005, 9006} {
 		if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = ?", sourceID); got.Valid {
 			t.Fatalf("cross-repository variant trigger relinked media source %d to extension %d", sourceID, got.Int64)
