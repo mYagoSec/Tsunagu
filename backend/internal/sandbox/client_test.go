@@ -129,6 +129,7 @@ type lazyExtensionServer struct {
 	searches    atomic.Int32
 	unloads     atomic.Int32
 	failFirst   bool
+	emptyFirst  bool
 	loadDelay   time.Duration
 	searchIDs   chan string
 }
@@ -137,6 +138,9 @@ func (s *lazyExtensionServer) LoadExtensions(ctx context.Context, request *sandb
 	attempt := s.loads.Add(1)
 	if s.failFirst && attempt == 1 {
 		return nil, status.Error(codes.Unavailable, "temporary fixture failure")
+	}
+	if s.emptyFirst && attempt == 1 {
+		return &sandboxv1.ExtensionList{}, nil
 	}
 	if s.loadDelay > 0 {
 		select {
@@ -308,6 +312,30 @@ func TestExplicitLoadAndUnloadUpdateFirstUseCache(t *testing.T) {
 	}
 	if got := implementation.loads.Load(); got != 2 {
 		t.Fatalf("LoadExtensions calls = %d, want explicit load + lazy reload", got)
+	}
+}
+
+
+func TestExtensionFirstUseRetriesWhenSandboxReturnsNoLoadedSource(t *testing.T) {
+	implementation := &lazyExtensionServer{emptyFirst: true}
+	client := newLazyLoadClient(t, implementation)
+	client.setExtensionLoadHooks(func(_ context.Context, id string) (string, *sandboxv1.ExtensionToLoad, error) {
+		return id, &sandboxv1.ExtensionToLoad{
+			ExtensionId: id, JarPath: "/cache/extension.apk", ContentType: sandboxv1.ContentType_MANGA,
+		}, nil
+	}, nil)
+
+	if _, err := client.Search(context.Background(), "runtime-empty", "query", 1, nil); err == nil {
+		t.Fatal("first Search succeeded even though the sandbox returned no source variant")
+	}
+	if _, err := client.Search(context.Background(), "runtime-empty", "query", 1, nil); err != nil {
+		t.Fatalf("second Search after empty load response: %v", err)
+	}
+	if got := implementation.loads.Load(); got != 2 {
+		t.Fatalf("LoadExtensions calls = %d, want 2", got)
+	}
+	if got := implementation.searches.Load(); got != 1 {
+		t.Fatalf("Search calls = %d, want 1", got)
 	}
 }
 

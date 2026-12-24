@@ -115,6 +115,21 @@ func splitRuntimeExtensionID(extensionID string) (string, string) {
 	return extensionID[:separator], extensionID[separator:]
 }
 
+// ContainsLoadedExtension reports whether a LoadExtensions response contains at
+// least one usable source variant for the requested local runtime ID.
+func ContainsLoadedExtension(loaded *sandboxv1.ExtensionList, runtimeID string) bool {
+	baseID, _ := splitRuntimeExtensionID(runtimeID)
+	if loaded == nil || baseID == "" {
+		return false
+	}
+	for _, extension := range loaded.GetExtensions() {
+		if extension != nil && extension.GetId() == baseID && extension.GetSourceId() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) rememberExtensionLoaded(requestedID, canonicalID string) {
 	requestedBase, _ := splitRuntimeExtensionID(requestedID)
 	canonicalBase, _ := splitRuntimeExtensionID(canonicalID)
@@ -202,6 +217,9 @@ func (c *Client) prepareExtension(ctx context.Context, extensionID string) (stri
 				if loadErr != nil {
 					return nil, fmt.Errorf("load extension %q on first use: %w", canonicalBase, loadErr)
 				}
+				if !ContainsLoadedExtension(loaded, canonicalBase) {
+					return nil, fmt.Errorf("load extension %q on first use: sandbox returned no usable source variants", canonicalBase)
+				}
 				if observer != nil {
 					observer(ctx, canonicalBase, loaded)
 				}
@@ -243,7 +261,7 @@ func (c *Client) LoadExtensions(ctx context.Context, exts []*sandboxv1.Extension
 		return nil, err
 	}
 	for _, extension := range exts {
-		if extension != nil && extension.GetExtensionId() != "" {
+		if extension != nil && ContainsLoadedExtension(loaded, extension.GetExtensionId()) {
 			c.rememberExtensionLoaded(extension.GetExtensionId(), extension.GetExtensionId())
 		}
 	}

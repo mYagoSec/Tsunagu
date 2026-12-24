@@ -701,6 +701,9 @@ func (r *mutationResolver) InstallExtension(ctx context.Context, packageName str
 		return nil, err
 	}
 
+	if !sandbox.ContainsLoadedExtension(loaded, runtimeExtensionBaseID(ext)) {
+		return nil, fmt.Errorf("sandbox returned no usable source variants for extension %q", ext.PackageName)
+	}
 	stageStarted = time.Now()
 	ext = r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
 	logExtensionPerf("install", "persist_variants", stageStarted, nil)
@@ -789,6 +792,9 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 	logExtensionPerf("update", "sandbox_load", stageStarted, err)
 	if err != nil {
 		return nil, err
+	}
+	if !sandbox.ContainsLoadedExtension(loaded, runtimeExtensionBaseID(ext)) {
+		return nil, fmt.Errorf("sandbox returned no usable source variants for extension %q", ext.PackageName)
 	}
 	stageStarted = time.Now()
 	ext = r.Sy.PersistExtensionVariants(ctx, ext, loaded.GetExtensions())
