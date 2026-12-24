@@ -170,6 +170,61 @@ func scanExtensionIdentityRow(row extensionIdentityRowScanner) (Extension, error
 	return extension, err
 }
 
+func (q *Queries) scanAndHydrateExtensionRow(ctx context.Context, row extensionIdentityRowScanner) (Extension, error) {
+	extension, err := scanExtensionIdentityRow(row)
+	if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, extension)
+}
+
+func (q *Queries) hydrateExtensionRuntimeID(ctx context.Context, extension Extension) (Extension, error) {
+	if extension.ID <= 0 { return extension, nil }
+	items, err := q.hydrateExtensionRuntimeIDs(ctx, []Extension{extension})
+	if err != nil { return Extension{}, err }
+	return items[0], nil
+}
+
+// hydrateExtensionRuntimeIDs uses one indexed query per bounded batch, not one
+// query per extension. Legacy databases without runtime_id require no extra reads.
+func (q *Queries) hydrateExtensionRuntimeIDs(ctx context.Context, extensions []Extension) ([]Extension, error) {
+	if len(extensions) == 0 { return extensions, nil }
+	info, err := q.extensionIdentitySchema(ctx)
+	if err != nil { return nil, err }
+	if !info.hasRuntimeID { return extensions, nil }
+
+	const batchSize = 400
+	runtimeIDs := make(map[int64]string, len(extensions))
+	for start := 0; start < len(extensions); start += batchSize {
+		end := start + batchSize
+		if end > len(extensions) { end = len(extensions) }
+		placeholders := strings.TrimRight(strings.Repeat("?,", end-start), ",")
+		args := make([]any, 0, end-start)
+		for _, extension := range extensions[start:end] { args = append(args, extension.ID) }
+		rows, err := q.db.QueryContext(ctx, "SELECT id, runtime_id FROM extensions WHERE id IN ("+placeholders+")", args...)
+		if err != nil { return nil, fmt.Errorf("load local extension runtime IDs: %w", err) }
+		for rows.Next() {
+			var id int64
+			var runtimeID string
+			if err := rows.Scan(&id, &runtimeID); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan local extension runtime ID: %w", err)
+			}
+			runtimeIDs[id] = runtimeID
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate local extension runtime IDs: %w", err)
+		}
+		if err := rows.Close(); err != nil { return nil, fmt.Errorf("close local extension runtime IDs: %w", err) }
+	}
+	for index := range extensions {
+		runtimeID, ok := runtimeIDs[extensions[index].ID]
+		if !ok { return nil, fmt.Errorf("extension row %d has no local runtime ID", extensions[index].ID) }
+		if !runtimeid.IsValid(runtimeID) { return nil, fmt.Errorf("extension row %d has invalid local runtime ID %q", extensions[index].ID, runtimeID) }
+		extensions[index].RuntimeID = runtimeID
+	}
+	return extensions, nil
+}
+
 func (q *Queries) upsertExtensionForDetectedSchema(ctx context.Context, arg UpsertExtensionParams) (Extension, error) {
 	info, err := q.extensionIdentitySchema(ctx)
 	if err != nil {
@@ -184,7 +239,7 @@ func (q *Queries) upsertExtensionForDetectedSchema(ctx context.Context, arg Upse
 		row := q.db.QueryRowContext(ctx, upsertExtension,
 			arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType,
 			arg.Lang, arg.IconUrl, arg.ApkUrl, arg.JarUrl, arg.IsNsfw)
-		return scanExtensionIdentityRow(row)
+		return q.scanAndHydrateExtensionRow(ctx, row)
 	}
 
 	columns := "repository_id, package_name, name, version, content_type, lang, icon_url, apk_url, jar_url, is_nsfw"
@@ -214,7 +269,7 @@ func (q *Queries) upsertExtensionForDetectedSchema(ctx context.Context, arg Upse
 		"jar_url = excluded.jar_url, is_nsfw = excluded.is_nsfw" + where +
 		" RETURNING " + extensionReturningColumns
 	row := q.db.QueryRowContext(ctx, query, args...)
-	return scanExtensionIdentityRow(row)
+	return q.scanAndHydrateExtensionRow(ctx, row)
 }
 
 func (q *Queries) upsertSideloadedExtensionForDetectedSchema(ctx context.Context, arg UpsertSideloadedExtensionParams) (Extension, error) {
@@ -230,7 +285,7 @@ func (q *Queries) upsertSideloadedExtensionForDetectedSchema(ctx context.Context
 	if info.mode == extensionIdentityLegacy && !info.hasRuntimeID {
 		row := q.db.QueryRowContext(ctx, upsertSideloadedExtension,
 			arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType, arg.Lang)
-		return scanExtensionIdentityRow(row)
+		return q.scanAndHydrateExtensionRow(ctx, row)
 	}
 
 	columns := "repository_id, package_name, name, version, content_type, lang, apk_url"
@@ -257,5 +312,5 @@ func (q *Queries) upsertSideloadedExtensionForDetectedSchema(ctx context.Context
 		conflictTarget + " DO UPDATE SET " + updates +
 		" RETURNING " + extensionReturningColumns
 	row := q.db.QueryRowContext(ctx, query, args...)
-	return scanExtensionIdentityRow(row)
+	return q.scanAndHydrateExtensionRow(ctx, row)
 }

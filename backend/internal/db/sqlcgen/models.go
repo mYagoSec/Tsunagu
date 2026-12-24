@@ -95,6 +95,7 @@ type ExtensionSourceVariant struct {
 
 type Extension struct {
 	ID               int64          `json:"id"`
+	RuntimeID        string         `json:"-"` // Hydrated only when the active SQLite schema has runtime_id.
 	RepositoryID     int64          `json:"repository_id"`
 	PackageName      string         `json:"package_name"`
 	Name             string         `json:"name"`

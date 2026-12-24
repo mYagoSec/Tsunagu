@@ -85,7 +85,8 @@ func (q *Queries) GetExtension(ctx context.Context, id int64) (Extension, error)
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const getExtensionByPackageName = `-- name: GetExtensionByPackageName :one
@@ -121,7 +122,8 @@ func (q *Queries) GetExtensionByPackageName(ctx context.Context, packageName str
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const getExtensionsByIDs = `-- name: GetExtensionsByIDs :many
@@ -182,7 +184,7 @@ func (q *Queries) GetExtensionsByIDs(ctx context.Context, ids []int64) ([]Extens
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listExtensionLanguages = `-- name: ListExtensionLanguages :many
@@ -280,7 +282,7 @@ func (q *Queries) ListExtensionsByRepository(ctx context.Context, repositoryID i
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listInstalledExtensions = `-- name: ListInstalledExtensions :many
@@ -330,7 +332,7 @@ func (q *Queries) ListInstalledExtensions(ctx context.Context) ([]Extension, err
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listInstalledExtensionsWithSourceID = `-- name: ListInstalledExtensionsWithSourceID :many
@@ -380,7 +382,7 @@ func (q *Queries) ListInstalledExtensionsWithSourceID(ctx context.Context) ([]Ex
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const markExtensionInstalled = `-- name: MarkExtensionInstalled :one
@@ -422,7 +424,8 @@ func (q *Queries) MarkExtensionInstalled(ctx context.Context, arg MarkExtensionI
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const markExtensionUninstalled = `-- name: MarkExtensionUninstalled :one
@@ -459,7 +462,8 @@ func (q *Queries) MarkExtensionUninstalled(ctx context.Context, id int64) (Exten
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const markExtensionUpdated = `-- name: MarkExtensionUpdated :one
@@ -501,7 +505,8 @@ func (q *Queries) MarkExtensionUpdated(ctx context.Context, arg MarkExtensionUpd
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const moveInstalledExtensions = `-- name: MoveInstalledExtensions :exec
@@ -595,7 +600,7 @@ func (q *Queries) QueryExtensions(ctx context.Context, arg QueryExtensionsParams
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const updateExtensionBaseURL = `-- name: UpdateExtensionBaseURL :one
@@ -635,7 +640,8 @@ func (q *Queries) UpdateExtensionBaseURL(ctx context.Context, arg UpdateExtensio
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const updateExtensionIconLocalPath = `-- name: UpdateExtensionIconLocalPath :exec
@@ -689,7 +695,8 @@ func (q *Queries) UpdateExtensionSourceID(ctx context.Context, arg UpdateExtensi
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const updateExtensionSupportsLatest = `-- name: UpdateExtensionSupportsLatest :one
@@ -729,7 +736,8 @@ func (q *Queries) UpdateExtensionSupportsLatest(ctx context.Context, arg UpdateE
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const upsertExtension = `-- name: UpsertExtension :one

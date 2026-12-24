@@ -33,3 +33,12 @@ func TestNewReturnsUniqueRFC4122Version4UUID(t *testing.T) {
 		t.Fatalf("UUID variant bits = %08b, want RFC 4122 variant", raw[8])
 	}
 }
+
+
+func TestIsValidRequiresRFC4122Version4UUID(t *testing.T) {
+	valid := "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edaa"
+	if !IsValid(valid) { t.Fatalf("IsValid(%q) = false, want true", valid) }
+	for _, invalid := range []string{"", "ext-42", "8b24a6af3d2e4a438d2d28f9b9b2edaa", "8b24a6af-3d2e-1a43-8d2d-28f9b9b2edaa", "8b24a6af-3d2e-4a43-0d2d-28f9b9b2edaa", "8b24a6af-3d2e-4a43-8d2d-28f9b9b2edag"} {
+		if IsValid(invalid) { t.Errorf("IsValid(%q) = true, want false", invalid) }
+	}
+}
