@@ -272,6 +272,7 @@ func Start(opts Options) (*Server, error) {
 
 	var extensionChangeNotifierMu gosync.RWMutex
 	var extensionChangeNotifier func()
+	var extensionChangePending bool
 
 	supervised := sandbox.NewSupervised(sandbox.SupervisedConfig{
 		ExtensionLoadResolver: func(ctx context.Context, requestedID string) (string, *sandboxv1.ExtensionToLoad, error) {
@@ -316,9 +317,12 @@ func Start(opts Options) (*Server, error) {
 			if len(variants) > 0 {
 				syncer.PersistExtensionVariants(ctx, ext, variants)
 			}
-			extensionChangeNotifierMu.RLock()
+			extensionChangeNotifierMu.Lock()
 			notify := extensionChangeNotifier
-			extensionChangeNotifierMu.RUnlock()
+			if notify == nil {
+				extensionChangePending = true
+			}
+			extensionChangeNotifierMu.Unlock()
 			if notify != nil {
 				notify()
 			}
@@ -476,7 +480,12 @@ func Start(opts Options) (*Server, error) {
 	}
 	extensionChangeNotifierMu.Lock()
 	extensionChangeNotifier = syncEngine.ExtensionsChanged
+	notifyPendingExtensionChange := extensionChangePending
+	extensionChangePending = false
 	extensionChangeNotifierMu.Unlock()
+	if notifyPendingExtensionChange {
+		syncEngine.ExtensionsChanged()
+	}
 	log.Printf("startup: Moku Sync ready")
 	mux.Handle("/api/sync/v1/", &mokusync.Handler{E: syncEngine})
 	syncEngine.SetResolver(syncResolver{sy: syncer, sc: supervised})
