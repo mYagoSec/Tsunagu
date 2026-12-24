@@ -369,9 +369,9 @@ func TestExtensionSourceVariantReadersRespectRepositoryProvenance(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := conn.ExecContext(ctx, `
-		INSERT INTO extensions (id, repository_id, package_name, apk_url, name, version, content_type, lang)
-		VALUES (40, 3, 'org.example.moved', 'historical-remote.apk', 'Moved remote', '1', 'manga', 'en'),
-		       (41, 3, 'org.example.explicit', '', 'Explicit sideload', '1', 'manga', 'en')
+		INSERT INTO extensions (id, repository_id, package_name, apk_url)
+		VALUES (40, 3, 'org.example.moved', 'historical-remote.apk'),
+		       (41, 3, 'org.example.explicit', '')
 	`); err != nil {
 		t.Fatal(err)
 	}
