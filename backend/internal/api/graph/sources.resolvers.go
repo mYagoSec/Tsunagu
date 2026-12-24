@@ -48,7 +48,7 @@ func (r *mutationResolver) AddMediaSource(ctx context.Context, mediaID string, e
 	// Detached from the request: stopping halfway leaves a source without chapters.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationTimeout)
 	defer cancel()
-	m, err := r.Sy.AttachSourceByID(ctx, c, id, ext.ID, externalID, makeActive != nil && *makeActive, force != nil && *force)
+	m, err := r.Sy.AttachSourceByVariantID(ctx, c, id, ext.ID, ext.SourceID, externalID, makeActive != nil && *makeActive, force != nil && *force)
 	if err != nil {
 		return nil, err
 	}

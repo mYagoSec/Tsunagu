@@ -255,3 +255,77 @@ func TestCompositeRepositoryArchiveReaddPreservesExtensionAndVariantIdentity(t *
 		t.Fatalf("repository-scoped source variants collapsed: %d, want 2", count)
 	}
 }
+
+
+func TestExtensionForSourceVariantKeepsRepositoryAndSelectedVariant(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newCompositeRepositoryArchiveSyncer(t)
+
+	repoA, err := s.ensureRepository(ctx, "https://repo-a.example/index.min.json", "Repository A", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB, err := s.ensureRepository(ctx, "https://repo-b.example/index.min.json", "Repository B", "manga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const packageName = "org.example.shared"
+	extA, err := s.q.UpsertExtension(ctx, sqlcgen.UpsertExtensionParams{
+		RepositoryID: repoA.ID, PackageName: packageName, Name: "Reader A",
+		Version: "1.0", ContentType: "manga", Lang: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extB, err := s.q.UpsertExtension(ctx, sqlcgen.UpsertExtensionParams{
+		RepositoryID: repoB.ID, PackageName: packageName, Name: "Reader B",
+		Version: "1.0", ContentType: "manga", Lang: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, variant := range []sqlcgen.ExtensionSourceVariant{
+		{
+			PackageName: packageName, SourceID: 777,
+			ExtensionID: sql.NullInt64{Int64: extA.ID, Valid: true},
+			Name: "Reader A Portuguese", Lang: "pt-BR", ContentType: "manga",
+			SupportsLatest: true, BaseUrl: "https://repo-a.example/pt",
+		},
+		{
+			PackageName: packageName, SourceID: 777,
+			ExtensionID: sql.NullInt64{Int64: extB.ID, Valid: true},
+			Name: "Reader B English", Lang: "en", ContentType: "manga",
+			SupportsLatest: false, BaseUrl: "https://repo-b.example/en",
+		},
+	} {
+		if err := s.q.UpsertExtensionSourceVariant(ctx, variant); err != nil {
+			t.Fatalf("persist source variant for extension %d: %v", variant.ExtensionID.Int64, err)
+		}
+	}
+
+	for _, want := range []struct {
+		extensionID    int64
+		name           string
+		lang           string
+		supportsLatest bool
+		baseURL        string
+	}{
+		{extensionID: extA.ID, name: "Reader A", lang: "pt-BR", supportsLatest: true, baseURL: "https://repo-a.example/pt"},
+		{extensionID: extB.ID, name: "Reader B", lang: "en", supportsLatest: false, baseURL: "https://repo-b.example/en"},
+	} {
+		got, err := s.extensionForSourceVariant(ctx, want.extensionID, 777)
+		if err != nil {
+			t.Fatalf("resolve source variant for extension %d: %v", want.extensionID, err)
+		}
+		if got.ID != want.extensionID || got.PackageName != packageName ||
+			got.SourceID != 777 || got.Lang != want.lang ||
+			got.SupportsLatest != want.supportsLatest || got.BaseUrl != want.baseURL {
+			t.Errorf("resolved source variant for extension %d = %+v", want.extensionID, got)
+		}
+	}
+
+	if _, err := s.extensionForSourceVariant(ctx, extA.ID, 999); err == nil {
+		t.Fatal("unknown source variant was accepted for extension A")
+	}
+}

@@ -34,17 +34,22 @@ func (s *Syncer) AttachSource(ctx context.Context, c *sandbox.Client, mediaID in
 	if err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %s: %w", packageName, err)
 	}
-	return s.AttachSourceByID(ctx, c, mediaID, ext.ID, externalID, makeActive, force)
+	return s.AttachSourceByVariantID(ctx, c, mediaID, ext.ID, ext.SourceID, externalID, makeActive, force)
 }
 
-// AttachSourceByID resolves, attaches, and syncs a source by its local extension row.
+// AttachSourceByID resolves, attaches, and syncs the preferred source of an extension row.
 func (s *Syncer) AttachSourceByID(ctx context.Context, c *sandbox.Client, mediaID, extensionID int64, externalID string, makeActive, force bool) (sqlcgen.Medium, error) {
+	return s.AttachSourceByVariantID(ctx, c, mediaID, extensionID, 0, externalID, makeActive, force)
+}
+
+// AttachSourceByVariantID preserves both the local extension row and the selected source variant.
+func (s *Syncer) AttachSourceByVariantID(ctx context.Context, c *sandbox.Client, mediaID, extensionID, sourceID int64, externalID string, makeActive, force bool) (sqlcgen.Medium, error) {
 	if _, err := s.q.GetMedia(ctx, mediaID); err != nil {
 		return sqlcgen.Medium{}, fmt.Errorf("get media %d: %w", mediaID, err)
 	}
-	ext, err := s.q.GetExtension(ctx, extensionID)
+	ext, err := s.extensionForSourceVariant(ctx, extensionID, sourceID)
 	if err != nil {
-		return sqlcgen.Medium{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+		return sqlcgen.Medium{}, err
 	}
 	details, err := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, ext.SourceID), externalID)
 	if err != nil {
@@ -72,6 +77,31 @@ func (s *Syncer) AttachSourceByID(ctx context.Context, c *sandbox.Client, mediaI
 		}
 	}
 	return s.q.GetMedia(ctx, mediaID)
+}
+
+
+// extensionForSourceVariant loads the owner row and overlays a non-preferred variant's
+// identity fields. A preferred source already represented by the extension row needs no lookup.
+func (s *Syncer) extensionForSourceVariant(ctx context.Context, extensionID, sourceID int64) (sqlcgen.Extension, error) {
+	ext, err := s.q.GetExtension(ctx, extensionID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
+	}
+	if sourceID == 0 || sourceID == ext.SourceID {
+		return ext, nil
+	}
+	variant, err := s.q.GetExtensionSourceVariantByExtensionID(ctx, extensionID, sourceID)
+	if err != nil {
+		return sqlcgen.Extension{}, fmt.Errorf("lookup source variant for extension %d/source %d: %w", extensionID, sourceID, err)
+	}
+	if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != extensionID {
+		return sqlcgen.Extension{}, fmt.Errorf("source variant %d does not belong to extension %d", sourceID, extensionID)
+	}
+	ext.SourceID = variant.SourceID
+	ext.Lang = variant.Lang
+	ext.SupportsLatest = variant.SupportsLatest
+	ext.BaseUrl = variant.BaseUrl
+	return ext, nil
 }
 
 func (s *Syncer) SetActiveSource(ctx context.Context, sourceID int64) (sqlcgen.Medium, error) {
