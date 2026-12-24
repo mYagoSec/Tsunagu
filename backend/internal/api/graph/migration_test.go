@@ -347,3 +347,77 @@ func TestInterruptedMigrationRejectsChangedDestination(t *testing.T) {
 		t.Fatalf("stored destination was changed: %+v", jobAfter)
 	}
 }
+
+
+func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
+	ctx := context.Background()
+	conn, err := tdb.OpenRaw(filepath.Join(t.TempDir(), "extensions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.Exec(`CREATE TABLE extensions (
+		id INTEGER PRIMARY KEY,
+		repository_id INTEGER NOT NULL,
+		package_name TEXT NOT NULL,
+		name TEXT NOT NULL,
+		version TEXT NOT NULL,
+		content_type TEXT NOT NULL,
+		lang TEXT NOT NULL,
+		icon_url TEXT,
+		icon_local_path TEXT,
+		apk_url TEXT NOT NULL DEFAULT '',
+		jar_url TEXT,
+		jar_path TEXT,
+		installed BOOLEAN NOT NULL DEFAULT FALSE,
+		enabled BOOLEAN NOT NULL DEFAULT TRUE,
+		discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		installed_at TIMESTAMP,
+		installed_version TEXT,
+		needs_update BOOLEAN NOT NULL DEFAULT FALSE,
+		is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
+		supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+		source_id INTEGER NOT NULL DEFAULT 0,
+		base_url TEXT NOT NULL DEFAULT '',
+		UNIQUE(repository_id, package_name)
+	)`); err != nil {
+		t.Fatalf("create repository-scoped extension schema: %v", err)
+	}
+	for _, ext := range []struct {
+		id           int64
+		repositoryID int64
+		name         string
+	}{
+		{id: 10, repositoryID: 1, name: "Reader A"},
+		{id: 20, repositoryID: 2, name: "Reader B"},
+	} {
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO extensions (id, repository_id, package_name, name, version, content_type, lang)
+			VALUES (?, ?, 'org.example.shared', ?, '1.0', 'manga', 'en')
+		`, ext.id, ext.repositoryID, ext.name); err != nil {
+			t.Fatalf("insert %s: %v", ext.name, err)
+		}
+	}
+
+	r := &Resolver{Q: sqlcgen.New(conn), DB: conn}
+	for _, want := range []struct {
+		id   string
+		row  int64
+		name string
+	}{
+		{id: "10", row: 10, name: "Reader A"},
+		{id: "20", row: 20, name: "Reader B"},
+	} {
+		got, err := r.resolveExtension(ctx, want.id)
+		if err != nil {
+			t.Fatalf("resolve local extension ID %s: %v", want.id, err)
+		}
+		if got.ID != want.row || got.Name != want.name {
+			t.Fatalf("resolve %s = row %d (%s), want row %d (%s)", want.id, got.ID, got.Name, want.row, want.name)
+		}
+	}
+	if _, err := r.resolveExtension(ctx, "org.example.shared"); err == nil {
+		t.Fatal("ambiguous legacy package-name lookup selected an arbitrary repository")
+	}
+}

@@ -19,7 +19,8 @@ func (r *Resolver) migrateOne(ctx context.Context, fromID int64, toExtensionID, 
 	if err != nil { return sqlcgen.Medium{}, err }
 	c, err := r.Sc.Ensure(ctx)
 	if err != nil { return sqlcgen.Medium{}, err }
-	m, err := r.Sy.AttachSource(ctx, c, fromID, ext.PackageName, toExternalID, true, false)
+	// Preserve the resolved local row identity; package names can be shared by repositories.
+	m, err := r.Sy.AttachSourceByID(ctx, c, fromID, ext.ID, toExternalID, true, false)
 	if err != nil { return sqlcgen.Medium{}, err }
 	if r.Md != nil { go r.Md.AutoEnrich(context.Background(), m.ID) }
 	go r.Tk.SyncMediaProgress(context.Background(), m.ID)
