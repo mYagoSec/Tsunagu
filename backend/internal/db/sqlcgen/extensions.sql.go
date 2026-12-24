@@ -767,44 +767,7 @@ type UpsertExtensionParams struct {
 
 // Another repo's sync doesn't take over a row; a sideloaded row is handed back.
 func (q *Queries) UpsertExtension(ctx context.Context, arg UpsertExtensionParams) (Extension, error) {
-	row := q.db.QueryRowContext(ctx, upsertExtension,
-		arg.RepositoryID,
-		arg.PackageName,
-		arg.Name,
-		arg.Version,
-		arg.ContentType,
-		arg.Lang,
-		arg.IconUrl,
-		arg.ApkUrl,
-		arg.JarUrl,
-		arg.IsNsfw,
-	)
-	var i Extension
-	err := row.Scan(
-		&i.ID,
-		&i.RepositoryID,
-		&i.PackageName,
-		&i.Name,
-		&i.Version,
-		&i.ContentType,
-		&i.Lang,
-		&i.IconUrl,
-		&i.IconLocalPath,
-		&i.ApkUrl,
-		&i.JarUrl,
-		&i.JarPath,
-		&i.Installed,
-		&i.Enabled,
-		&i.DiscoveredAt,
-		&i.InstalledAt,
-		&i.InstalledVersion,
-		&i.NeedsUpdate,
-		&i.IsNsfw,
-		&i.SupportsLatest,
-		&i.SourceID,
-		&i.BaseUrl,
-	)
-	return i, err
+	return q.upsertExtensionForDetectedSchema(ctx, arg)
 }
 
 const upsertSideloadedExtension = `-- name: UpsertSideloadedExtension :one
@@ -833,38 +796,5 @@ type UpsertSideloadedExtensionParams struct {
 
 // A sideload replaces whatever version a repo provided.
 func (q *Queries) UpsertSideloadedExtension(ctx context.Context, arg UpsertSideloadedExtensionParams) (Extension, error) {
-	row := q.db.QueryRowContext(ctx, upsertSideloadedExtension,
-		arg.RepositoryID,
-		arg.PackageName,
-		arg.Name,
-		arg.Version,
-		arg.ContentType,
-		arg.Lang,
-	)
-	var i Extension
-	err := row.Scan(
-		&i.ID,
-		&i.RepositoryID,
-		&i.PackageName,
-		&i.Name,
-		&i.Version,
-		&i.ContentType,
-		&i.Lang,
-		&i.IconUrl,
-		&i.IconLocalPath,
-		&i.ApkUrl,
-		&i.JarUrl,
-		&i.JarPath,
-		&i.Installed,
-		&i.Enabled,
-		&i.DiscoveredAt,
-		&i.InstalledAt,
-		&i.InstalledVersion,
-		&i.NeedsUpdate,
-		&i.IsNsfw,
-		&i.SupportsLatest,
-		&i.SourceID,
-		&i.BaseUrl,
-	)
-	return i, err
+	return q.upsertSideloadedExtensionForDetectedSchema(ctx, arg)
 }

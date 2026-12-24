@@ -1,5 +1,5 @@
 -- name: UpsertExtension :one
--- Another repo's sync doesn't take over a row; a sideloaded row is handed back.
+-- The Go wrapper preserves the legacy conflict policy until the composite key is active.
 INSERT INTO extensions (
     repository_id, package_name, name, version, content_type, lang,
     icon_url, apk_url, jar_url, is_nsfw
@@ -19,7 +19,7 @@ WHERE extensions.repository_id = excluded.repository_id
 RETURNING *;
 
 -- name: UpsertSideloadedExtension :one
--- A sideload replaces whatever version a repo provided.
+-- The Go wrapper preserves legacy takeover behavior until the composite key is active.
 INSERT INTO extensions (
     repository_id, package_name, name, version, content_type, lang, apk_url
 ) VALUES (?, ?, ?, ?, ?, ?, '')

@@ -7,6 +7,7 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"sync"
 )
 
 type DBTX interface {
@@ -22,6 +23,10 @@ func New(db DBTX) *Queries {
 
 type Queries struct {
 	db DBTX
+
+	extensionIdentityMu      sync.Mutex
+	extensionIdentityInfo    extensionIdentitySchemaInfo
+	extensionIdentityInfoSet bool
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
