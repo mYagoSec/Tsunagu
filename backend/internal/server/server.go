@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -525,9 +527,24 @@ func Start(opts Options) (*Server, error) {
 	return s, nil
 }
 
+func validateBrowserCookiesExtension(ctx context.Context, q *sqlcgen.Queries, extensionID string) error {
+	if _, err := q.GetExtensionByRuntimeID(ctx, extensionID); err == nil {
+		return nil
+	} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, sqlcgen.ErrExtensionRuntimeIDInvalid) {
+		return fmt.Errorf("resolve extension runtime ID %q: %w", extensionID, err)
+	}
+
+	// Older clients may still send a package name. Keep the previous strict
+	// unique-package behavior; never guess when multiple repositories own it.
+	if _, err := q.GetExtensionByPackageName(ctx, extensionID); err == nil {
+		return nil
+	}
+	return fmt.Errorf("unknown source %q", extensionID)
+}
+
 func (s *Server) BrowserCookies(ctx context.Context, extensionID, url, stateJSON string, apply bool) (string, error) {
-	if _, err := s.q.GetExtensionByPackageName(ctx, extensionID); err != nil {
-		return "", fmt.Errorf("unknown source %q", extensionID)
+	if err := validateBrowserCookiesExtension(ctx, s.q, extensionID); err != nil {
+		return "", err
 	}
 	client, err := s.sandbox.Ensure(ctx)
 	if err != nil {

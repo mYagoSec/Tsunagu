@@ -2,8 +2,10 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"tsunagu/backend/internal/runtimeid"
@@ -12,6 +14,7 @@ import (
 var (
 	ErrExtensionIdentitySchemaUnsupported = errors.New("unsupported extensions identity schema")
 	ErrExtensionIdentityRepositoryMismatch = errors.New("extension repository does not match the requested namespace")
+	ErrExtensionRuntimeIDInvalid = errors.New("invalid extension runtime ID")
 )
 
 type extensionIdentitySchemaMode uint8
@@ -248,6 +251,53 @@ func (q *Queries) extensionRuntimeIDColumnAvailable(ctx context.Context) (bool, 
 		}
 	}
 	return false, fmt.Errorf("%w: runtime_id column exists without a complete unique index", ErrExtensionIdentitySchemaUnsupported)
+}
+
+// GetExtensionByRuntimeID resolves the stable sandbox identity. UUIDs use the
+// persisted runtime_id unique index; ext-<rowID> remains a compatibility alias
+// for legacy databases and in-flight clients. A @<sourceID> suffix is accepted
+// without changing the owning extension row.
+func (q *Queries) GetExtensionByRuntimeID(ctx context.Context, value string) (Extension, error) {
+	base := value
+	if at := strings.LastIndex(value, "@"); at >= 0 {
+		if at == 0 || at == len(value)-1 || strings.Contains(value[:at], "@") {
+			return Extension{}, ErrExtensionRuntimeIDInvalid
+		}
+		sourceID, err := strconv.ParseInt(value[at+1:], 10, 64)
+		if err != nil || sourceID <= 0 {
+			return Extension{}, ErrExtensionRuntimeIDInvalid
+		}
+		base = value[:at]
+	}
+
+	if runtimeid.IsValid(base) {
+		base = strings.ToLower(base)
+		hasRuntimeID, err := q.extensionRuntimeIDColumnAvailable(ctx)
+		if err != nil {
+			return Extension{}, err
+		}
+		if !hasRuntimeID {
+			return Extension{}, sql.ErrNoRows
+		}
+		row := q.db.QueryRowContext(ctx,
+			"SELECT "+extensionReturningColumns+" FROM extensions WHERE runtime_id = ?", base)
+		extension, err := scanExtensionIdentityRow(row)
+		if err != nil {
+			return Extension{}, err
+		}
+		extension.RuntimeID = base
+		return extension, nil
+	}
+
+	if strings.HasPrefix(base, "ext-") {
+		idText := strings.TrimPrefix(base, "ext-")
+		id, err := strconv.ParseInt(idText, 10, 64)
+		if err != nil || id <= 0 || base != fmt.Sprintf("ext-%d", id) {
+			return Extension{}, ErrExtensionRuntimeIDInvalid
+		}
+		return q.GetExtension(ctx, id)
+	}
+	return Extension{}, ErrExtensionRuntimeIDInvalid
 }
 
 func (q *Queries) scanAndHydrateExtensionRow(ctx context.Context, row extensionIdentityRowScanner) (Extension, error) {
