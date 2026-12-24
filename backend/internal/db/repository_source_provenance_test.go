@@ -178,14 +178,14 @@ func TestRepositorySourceProvenanceMigrationBackfillsOnlyVerifiableOwners(t *tes
 
 func TestRepositorySourceProvenanceMigrationRollsBackPartialDDL(t *testing.T) {
 	conn := openAt(t, filepath.Join(t.TempDir(), "source-provenance-rollback.db"), "0041_repository_identity_foundation.sql")
-	mustExec(t, conn, `CREATE TRIGGER media_source_repository_provenance_insert
-		BEFORE INSERT ON media_sources
+	mustExec(t, conn, `CREATE TRIGGER media_source_repository_provenance_update
+		BEFORE UPDATE ON media_sources
 		BEGIN
 			SELECT 1;
 		END`)
 
-	// 0042 adds two provenance columns and indexes before creating this trigger.
-	// An existing trigger with the same name forces a late failure in that script.
+	// 0042 adds provenance columns/indexes and creates the INSERT trigger before
+	// reaching the pre-existing UPDATE trigger, where it must fail.
 	if err := migrate(conn); err == nil {
 		t.Fatal("provenance migration unexpectedly replaced an existing trigger")
 	}
@@ -220,13 +220,13 @@ func TestRepositorySourceProvenanceMigrationRollsBackPartialDDL(t *testing.T) {
 		t.Fatal("failed provenance migration was recorded as applied")
 	}
 	if existing := scalar[int](t, conn,
-		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'media_source_repository_provenance_insert'",
-	); existing != 1 {
-		t.Fatalf("pre-existing trigger changed during rollback: count=%d", existing)
-	}
-	if later := scalar[int](t, conn,
 		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'media_source_repository_provenance_update'",
-	); later != 0 {
-		t.Fatalf("trigger created after the collision survived rollback: count=%d", later)
+	); existing != 1 {
+		t.Fatalf("pre-existing trigger was changed during rollback: count=%d", existing)
+	}
+	if inserted := scalar[int](t, conn,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'media_source_repository_provenance_insert'",
+	); inserted != 0 {
+		t.Fatalf("trigger created before the collision survived rollback: count=%d", inserted)
 	}
 }
