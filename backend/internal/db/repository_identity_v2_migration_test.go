@@ -86,8 +86,8 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	legacyV1SyncKey := "org.example.shared\\x1f/same-title"
-	legacyV1AliasKey := "org.example.shared\\x1f/merged-title"
+	legacyV1SyncKey := "org.example.shared\x1f/same-title"
+	legacyV1AliasKey := "org.example.shared\x1f/merged-title"
 	mustExec(t, conn, "UPDATE media SET sync_key = ? WHERE id = 1", legacyV1SyncKey)
 	mustExec(t, conn, "INSERT INTO media_sync_aliases (key, media_id) VALUES (?, 1)", legacyV1AliasKey)
 
