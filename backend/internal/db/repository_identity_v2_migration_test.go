@@ -299,7 +299,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 			SET extension_id = NULL,
 				extension_removed_at = CURRENT_TIMESTAMP
 			WHERE kind = 'extension'
-			  AND (repository_key IS NULL OR OLD.repository_key IS NULL OR repository_key = OLD.repository_key)
+			  AND repository_key IS OLD.repository_key
 			  AND package_name = OLD.package_name
 			  AND legacy_source_id = OLD.source_id
 			  AND extension_id = OLD.extension_id;
@@ -537,7 +537,22 @@ if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHER
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 102"); !got.Valid || got.Int64 != 12 {
 		t.Fatalf("moved source fixture was not attached before variant removal: %+v", got)
 	}
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (22, 'Foreign snapshot for moved variant', '/moved-foreign', 'manga', 'Foreign snapshot')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
+		VALUES (9004, 22, 'extension', 12, 'Moved from remote', 'org.example.moved', '/moved-foreign',
+		        'Foreign snapshot', 0, 404, ?, 'Repository B')`, wantB)
 	mustExec(t, conn, "DELETE FROM extension_source_variants WHERE repository_key IS NULL AND package_name = 'org.example.moved' AND source_id = 404")
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 9004"); !got.Valid || got.Int64 != 12 {
+		t.Fatalf("removing a NULL-provenance variant detached a source with known foreign repository key: %+v", got)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 9004"); got != wantB {
+		t.Fatalf("removing a NULL-provenance variant changed foreign source repository key: %q", got)
+	}
+	if removedAt := scalar[sql.NullTime](t, conn, "SELECT extension_removed_at FROM media_sources WHERE id = 9004"); removedAt.Valid {
+		t.Fatalf("foreign source received extension_removed_at after unrelated variant removal: %v", removedAt.Time)
+	}
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 102"); got.Valid {
 		t.Fatalf("removing a NULL-provenance variant left the old extension attached: %+v", got)
 	}
