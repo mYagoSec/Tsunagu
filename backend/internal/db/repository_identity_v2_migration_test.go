@@ -922,7 +922,20 @@ func sqlString(value string) string {
 
 func TestRepositoryIdentitySyntheticRebuildRollsBackForeignKeyViolation(t *testing.T) {
 	conn := openAt(t, filepath.Join(t.TempDir(), "repository-identity-rollback.db"), "0040_require_source_package_provenance.sql")
-	script := `CREATE TABLE synthetic_fk_probe (
+	mustExec(t, conn, `INSERT INTO repositories (id, index_url, name)
+		VALUES (1, 'https://rollback.example/index.json', 'Rollback fixture')`)
+	mustExec(t, conn, `CREATE TABLE synthetic_preserved_probe (
+		id INTEGER PRIMARY KEY,
+		payload TEXT NOT NULL
+	)`)
+	mustExec(t, conn, `INSERT INTO synthetic_preserved_probe (id, payload) VALUES (1, 'before rebuild')`)
+
+	// Fail only after the transaction has already changed an existing table and
+	// dropped another one. Both schema and data must return to their pre-rebuild state.
+	script := `ALTER TABLE repositories ADD COLUMN migration_probe TEXT;
+	UPDATE repositories SET migration_probe = 'partial' WHERE id = 1;
+	DROP TABLE synthetic_preserved_probe;
+	CREATE TABLE synthetic_fk_probe (
 		id INTEGER PRIMARY KEY,
 		media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE
 	);
@@ -930,14 +943,30 @@ func TestRepositoryIdentitySyntheticRebuildRollsBackForeignKeyViolation(t *testi
 	if err := migrateRebuild(conn, "synthetic_repository_identity_failure.sql", script); err == nil {
 		t.Fatal("rebuild with a broken foreign key unexpectedly succeeded")
 	}
+
+	if column := scalar[int](t, conn, `SELECT COUNT(*) FROM pragma_table_info('repositories') WHERE name = 'migration_probe'`); column != 0 {
+		t.Fatal("failed synthetic rebuild kept the ALTER TABLE change")
+	}
+	if exists := scalar[int](t, conn, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'synthetic_preserved_probe'`); exists != 1 {
+		t.Fatal("failed synthetic rebuild did not restore the table dropped inside its transaction")
+	}
+	if payload := scalar[string](t, conn, "SELECT payload FROM synthetic_preserved_probe WHERE id = 1"); payload != "before rebuild" {
+		t.Fatalf("rollback changed preserved table data to %q", payload)
+	}
 	if exists := scalar[int](t, conn, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'synthetic_fk_probe'`); exists != 0 {
-		t.Fatal("failed synthetic rebuild left its table behind instead of rolling back")
+		t.Fatal("failed synthetic rebuild left its newly-created table behind")
+	}
+	if repositoryName := scalar[string](t, conn, "SELECT name FROM repositories WHERE id = 1"); repositoryName != "Rollback fixture" {
+		t.Fatalf("rollback changed repository data to %q", repositoryName)
 	}
 	if recorded := scalar[int](t, conn, `SELECT COUNT(*) FROM schema_migrations WHERE name = 'synthetic_repository_identity_failure.sql'`); recorded != 0 {
 		t.Fatal("failed synthetic rebuild was marked as applied")
 	}
 	if enabled := scalar[int](t, conn, "PRAGMA foreign_keys"); enabled != 1 {
 		t.Fatalf("foreign keys were not restored after rollback: %d", enabled)
+	}
+	if legacyAlter := scalar[int](t, conn, "PRAGMA legacy_alter_table"); legacyAlter != 0 {
+		t.Fatalf("legacy_alter_table was not restored after rollback: %d", legacyAlter)
 	}
 }
 
