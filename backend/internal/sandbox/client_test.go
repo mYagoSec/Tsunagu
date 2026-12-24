@@ -339,3 +339,57 @@ func TestExtensionFirstUseRetriesWhenSandboxReturnsNoLoadedSource(t *testing.T) 
 	}
 }
 
+
+func TestConcurrentLegacyAndRuntimeAliasesShareTheSameLoad(t *testing.T) {
+	implementation := &lazyExtensionServer{loadDelay: 100 * time.Millisecond, searchIDs: make(chan string, 16)}
+	client := newLazyLoadClient(t, implementation)
+	var resolutions atomic.Int32
+	client.setExtensionLoadHooks(func(_ context.Context, requested string) (string, *sandboxv1.ExtensionToLoad, error) {
+		resolutions.Add(1)
+		if requested != "legacy-package" && requested != "runtime-42" {
+			return "", nil, fmt.Errorf("unexpected requested ID %q", requested)
+		}
+		return "runtime-42", &sandboxv1.ExtensionToLoad{
+			ExtensionId: "runtime-42", JarPath: "/cache/extension.apk", ContentType: sandboxv1.ContentType_MANGA,
+		}, nil
+	}, nil)
+
+	const workers = 16
+	start := make(chan struct{})
+	var wait sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			<-start
+			id := "legacy-package"
+			if index%2 == 1 {
+				id = "runtime-42"
+			}
+			_, err := client.Search(context.Background(), id, "query", 1, nil)
+			errs <- err
+		}(i)
+	}
+	close(start)
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := implementation.loads.Load(); got != 1 {
+		t.Fatalf("LoadExtensions calls = %d, want 1 across aliases", got)
+	}
+	if got := implementation.searches.Load(); got != workers {
+		t.Fatalf("Search calls = %d, want %d", got, workers)
+	}
+	for i := 0; i < workers; i++ {
+		if id := <-implementation.searchIDs; id != "runtime-42" {
+			t.Fatalf("Search received %q, want canonical runtime ID", id)
+		}
+	}
+}
+

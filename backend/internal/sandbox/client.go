@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,7 @@ type Client struct {
 	extensionLoaded       ExtensionLoadedObserver
 	extensionLoadCache    map[string]string
 	extensionLoadAliases  map[string]map[string]struct{}
+	extensionLoadLocks    map[string]*sync.Mutex
 	extensionLoadGroup    singleflight.Group
 }
 
@@ -155,6 +157,51 @@ func (c *Client) rememberExtensionLoaded(requestedID, canonicalID string) {
 	aliases[canonicalBase] = struct{}{}
 }
 
+
+func (c *Client) extensionLoadLock(runtimeID string) *sync.Mutex {
+	c.extensionLoadMu.Lock()
+	defer c.extensionLoadMu.Unlock()
+	if c.extensionLoadLocks == nil {
+		c.extensionLoadLocks = make(map[string]*sync.Mutex)
+	}
+	lock := c.extensionLoadLocks[runtimeID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		c.extensionLoadLocks[runtimeID] = lock
+	}
+	return lock
+}
+
+// lockExtensionIDs keeps explicit installs and unloads ordered with lazy loads.
+// Sorting prevents deadlocks if a future caller supplies a multi-extension batch.
+func (c *Client) lockExtensionIDs(extensionIDs []string) func() {
+	unique := make(map[string]struct{}, len(extensionIDs))
+	for _, id := range extensionIDs {
+		base, _ := splitRuntimeExtensionID(id)
+		if base != "" {
+			unique[base] = struct{}{}
+		}
+	}
+	ids := make([]string, 0, len(unique))
+	for id := range unique {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	locks := make([]*sync.Mutex, 0, len(ids))
+	for _, id := range ids {
+		locks = append(locks, c.extensionLoadLock(id))
+	}
+	for _, lock := range locks {
+		lock.Lock()
+	}
+	return func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
+}
+
 func (c *Client) forgetExtensionLoaded(extensionID string) {
 	base, _ := splitRuntimeExtensionID(extensionID)
 	c.extensionLoadMu.Lock()
@@ -203,6 +250,34 @@ func (c *Client) prepareExtension(ctx context.Context, extensionID string) (stri
 		canonicalBase, _ := splitRuntimeExtensionID(canonicalID)
 		if canonicalBase == "" {
 			return nil, fmt.Errorf("resolve extension %q: empty canonical runtime ID", requestedBase)
+		}
+
+		// Different historical aliases can resolve to the same row. Serialize by
+		// canonical runtime ID, then re-check the cache and row after acquiring it.
+		lock := c.extensionLoadLock(canonicalBase)
+		lock.Lock()
+		defer lock.Unlock()
+
+		c.extensionLoadMu.RLock()
+		cached = c.extensionLoadCache[requestedBase]
+		if cached == "" {
+			cached = c.extensionLoadCache[canonicalBase]
+		}
+		c.extensionLoadMu.RUnlock()
+		if cached != "" {
+			c.rememberExtensionLoaded(requestedBase, cached)
+			return cached, nil
+		}
+
+		// The extension might have been updated while this request waited behind
+		// an explicit install/unload. Re-resolve so we never install a stale JAR.
+		canonicalID, request, err = resolver(ctx, requestedBase)
+		if err != nil {
+			return nil, fmt.Errorf("re-resolve extension %q: %w", requestedBase, err)
+		}
+		latestCanonicalBase, _ := splitRuntimeExtensionID(canonicalID)
+		if latestCanonicalBase != canonicalBase {
+			return nil, fmt.Errorf("extension %q changed runtime identity while loading", requestedBase)
 		}
 		if request != nil {
 			if request.GetExtensionId() == "" {
@@ -256,6 +331,15 @@ func (c *Client) withTimeout(ctx context.Context) (context.Context, context.Canc
 }
 
 func (c *Client) LoadExtensions(ctx context.Context, exts []*sandboxv1.ExtensionToLoad) (*sandboxv1.ExtensionList, error) {
+	ids := make([]string, 0, len(exts))
+	for _, extension := range exts {
+		if extension != nil {
+			ids = append(ids, extension.GetExtensionId())
+		}
+	}
+	unlock := c.lockExtensionIDs(ids)
+	defer unlock()
+
 	loaded, err := c.loadExtensionsRPC(ctx, exts)
 	if err != nil {
 		return nil, err
@@ -281,6 +365,8 @@ func (c *Client) ListLoadedExtensions(ctx context.Context) (*sandboxv1.Extension
 }
 
 func (c *Client) UnloadExtension(ctx context.Context, extensionID string) (*sandboxv1.Empty, error) {
+	unlock := c.lockExtensionIDs([]string{extensionID})
+	defer unlock()
 	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 	response, err := c.rpc.UnloadExtension(ctx, &sandboxv1.ExtensionRequest{ExtensionId: extensionID})

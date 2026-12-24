@@ -776,12 +776,9 @@ func (r *mutationResolver) UpdateExtension(ctx context.Context, packageName stri
 		return nil, err
 	}
 
-	stageStarted = time.Now()
-	_, err = c.UnloadExtension(ctx, runtimeExtensionBaseID(ext))
-	logExtensionPerf("update", "sandbox_unload", stageStarted, err)
-	if err != nil {
-		return nil, err
-	}
+	// LoadExtensions replaces the cached JAR under the sandbox registry's
+	// exclusive per-extension lifecycle gate. A separate unload would open a
+	// window where the first-use loader could race between unload and reload.
 	stageStarted = time.Now()
 	loaded, err := c.LoadExtensions(ctx, []*sandboxv1.ExtensionToLoad{{
 		ExtensionId: runtimeExtensionBaseID(ext),
