@@ -8,11 +8,11 @@ import (
 	"errors"
 	"io"
 	"log"
-	gosync "sync"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	gosync "sync"
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
@@ -27,7 +27,6 @@ import (
 	"tsunagu/backend/internal/auth"
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/mokusync"
-	"tsunagu/backend/internal/sandbox"
 	"tsunagu/backend/internal/titles"
 	"tsunagu/backend/internal/webui"
 )
