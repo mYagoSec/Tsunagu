@@ -226,6 +226,17 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		`CREATE TRIGGER extension_source_variant_relink_insert_v2
 		AFTER INSERT ON extension_source_variants
 		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM extensions owner_extension
+			WHERE owner_extension.id = NEW.extension_id
+			  AND owner_extension.package_name = NEW.package_name
+			  AND (
+				  NEW.repository_key IS NULL
+				  OR owner_extension.repository_id = (
+					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
+				  )
+			  )
+		 )
 		BEGIN
 			UPDATE media_sources
 			SET extension_id = NEW.extension_id,
@@ -249,6 +260,17 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		`CREATE TRIGGER extension_source_variant_relink_update_v2
 		AFTER UPDATE OF extension_id, available ON extension_source_variants
 		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM extensions owner_extension
+			WHERE owner_extension.id = NEW.extension_id
+			  AND owner_extension.package_name = NEW.package_name
+			  AND (
+				  NEW.repository_key IS NULL
+				  OR owner_extension.repository_id = (
+					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
+				  )
+			  )
+		 )
 		BEGIN
 			UPDATE media_sources
 			SET extension_id = NEW.extension_id,
