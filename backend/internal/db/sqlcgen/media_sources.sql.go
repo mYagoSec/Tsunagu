@@ -636,3 +636,50 @@ func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaS
 	)
 	return i, err
 }
+
+
+
+const getMediaSourceByExtensionIdentity = `-- name: GetMediaSourceByExtensionIdentity :one
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title,
+       s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at,
+       s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id
+FROM media_sources s
+JOIN extensions target ON target.id = ?
+JOIN repositories target_repo ON target_repo.id = target.repository_id
+WHERE s.kind = 'extension'
+  AND s.package_name = target.package_name
+  AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (s.extension_id IS NULL OR s.extension_id = target.id)
+  AND (
+      (s.repository_key IS NOT NULL AND s.repository_key = target_repo.repository_key)
+      OR (
+          s.repository_key IS NULL
+          AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = target.package_name) = 1
+      )
+  )
+  AND (target_repo.index_url != 'local:sideload' OR target.apk_url = '')
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
+
+type GetMediaSourceByExtensionIdentityParams struct {
+	ExtensionID    int64  `json:"extension_id"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaSourceByExtensionIdentity(ctx context.Context, arg GetMediaSourceByExtensionIdentityParams) (MediaSource, error) {
+	row := q.db.QueryRowContext(ctx, getMediaSourceByExtensionIdentity,
+		arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+	)
+	var i MediaSource
+	err := row.Scan(
+		&i.ID, &i.MediaID, &i.Kind, &i.ExtensionID, &i.ExtensionName, &i.PackageName,
+		&i.ExternalID, &i.Title, &i.CoverUrl, &i.Description, &i.Status, &i.Author,
+		&i.Artist, &i.Priority, &i.AddedAt, &i.ChaptersSyncedAt, &i.ExtensionRemovedAt,
+		&i.LegacySourceID,
+	)
+	return i, err
+}

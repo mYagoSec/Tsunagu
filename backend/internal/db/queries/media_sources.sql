@@ -57,6 +57,34 @@ ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
          s.priority, s.id
 LIMIT 1;
 
+-- name: GetMediaSourceByExtensionIdentity :one
+-- Reattach a detached source only when its retained repository snapshot matches
+-- the exact extension owner. Unknown provenance is recoverable only while the
+-- package still has one possible owner; package-less source IDs are never guessed.
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title,
+       s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at,
+       s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id
+FROM media_sources s
+JOIN extensions target ON target.id = ?
+JOIN repositories target_repo ON target_repo.id = target.repository_id
+WHERE s.kind = 'extension'
+  AND s.package_name = target.package_name
+  AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (s.extension_id IS NULL OR s.extension_id = target.id)
+  AND (
+      (s.repository_key IS NOT NULL AND s.repository_key = target_repo.repository_key)
+      OR (
+          s.repository_key IS NULL
+          AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = target.package_name) = 1
+      )
+  )
+  AND (target_repo.index_url != 'local:sideload' OR target.apk_url = '')
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1;
+
 -- name: GetLocalMediaSource :one
 SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources WHERE media_id = ? AND kind = 'local';
 

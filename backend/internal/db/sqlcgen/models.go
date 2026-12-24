@@ -80,6 +80,7 @@ type Download struct {
 }
 
 type ExtensionSourceVariant struct {
+	RepositoryKey  sql.NullString `json:"repository_key"`
     PackageName   string         `json:"package_name"`
     SourceID      int64          `json:"source_id"`
     ExtensionID   sql.NullInt64  `json:"extension_id"`

@@ -169,8 +169,8 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 			ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			existing, err = q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-				PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+			existing, err = q.GetMediaSourceByExtensionIdentity(ctx, sqlcgen.GetMediaSourceByExtensionIdentityParams{
+				ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 			})
 		}
 		switch {

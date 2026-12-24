@@ -48,8 +48,8 @@ func ForSource(ctx context.Context, q *sqlcgen.Queries, l Listing) (sqlcgen.Medi
 	if errors.Is(err, sql.ErrNoRows) {
 		// Imported Mihon/MangaDex rows may have no local extension_id. Relink only
 		// through the retained legacy package/source identity, never by a guessed repo.
-		src, err = q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-			PackageName: l.Extension.PackageName, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+		src, err = q.GetMediaSourceByExtensionIdentity(ctx, sqlcgen.GetMediaSourceByExtensionIdentityParams{
+			ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 		})
 	}
 	if errors.Is(err, sql.ErrNoRows) {
