@@ -94,374 +94,8 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	mustExec(t, conn, "UPDATE media SET sync_key = ? WHERE id = 1", legacyV1SyncKey)
 	mustExec(t, conn, "INSERT INTO media_sync_aliases (key, media_id) VALUES (?, 1)", legacyV1AliasKey)
 
-	var script []string
-	script = append(script,
-		"ALTER TABLE repositories ADD COLUMN repository_key TEXT;",
-		"ALTER TABLE repositories ADD COLUMN archived_at TIMESTAMP;",
-	)
-	for id, key := range repoKeys {
-		script = append(script, fmt.Sprintf("UPDATE repositories SET repository_key = %s WHERE id = %d;", sqlString(key), id))
-	}
-	script = append(script,
-		"CREATE UNIQUE INDEX idx_repositories_repository_key ON repositories(repository_key);",
-		"DROP TRIGGER IF EXISTS extension_source_variant_relink;",
-		"DROP TRIGGER IF EXISTS extension_source_variant_removed;",
-		"DROP TRIGGER IF EXISTS extension_source_default_insert;",
-		"DROP TRIGGER IF EXISTS extension_source_default_update;",
-		"DROP TRIGGER IF EXISTS extension_source_variant_relink_update;",
-		"DROP TRIGGER IF EXISTS mihon_source_relink_insert;",
-		"DROP TRIGGER IF EXISTS mihon_source_relink_source_id;",
-		"DROP TRIGGER IF EXISTS title_sources_relink;",
-		`CREATE TABLE extensions_new (
-			id INTEGER PRIMARY KEY,
-			runtime_id TEXT NOT NULL UNIQUE,
-			repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
-			package_name TEXT NOT NULL,
-			name TEXT NOT NULL,
-			version TEXT NOT NULL,
-			content_type TEXT NOT NULL CHECK (content_type IN ('manga', 'novel', 'anime')),
-			lang TEXT NOT NULL,
-			icon_url TEXT,
-			icon_local_path TEXT,
-			apk_url TEXT NOT NULL,
-			jar_url TEXT,
-			jar_path TEXT,
-			installed BOOLEAN NOT NULL DEFAULT FALSE,
-			enabled BOOLEAN NOT NULL DEFAULT TRUE,
-			discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			installed_at TIMESTAMP,
-			installed_version TEXT,
-			needs_update BOOLEAN GENERATED ALWAYS AS (
-				installed AND installed_version IS NOT NULL AND installed_version != version
-			) STORED,
-			is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
-			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
-			source_id INTEGER NOT NULL DEFAULT 0,
-			base_url TEXT NOT NULL DEFAULT '',
-			UNIQUE(repository_id, package_name)
-		);`,
-		`INSERT INTO extensions_new (
-			id, runtime_id, repository_id, package_name, name, version, content_type, lang,
-			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
-			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
-		)
-		SELECT id,
-			lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' ||
-			substr(lower(hex(randomblob(2))), 2) || '-' ||
-			substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-			lower(hex(randomblob(6))),
-			repository_id, package_name, name, version, content_type, lang,
-			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
-			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
-		FROM extensions;`,
-		"DROP TABLE extensions;",
-		"ALTER TABLE extensions_new RENAME TO extensions;",
-		"CREATE INDEX idx_extensions_repository_id ON extensions(repository_id);",
-		"CREATE INDEX idx_extensions_installed ON extensions(installed) WHERE installed = TRUE;",
-		`CREATE TABLE extension_source_variants_new (
-			repository_key TEXT,
-			package_name TEXT NOT NULL,
-			source_id INTEGER NOT NULL,
-			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
-			name TEXT NOT NULL DEFAULT '',
-			lang TEXT NOT NULL DEFAULT 'all',
-			icon_url TEXT,
-			content_type TEXT NOT NULL DEFAULT 'manga',
-			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
-			base_url TEXT NOT NULL DEFAULT '',
-			is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
-			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			available BOOLEAN NOT NULL DEFAULT TRUE CHECK (available IN (TRUE, FALSE)),
-			PRIMARY KEY(repository_key, package_name, source_id)
-		);`,
-		`INSERT INTO extension_source_variants_new (
-			rowid, repository_key, package_name, source_id, extension_id, name, lang, icon_url,
-			content_type, supports_latest, base_url, is_preferred, updated_at, available
-		)
-		SELECT v.rowid,
-			CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END,
-			v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url,
-			v.content_type, v.supports_latest, v.base_url, v.is_preferred, v.updated_at, v.available
-		FROM extension_source_variants v
-		LEFT JOIN extensions e ON e.id = v.extension_id AND e.package_name = v.package_name
-		LEFT JOIN repositories r ON r.id = e.repository_id;`,
-		"DROP TABLE extension_source_variants;",
-		"ALTER TABLE extension_source_variants_new RENAME TO extension_source_variants;",
-		"CREATE INDEX idx_extension_source_variants_extension ON extension_source_variants(extension_id);",
-		"CREATE INDEX idx_extension_source_variants_source_id ON extension_source_variants(source_id);",
-		`CREATE UNIQUE INDEX idx_extension_source_variants_unknown_identity
-			ON extension_source_variants(package_name, source_id)
-			WHERE repository_key IS NULL;`,
-		"ALTER TABLE media_sources ADD COLUMN repository_key TEXT;",
-		"ALTER TABLE media_sources ADD COLUMN repository_name TEXT;",
-		`UPDATE media_sources
-		SET repository_key = (
-			SELECT CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END
-			FROM extensions e JOIN repositories r ON r.id = e.repository_id
-			WHERE e.id = media_sources.extension_id
-			  AND media_sources.kind = 'extension'
-			  AND media_sources.package_name != ''
-			  AND media_sources.package_name = e.package_name
-		),
-		repository_name = (
-			SELECT CASE
-				WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL
-				WHEN r.index_url = 'local:sideload' THEN 'Sideloaded'
-				ELSE COALESCE(NULLIF(r.name, ''), r.index_url)
-			END
-			FROM extensions e JOIN repositories r ON r.id = e.repository_id
-			WHERE e.id = media_sources.extension_id
-			  AND media_sources.kind = 'extension'
-			  AND media_sources.package_name != ''
-			  AND media_sources.package_name = e.package_name
-		)
-		WHERE extension_id IS NOT NULL;`,
-		"DROP INDEX IF EXISTS idx_media_sources_identity;",
-		`CREATE UNIQUE INDEX idx_media_sources_repository_identity
-			ON media_sources(repository_key, package_name, COALESCE(legacy_source_id, 0), external_id)
-			WHERE kind = 'extension' AND repository_key IS NOT NULL AND package_name != '';`,
-		`CREATE UNIQUE INDEX idx_media_sources_unknown_identity
-			ON media_sources(package_name, COALESCE(legacy_source_id, 0), external_id)
-			WHERE kind = 'extension' AND repository_key IS NULL AND package_name != '';`,
-		`CREATE TRIGGER extension_source_variant_relink_insert_v2
-		AFTER INSERT ON extension_source_variants
-		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
-		 AND EXISTS (
-			SELECT 1 FROM extensions owner_extension
-			WHERE owner_extension.id = NEW.extension_id
-			  AND owner_extension.package_name = NEW.package_name
-			  AND (
-				  NEW.repository_key IS NULL
-				  OR owner_extension.repository_id = (
-					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
-				  )
-			  )
-		 )
-		BEGIN
-			UPDATE media_sources
-			SET extension_id = NEW.extension_id,
-				extension_name = NEW.name,
-				extension_removed_at = NULL
-			WHERE kind = 'extension'
-			  AND (
-			  repository_key = NEW.repository_key
-			  OR (
-				  repository_key IS NULL
-				  AND (
-					  extension_id = NEW.extension_id
-					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
-				  )
-			  )
-		  )
-			  AND package_name = NEW.package_name
-			  AND legacy_source_id = NEW.source_id
-			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
-		END;`,
-		`CREATE TRIGGER extension_source_variant_relink_update_v2
-		AFTER UPDATE OF extension_id, available ON extension_source_variants
-		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
-		 AND EXISTS (
-			SELECT 1 FROM extensions owner_extension
-			WHERE owner_extension.id = NEW.extension_id
-			  AND owner_extension.package_name = NEW.package_name
-			  AND (
-				  NEW.repository_key IS NULL
-				  OR owner_extension.repository_id = (
-					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
-				  )
-			  )
-		 )
-		BEGIN
-			UPDATE media_sources
-			SET extension_id = NEW.extension_id,
-				extension_name = NEW.name,
-				extension_removed_at = NULL
-			WHERE kind = 'extension'
-			  AND (
-			  repository_key = NEW.repository_key
-			  OR (
-				  repository_key IS NULL
-				  AND (
-					  extension_id = NEW.extension_id
-					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
-				  )
-			  )
-		  )
-			  AND package_name = NEW.package_name
-			  AND legacy_source_id = NEW.source_id
-			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
-		END;`,
-		`CREATE TRIGGER extension_source_variant_removed_v2
-		AFTER DELETE ON extension_source_variants
-		WHEN OLD.extension_id IS NOT NULL
-		BEGIN
-			UPDATE media_sources
-			SET extension_id = NULL,
-				extension_removed_at = CURRENT_TIMESTAMP
-			WHERE kind = 'extension'
-			  AND repository_key IS OLD.repository_key
-			  AND package_name = OLD.package_name
-			  AND legacy_source_id = OLD.source_id
-			  AND extension_id = OLD.extension_id;
-		END;`,
-		`CREATE TRIGGER extension_source_default_insert_v2
-		AFTER INSERT ON extensions
-		WHEN NEW.source_id != 0 AND NEW.package_name != ''
-		  AND NOT EXISTS (
-			SELECT 1 FROM repositories r
-			WHERE r.id = NEW.repository_id
-			  AND r.index_url = 'local:sideload'
-			  AND NEW.apk_url != ''
-		  )
-		BEGIN
-			INSERT INTO extension_source_variants
-				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
-				 content_type, supports_latest, base_url, is_preferred, available)
-			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
-				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
-			FROM repositories r
-			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
-			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
-				extension_id = excluded.extension_id,
-				name = excluded.name,
-				lang = excluded.lang,
-				icon_url = excluded.icon_url,
-				content_type = excluded.content_type,
-				supports_latest = excluded.supports_latest,
-				base_url = excluded.base_url,
-				is_preferred = TRUE,
-				available = TRUE,
-				updated_at = CURRENT_TIMESTAMP;
-		END;`,
-		`CREATE TRIGGER extension_source_default_update_v2
-		AFTER UPDATE OF source_id ON extensions
-		WHEN NEW.source_id != 0 AND OLD.source_id IS NOT NEW.source_id AND NEW.package_name != ''
-		  AND NOT EXISTS (
-			SELECT 1 FROM repositories r
-			WHERE r.id = NEW.repository_id
-			  AND r.index_url = 'local:sideload'
-			  AND NEW.apk_url != ''
-		  )
-		BEGIN
-			UPDATE extension_source_variants
-			SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
-			WHERE repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
-			  AND package_name = NEW.package_name;
-			INSERT INTO extension_source_variants
-				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
-				 content_type, supports_latest, base_url, is_preferred, available)
-			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
-				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
-			FROM repositories r
-			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
-			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
-				extension_id = excluded.extension_id,
-				name = excluded.name,
-				lang = excluded.lang,
-				icon_url = excluded.icon_url,
-				content_type = excluded.content_type,
-				supports_latest = excluded.supports_latest,
-				base_url = excluded.base_url,
-				is_preferred = TRUE,
-				available = TRUE,
-				updated_at = CURRENT_TIMESTAMP;
-		END;`,
-	)
-	script = append(script,
-		`CREATE TRIGGER mihon_source_relink_insert_v2
-		AFTER INSERT ON extensions
-		WHEN NEW.source_id != 0 AND NEW.package_name != ''
-		 AND EXISTS (
-			SELECT 1 FROM repositories owner_repo
-			WHERE owner_repo.id = NEW.repository_id
-			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
-		 )
-		BEGIN
-			UPDATE media_sources
-			SET extension_id = NEW.id,
-				extension_name = NEW.name,
-				package_name = NEW.package_name,
-				repository_key = COALESCE(repository_key, (
-					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
-				)),
-				repository_name = COALESCE(repository_name, (
-					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
-					FROM repositories r WHERE r.id = NEW.repository_id
-				)),
-				extension_removed_at = NULL
-			WHERE kind = 'extension'
-			  AND package_name = NEW.package_name
-			  AND extension_id IS NULL
-			  AND legacy_source_id = NEW.source_id
-			  AND (
-				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
-				  OR (
-					  repository_key IS NULL
-					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
-				  )
-			  )
-			  AND NOT EXISTS (
-				  SELECT 1 FROM media_sources existing
-				  WHERE existing.id != media_sources.id
-					AND existing.kind = 'extension'
-					AND existing.package_name = NEW.package_name
-					AND existing.external_id = media_sources.external_id
-					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
-					AND (
-						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
-						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
-					)
-			  );
-		END;`,
-		`CREATE TRIGGER mihon_source_relink_source_id_v2
-		AFTER UPDATE OF source_id ON extensions
-		WHEN NEW.source_id != 0 AND NEW.source_id IS NOT OLD.source_id AND NEW.package_name != ''
-		 AND EXISTS (
-			SELECT 1 FROM repositories owner_repo
-			WHERE owner_repo.id = NEW.repository_id
-			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
-		 )
-		BEGIN
-			UPDATE media_sources
-			SET extension_id = NEW.id,
-				extension_name = NEW.name,
-				package_name = NEW.package_name,
-				repository_key = COALESCE(repository_key, (
-					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
-				)),
-				repository_name = COALESCE(repository_name, (
-					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
-					FROM repositories r WHERE r.id = NEW.repository_id
-				)),
-				extension_removed_at = NULL
-			WHERE kind = 'extension'
-			  AND package_name = NEW.package_name
-			  AND extension_id IS NULL
-			  AND legacy_source_id = NEW.source_id
-			  AND (
-				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
-				  OR (
-					  repository_key IS NULL
-					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
-				  )
-			  )
-			  AND NOT EXISTS (
-				  SELECT 1 FROM media_sources existing
-				  WHERE existing.id != media_sources.id
-					AND existing.kind = 'extension'
-					AND existing.package_name = NEW.package_name
-					AND existing.external_id = media_sources.external_id
-					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
-					AND (
-						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
-						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
-					)
-			  );
-		END;`,
-
-	)
-
-	if err := migrateRebuild(conn, "synthetic_repository_identity_v2.sql", strings.Join(script, "\n")); err != nil {
+	script := syntheticRepositoryIdentityV2Script(repoKeys)
+	if err := migrateRebuild(conn, "synthetic_repository_identity_v2.sql", script); err != nil {
 		t.Fatalf("synthetic rebuild failed: %v", err)
 	}
 
@@ -901,6 +535,378 @@ if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHER
 	}
 }
 
+
+func syntheticRepositoryIdentityV2Script(repoKeys map[int64]string) string {
+	var script []string
+	script = append(script,
+		"ALTER TABLE repositories ADD COLUMN repository_key TEXT;",
+		"ALTER TABLE repositories ADD COLUMN archived_at TIMESTAMP;",
+	)
+	for id, key := range repoKeys {
+		script = append(script, fmt.Sprintf("UPDATE repositories SET repository_key = %s WHERE id = %d;", sqlString(key), id))
+	}
+	script = append(script,
+		"CREATE UNIQUE INDEX idx_repositories_repository_key ON repositories(repository_key);",
+		"DROP TRIGGER IF EXISTS extension_source_variant_relink;",
+		"DROP TRIGGER IF EXISTS extension_source_variant_removed;",
+		"DROP TRIGGER IF EXISTS extension_source_default_insert;",
+		"DROP TRIGGER IF EXISTS extension_source_default_update;",
+		"DROP TRIGGER IF EXISTS extension_source_variant_relink_update;",
+		"DROP TRIGGER IF EXISTS mihon_source_relink_insert;",
+		"DROP TRIGGER IF EXISTS mihon_source_relink_source_id;",
+		"DROP TRIGGER IF EXISTS title_sources_relink;",
+		`CREATE TABLE extensions_new (
+			id INTEGER PRIMARY KEY,
+			runtime_id TEXT NOT NULL UNIQUE,
+			repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+			package_name TEXT NOT NULL,
+			name TEXT NOT NULL,
+			version TEXT NOT NULL,
+			content_type TEXT NOT NULL CHECK (content_type IN ('manga', 'novel', 'anime')),
+			lang TEXT NOT NULL,
+			icon_url TEXT,
+			icon_local_path TEXT,
+			apk_url TEXT NOT NULL,
+			jar_url TEXT,
+			jar_path TEXT,
+			installed BOOLEAN NOT NULL DEFAULT FALSE,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			installed_at TIMESTAMP,
+			installed_version TEXT,
+			needs_update BOOLEAN GENERATED ALWAYS AS (
+				installed AND installed_version IS NOT NULL AND installed_version != version
+			) STORED,
+			is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			source_id INTEGER NOT NULL DEFAULT 0,
+			base_url TEXT NOT NULL DEFAULT '',
+			UNIQUE(repository_id, package_name)
+		);`,
+		`INSERT INTO extensions_new (
+			id, runtime_id, repository_id, package_name, name, version, content_type, lang,
+			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
+		)
+		SELECT id,
+			lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' ||
+			substr(lower(hex(randomblob(2))), 2) || '-' ||
+			substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
+			lower(hex(randomblob(6))),
+			repository_id, package_name, name, version, content_type, lang,
+			icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+			discovered_at, installed_at, installed_version, is_nsfw, supports_latest, source_id, base_url
+		FROM extensions;`,
+		"DROP TABLE extensions;",
+		"ALTER TABLE extensions_new RENAME TO extensions;",
+		"CREATE INDEX idx_extensions_repository_id ON extensions(repository_id);",
+		"CREATE INDEX idx_extensions_installed ON extensions(installed) WHERE installed = TRUE;",
+		`CREATE TABLE extension_source_variants_new (
+			repository_key TEXT,
+			package_name TEXT NOT NULL,
+			source_id INTEGER NOT NULL,
+			extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+			name TEXT NOT NULL DEFAULT '',
+			lang TEXT NOT NULL DEFAULT 'all',
+			icon_url TEXT,
+			content_type TEXT NOT NULL DEFAULT 'manga',
+			supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
+			base_url TEXT NOT NULL DEFAULT '',
+			is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			available BOOLEAN NOT NULL DEFAULT TRUE CHECK (available IN (TRUE, FALSE)),
+			PRIMARY KEY(repository_key, package_name, source_id)
+		);`,
+		`INSERT INTO extension_source_variants_new (
+			rowid, repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+			content_type, supports_latest, base_url, is_preferred, updated_at, available
+		)
+		SELECT v.rowid,
+			CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END,
+			v.package_name, v.source_id, v.extension_id, v.name, v.lang, v.icon_url,
+			v.content_type, v.supports_latest, v.base_url, v.is_preferred, v.updated_at, v.available
+		FROM extension_source_variants v
+		LEFT JOIN extensions e ON e.id = v.extension_id AND e.package_name = v.package_name
+		LEFT JOIN repositories r ON r.id = e.repository_id;`,
+		"DROP TABLE extension_source_variants;",
+		"ALTER TABLE extension_source_variants_new RENAME TO extension_source_variants;",
+		"CREATE INDEX idx_extension_source_variants_extension ON extension_source_variants(extension_id);",
+		"CREATE INDEX idx_extension_source_variants_source_id ON extension_source_variants(source_id);",
+		`CREATE UNIQUE INDEX idx_extension_source_variants_unknown_identity
+			ON extension_source_variants(package_name, source_id)
+			WHERE repository_key IS NULL;`,
+		"ALTER TABLE media_sources ADD COLUMN repository_key TEXT;",
+		"ALTER TABLE media_sources ADD COLUMN repository_name TEXT;",
+		`UPDATE media_sources
+		SET repository_key = (
+			SELECT CASE WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL ELSE r.repository_key END
+			FROM extensions e JOIN repositories r ON r.id = e.repository_id
+			WHERE e.id = media_sources.extension_id
+			  AND media_sources.kind = 'extension'
+			  AND media_sources.package_name != ''
+			  AND media_sources.package_name = e.package_name
+		),
+		repository_name = (
+			SELECT CASE
+				WHEN r.index_url = 'local:sideload' AND e.apk_url != '' THEN NULL
+				WHEN r.index_url = 'local:sideload' THEN 'Sideloaded'
+				ELSE COALESCE(NULLIF(r.name, ''), r.index_url)
+			END
+			FROM extensions e JOIN repositories r ON r.id = e.repository_id
+			WHERE e.id = media_sources.extension_id
+			  AND media_sources.kind = 'extension'
+			  AND media_sources.package_name != ''
+			  AND media_sources.package_name = e.package_name
+		)
+		WHERE extension_id IS NOT NULL;`,
+		"DROP INDEX IF EXISTS idx_media_sources_identity;",
+		`CREATE UNIQUE INDEX idx_media_sources_repository_identity
+			ON media_sources(repository_key, package_name, COALESCE(legacy_source_id, 0), external_id)
+			WHERE kind = 'extension' AND repository_key IS NOT NULL AND package_name != '';`,
+		`CREATE UNIQUE INDEX idx_media_sources_unknown_identity
+			ON media_sources(package_name, COALESCE(legacy_source_id, 0), external_id)
+			WHERE kind = 'extension' AND repository_key IS NULL AND package_name != '';`,
+		`CREATE TRIGGER extension_source_variant_relink_insert_v2
+		AFTER INSERT ON extension_source_variants
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM extensions owner_extension
+			WHERE owner_extension.id = NEW.extension_id
+			  AND owner_extension.package_name = NEW.package_name
+			  AND (
+				  NEW.repository_key IS NULL
+				  OR owner_extension.repository_id = (
+					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
+				  )
+			  )
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.extension_id,
+				extension_name = NEW.name,
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND (
+			  repository_key = NEW.repository_key
+			  OR (
+				  repository_key IS NULL
+				  AND (
+					  extension_id = NEW.extension_id
+					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+		  )
+			  AND package_name = NEW.package_name
+			  AND legacy_source_id = NEW.source_id
+			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
+		END;`,
+		`CREATE TRIGGER extension_source_variant_relink_update_v2
+		AFTER UPDATE OF extension_id, available ON extension_source_variants
+		WHEN NEW.extension_id IS NOT NULL AND NEW.available = TRUE AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM extensions owner_extension
+			WHERE owner_extension.id = NEW.extension_id
+			  AND owner_extension.package_name = NEW.package_name
+			  AND (
+				  NEW.repository_key IS NULL
+				  OR owner_extension.repository_id = (
+					  SELECT id FROM repositories WHERE repository_key = NEW.repository_key
+				  )
+			  )
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.extension_id,
+				extension_name = NEW.name,
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND (
+			  repository_key = NEW.repository_key
+			  OR (
+				  repository_key IS NULL
+				  AND (
+					  extension_id = NEW.extension_id
+					  OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+		  )
+			  AND package_name = NEW.package_name
+			  AND legacy_source_id = NEW.source_id
+			  AND (extension_id IS NULL OR extension_id = NEW.extension_id);
+		END;`,
+		`CREATE TRIGGER extension_source_variant_removed_v2
+		AFTER DELETE ON extension_source_variants
+		WHEN OLD.extension_id IS NOT NULL
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NULL,
+				extension_removed_at = CURRENT_TIMESTAMP
+			WHERE kind = 'extension'
+			  AND repository_key IS OLD.repository_key
+			  AND package_name = OLD.package_name
+			  AND legacy_source_id = OLD.source_id
+			  AND extension_id = OLD.extension_id;
+		END;`,
+		`CREATE TRIGGER extension_source_default_insert_v2
+		AFTER INSERT ON extensions
+		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM repositories r
+			WHERE r.id = NEW.repository_id
+			  AND r.index_url = 'local:sideload'
+			  AND NEW.apk_url != ''
+		  )
+		BEGIN
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+				 content_type, supports_latest, base_url, is_preferred, available)
+			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
+				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
+			FROM repositories r
+			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
+			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
+				extension_id = excluded.extension_id,
+				name = excluded.name,
+				lang = excluded.lang,
+				icon_url = excluded.icon_url,
+				content_type = excluded.content_type,
+				supports_latest = excluded.supports_latest,
+				base_url = excluded.base_url,
+				is_preferred = TRUE,
+				available = TRUE,
+				updated_at = CURRENT_TIMESTAMP;
+		END;`,
+		`CREATE TRIGGER extension_source_default_update_v2
+		AFTER UPDATE OF source_id ON extensions
+		WHEN NEW.source_id != 0 AND OLD.source_id IS NOT NEW.source_id AND NEW.package_name != ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM repositories r
+			WHERE r.id = NEW.repository_id
+			  AND r.index_url = 'local:sideload'
+			  AND NEW.apk_url != ''
+		  )
+		BEGIN
+			UPDATE extension_source_variants
+			SET is_preferred = FALSE, updated_at = CURRENT_TIMESTAMP
+			WHERE repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+			  AND package_name = NEW.package_name;
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, icon_url,
+				 content_type, supports_latest, base_url, is_preferred, available)
+			SELECT r.repository_key, NEW.package_name, NEW.source_id, NEW.id, NEW.name, NEW.lang,
+				NEW.icon_url, NEW.content_type, NEW.supports_latest, NEW.base_url, TRUE, TRUE
+			FROM repositories r
+			WHERE r.id = NEW.repository_id AND r.repository_key IS NOT NULL
+			ON CONFLICT(repository_key, package_name, source_id) DO UPDATE SET
+				extension_id = excluded.extension_id,
+				name = excluded.name,
+				lang = excluded.lang,
+				icon_url = excluded.icon_url,
+				content_type = excluded.content_type,
+				supports_latest = excluded.supports_latest,
+				base_url = excluded.base_url,
+				is_preferred = TRUE,
+				available = TRUE,
+				updated_at = CURRENT_TIMESTAMP;
+		END;`,
+	)
+	script = append(script,
+		`CREATE TRIGGER mihon_source_relink_insert_v2
+		AFTER INSERT ON extensions
+		WHEN NEW.source_id != 0 AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM repositories owner_repo
+			WHERE owner_repo.id = NEW.repository_id
+			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.id,
+				extension_name = NEW.name,
+				package_name = NEW.package_name,
+				repository_key = COALESCE(repository_key, (
+					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				repository_name = COALESCE(repository_name, (
+					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
+					FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND package_name = NEW.package_name
+			  AND extension_id IS NULL
+			  AND legacy_source_id = NEW.source_id
+			  AND (
+				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+				  OR (
+					  repository_key IS NULL
+					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM media_sources existing
+				  WHERE existing.id != media_sources.id
+					AND existing.kind = 'extension'
+					AND existing.package_name = NEW.package_name
+					AND existing.external_id = media_sources.external_id
+					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
+					AND (
+						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
+					)
+			  );
+		END;`,
+		`CREATE TRIGGER mihon_source_relink_source_id_v2
+		AFTER UPDATE OF source_id ON extensions
+		WHEN NEW.source_id != 0 AND NEW.source_id IS NOT OLD.source_id AND NEW.package_name != ''
+		 AND EXISTS (
+			SELECT 1 FROM repositories owner_repo
+			WHERE owner_repo.id = NEW.repository_id
+			  AND (owner_repo.index_url != 'local:sideload' OR NEW.apk_url = '')
+		 )
+		BEGIN
+			UPDATE media_sources
+			SET extension_id = NEW.id,
+				extension_name = NEW.name,
+				package_name = NEW.package_name,
+				repository_key = COALESCE(repository_key, (
+					SELECT r.repository_key FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				repository_name = COALESCE(repository_name, (
+					SELECT COALESCE(NULLIF(r.name, ''), r.index_url)
+					FROM repositories r WHERE r.id = NEW.repository_id
+				)),
+				extension_removed_at = NULL
+			WHERE kind = 'extension'
+			  AND package_name = NEW.package_name
+			  AND extension_id IS NULL
+			  AND legacy_source_id = NEW.source_id
+			  AND (
+				  repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+				  OR (
+					  repository_key IS NULL
+					  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = NEW.package_name) = 1
+				  )
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM media_sources existing
+				  WHERE existing.id != media_sources.id
+					AND existing.kind = 'extension'
+					AND existing.package_name = NEW.package_name
+					AND existing.external_id = media_sources.external_id
+					AND COALESCE(existing.legacy_source_id, 0) = COALESCE(media_sources.legacy_source_id, 0)
+					AND (
+						existing.repository_key = (SELECT repository_key FROM repositories WHERE id = NEW.repository_id)
+						OR (existing.repository_key IS NULL AND media_sources.repository_key IS NULL)
+					)
+			  );
+		END;`,
+
+	)
+
+	return strings.Join(script, "\n")
+}
+
 func repositoryIdentityFixtureCounts(t *testing.T, conn *sql.DB) [9]int {
 	t.Helper()
 	return [9]int{
@@ -1007,5 +1013,95 @@ func TestRepositoryIdentitySyntheticRebuildRejectsCanonicalCollision(t *testing.
 	}
 	if count := scalar[int](t, conn, "SELECT COUNT(*) FROM repositories"); count != 2 {
 		t.Fatalf("canonical collision changed repository rows: got %d, want 2", count)
+	}
+}
+
+
+func TestRepositoryIdentityV2SyntheticSQLiteRebuildRollsBackLateForeignKeyViolation(t *testing.T) {
+	conn := openAt(t, filepath.Join(t.TempDir(), "repository-identity-v2-rollback.db"), "0040_require_source_package_provenance.sql")
+
+	repoAURL := "https://repo-a.example/index.min.json"
+	repoBURL := "https://repo-b.example/index.min.json"
+	repoAKey, err := repository.RepositoryIdentityKey(repoAURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoBKey, err := repository.RepositoryIdentityKey(repoBURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `INSERT INTO repositories (id, index_url, name) VALUES
+		(1, ?, 'Repository A'),
+		(2, ?, 'Repository B'),
+		(3, 'local:sideload', 'Sideloaded')`, repoAURL, repoBURL)
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (10, 1, 'org.example.rollback', 'Rollback Extension', '1', 'manga', 'en', 'https://repo-a.example/a.apk', 701)`)
+	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
+		VALUES (1, 'Rollback Extension', '/rollback', 'manga', 'Rollback Title')`)
+	mustExec(t, conn, `INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
+		VALUES (100, 1, 'extension', 10, 'Rollback Extension', 'org.example.rollback', '/rollback', 'Rollback Title', 0, 701)`)
+
+	before := repositoryIdentityFixtureCounts(t, conn)
+	repoKeys := map[int64]string{
+		1: repoAKey,
+		2: repoBKey,
+		3: repository.SideloadRepositoryKey,
+	}
+	script := syntheticRepositoryIdentityV2Script(repoKeys) + `
+	INSERT INTO chapters (id, media_id, source_id, external_id, number)
+	VALUES (9999, 999999, 999999, '/late-fk-failure', 1);`
+
+	if err := migrateRebuild(conn, "synthetic_repository_identity_v2_failure.sql", script); err == nil {
+		t.Fatal("full composite rebuild with a late foreign-key violation unexpectedly succeeded")
+	}
+
+	after := repositoryIdentityFixtureCounts(t, conn)
+	if before != after {
+		t.Fatalf("late rebuild failure changed fixture row counts: before=%v after=%v", before, after)
+	}
+	for _, column := range []struct {
+		table string
+		name  string
+	}{
+		{table: "repositories", name: "repository_key"},
+		{table: "repositories", name: "archived_at"},
+		{table: "extensions", name: "runtime_id"},
+		{table: "extension_source_variants", name: "repository_key"},
+		{table: "media_sources", name: "repository_key"},
+		{table: "media_sources", name: "repository_name"},
+	} {
+		if exists := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", column.table, column.name); exists != 0 {
+			t.Errorf("failed full rebuild left %s.%s behind", column.table, column.name)
+		}
+	}
+	for _, object := range []struct {
+		kind string
+		name string
+	}{
+		{kind: "index", name: "idx_repositories_repository_key"},
+		{kind: "index", name: "idx_media_sources_repository_identity"},
+		{kind: "trigger", name: "extension_source_variant_relink_insert_v2"},
+		{kind: "trigger", name: "mihon_source_relink_insert_v2"},
+	} {
+		if exists := scalar[int](t, conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?", object.kind, object.name); exists != 0 {
+			t.Errorf("failed full rebuild left %s %s behind", object.kind, object.name)
+		}
+	}
+	if legacyTrigger := scalar[int](t, conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'extension_source_variant_relink'"); legacyTrigger != 1 {
+		t.Fatalf("rollback did not restore the legacy trigger: count=%d", legacyTrigger)
+	}
+	if recorded := scalar[int](t, conn, "SELECT COUNT(*) FROM schema_migrations WHERE name = 'synthetic_repository_identity_v2_failure.sql'"); recorded != 0 {
+		t.Fatal("failed full composite rebuild was recorded as applied")
+	}
+	if violations := scalar[int](t, conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"); violations != 0 {
+		t.Fatalf("rollback left %d foreign-key violations", violations)
+	}
+	if enabled := scalar[int](t, conn, "PRAGMA foreign_keys"); enabled != 1 {
+		t.Fatalf("foreign keys were not restored after full rollback: %d", enabled)
+	}
+	if legacyAlter := scalar[int](t, conn, "PRAGMA legacy_alter_table"); legacyAlter != 0 {
+		t.Fatalf("legacy_alter_table was not restored after full rollback: %d", legacyAlter)
 	}
 }
