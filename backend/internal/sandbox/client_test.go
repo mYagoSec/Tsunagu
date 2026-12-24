@@ -307,8 +307,8 @@ func TestExplicitLoadAndUnloadUpdateFirstUseCache(t *testing.T) {
 	if _, err := client.Search(context.Background(), "runtime-17", "query", 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolutions.Load(); got != 1 {
-		t.Fatalf("resolver calls after unload = %d, want 1", got)
+	if got := resolutions.Load(); got != 2 {
+		t.Fatalf("resolver calls after unload = %d, want 2 (canonical lookup + locked refresh)", got)
 	}
 	if got := implementation.loads.Load(); got != 2 {
 		t.Fatalf("LoadExtensions calls = %d, want explicit load + lazy reload", got)
