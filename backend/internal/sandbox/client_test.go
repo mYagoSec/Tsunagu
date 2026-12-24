@@ -235,8 +235,8 @@ func TestExtensionFirstUseSharesOneLoadAcrossConcurrentLanguageVariants(t *testi
 	if got := implementation.loads.Load(); got != 1 {
 		t.Fatalf("LoadExtensions calls = %d, want 1", got)
 	}
-	if got := resolutions.Load(); got != 1 {
-		t.Fatalf("resolver calls = %d, want 1", got)
+	if got := resolutions.Load(); got != 2 {
+		t.Fatalf("resolver calls = %d, want 2 (initial canonical lookup + refresh under the per-extension lock)", got)
 	}
 	if got := observations.Load(); got != 1 {
 		t.Fatalf("loaded observers = %d, want 1", got)
@@ -275,8 +275,8 @@ func TestExtensionFirstUseRetriesAfterLoadFailure(t *testing.T) {
 	if got := implementation.searches.Load(); got != 1 {
 		t.Fatalf("Search calls = %d, want 1 after the failed load", got)
 	}
-	if got := resolutions.Load(); got != 2 {
-		t.Fatalf("resolver calls = %d, want 2 after the failed load", got)
+	if got := resolutions.Load(); got != 4 {
+		t.Fatalf("resolver calls = %d, want 4 across two attempts and their locked refreshes", got)
 	}
 }
 
