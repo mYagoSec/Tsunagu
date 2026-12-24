@@ -138,6 +138,46 @@ class ExtensionRegistryLifecycleTest {
         }
     }
     @Test
+    fun failedExplicitInstallKeepsCopiedArtifactPendingForFirstUseRetry() {
+        val root = Files.createTempDirectory("explicit-install-retry").toFile()
+        val extensionDirectory = File(root, "installed").apply { mkdirs() }
+        val sourceFile = File(root, "incoming.jar").apply { writeText("extension-fixture") }
+        val extensionId = "explicit.retry.extension"
+        val registry = ExtensionRegistry(extensionDirectory)
+        val loadAttempts = AtomicInteger()
+        registry.extensionLoader = {
+            if (loadAttempts.incrementAndGet() == 1) {
+                throw IllegalStateException("temporary classloader failure")
+            }
+            val source = TrackingSource()
+            LoadedExtension(
+                packageName = extensionId,
+                source = source,
+                classLoader = TrackingClassLoader(),
+                contentType = ContentType.NOVEL,
+                sources = listOf(source),
+            )
+        }
+
+        try {
+            val firstFailure = runCatching {
+                registry.installAndUse(sourceFile, extensionId) { it.packageName }
+            }.exceptionOrNull()
+            assertEquals("temporary classloader failure", firstFailure?.message)
+
+            val installedArtifact = File(extensionDirectory, "$extensionId.jar")
+            assertTrue(installedArtifact.isFile, "explicit install should keep the copied runtime artifact")
+
+            val lease = registry.acquire(extensionId)
+            assertTrue(lease != null, "the next first-use call should retry the retained artifact")
+            lease!!.use { assertEquals(extensionId, it.extension.packageName) }
+            assertEquals(2, loadAttempts.get(), "the first-use retry should perform exactly one second load")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun uninstallWaitsForActiveLeaseBeforeClosingExtensionResources() {
         val directory = Files.createTempDirectory("leased-extension-uninstall").toFile()
         val registry = ExtensionRegistry(directory)

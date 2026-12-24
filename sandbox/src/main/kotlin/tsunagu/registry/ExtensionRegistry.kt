@@ -413,7 +413,16 @@ class ExtensionRegistry(
             if (!upToDate) {
                 retryWhileLocked(target) { Files.copy(sourceFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
             }
-            block(load(target, extensionId))
+            val loaded = try {
+                load(target, extensionId)
+            } catch (failure: Throwable) {
+                // The artifact has already been copied to its durable runtime path.
+                // Keep it indexed so a transient classloader failure during explicit
+                // install can be retried by the next first-use RPC without a restart.
+                pendingFiles[extensionId] = target
+                throw failure
+            }
+            block(loaded)
         }
     }
 
