@@ -18,7 +18,7 @@ func openExtensionIdentityUpsertDB(t *testing.T, composite, withRuntimeID bool) 
 	conn.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	if _, err := conn.Exec(`CREATE TABLE repositories (id INTEGER PRIMARY KEY, index_url TEXT NOT NULL)`); err != nil {
+	if _, err := conn.Exec(`CREATE TABLE repositories (id INTEGER PRIMARY KEY, index_url TEXT NOT NULL, archived_at TIMESTAMP)`); err != nil {
 		t.Fatalf("create repositories: %v", err)
 	}
 	for _, repository := range []struct { id int64; url string }{

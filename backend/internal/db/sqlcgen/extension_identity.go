@@ -170,6 +170,86 @@ func scanExtensionIdentityRow(row extensionIdentityRowScanner) (Extension, error
 	return extension, err
 }
 
+// extensionRuntimeIDColumnAvailable is independent from package identity
+// detection: a legacy schema without a unique package index must remain readable.
+// A present runtime_id column is trusted only if a complete unique index covers it.
+func (q *Queries) extensionRuntimeIDColumnAvailable(ctx context.Context) (bool, error) {
+	q.extensionRuntimeIDMu.Lock()
+	defer q.extensionRuntimeIDMu.Unlock()
+	if q.extensionRuntimeIDChecked {
+		return q.extensionRuntimeIDAvailable, nil
+	}
+
+	var columnCount int64
+	if err := q.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM pragma_table_info('extensions') WHERE name = 'runtime_id'",
+	).Scan(&columnCount); err != nil {
+		return false, fmt.Errorf("inspect extensions runtime_id column: %w", err)
+	}
+	if columnCount == 0 {
+		q.extensionRuntimeIDAvailable = false
+		q.extensionRuntimeIDChecked = true
+		return false, nil
+	}
+
+	rows, err := q.db.QueryContext(ctx,
+		"SELECT name, partial FROM pragma_index_list('extensions') WHERE \"unique\" = 1")
+	if err != nil {
+		return false, fmt.Errorf("inspect runtime_id unique indexes: %w", err)
+	}
+	var indexes []extensionIdentityIndex
+	for rows.Next() {
+		var index extensionIdentityIndex
+		var partial int64
+		if err := rows.Scan(&index.name, &partial); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("read runtime_id index metadata: %w", err)
+		}
+		index.partial = partial != 0
+		indexes = append(indexes, index)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, fmt.Errorf("iterate runtime_id index metadata: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("close runtime_id index metadata: %w", err)
+	}
+
+	for _, index := range indexes {
+		if index.partial {
+			continue
+		}
+		columnRows, err := q.db.QueryContext(ctx,
+			"SELECT name FROM pragma_index_info(?) ORDER BY seqno", index.name)
+		if err != nil {
+			return false, fmt.Errorf("inspect runtime_id index %q: %w", index.name, err)
+		}
+		var columns []string
+		for columnRows.Next() {
+			var name string
+			if err := columnRows.Scan(&name); err != nil {
+				_ = columnRows.Close()
+				return false, fmt.Errorf("read runtime_id index %q: %w", index.name, err)
+			}
+			columns = append(columns, name)
+		}
+		if err := columnRows.Err(); err != nil {
+			_ = columnRows.Close()
+			return false, fmt.Errorf("iterate runtime_id index %q: %w", index.name, err)
+		}
+		if err := columnRows.Close(); err != nil {
+			return false, fmt.Errorf("close runtime_id index %q: %w", index.name, err)
+		}
+		if len(columns) == 1 && columns[0] == "runtime_id" {
+			q.extensionRuntimeIDAvailable = true
+			q.extensionRuntimeIDChecked = true
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("%w: runtime_id column exists without a complete unique index", ErrExtensionIdentitySchemaUnsupported)
+}
+
 func (q *Queries) scanAndHydrateExtensionRow(ctx context.Context, row extensionIdentityRowScanner) (Extension, error) {
 	extension, err := scanExtensionIdentityRow(row)
 	if err != nil { return Extension{}, err }
@@ -187,9 +267,9 @@ func (q *Queries) hydrateExtensionRuntimeID(ctx context.Context, extension Exten
 // query per extension. Legacy databases without runtime_id require no extra reads.
 func (q *Queries) hydrateExtensionRuntimeIDs(ctx context.Context, extensions []Extension) ([]Extension, error) {
 	if len(extensions) == 0 { return extensions, nil }
-	info, err := q.extensionIdentitySchema(ctx)
+	hasRuntimeID, err := q.extensionRuntimeIDColumnAvailable(ctx)
 	if err != nil { return nil, err }
-	if !info.hasRuntimeID { return extensions, nil }
+	if !hasRuntimeID { return extensions, nil }
 
 	const batchSize = 400
 	runtimeIDs := make(map[int64]string, len(extensions))

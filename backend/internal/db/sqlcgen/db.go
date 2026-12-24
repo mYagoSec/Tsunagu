@@ -27,11 +27,24 @@ type Queries struct {
 	extensionIdentityMu      sync.Mutex
 	extensionIdentityInfo    extensionIdentitySchemaInfo
 	extensionIdentityInfoSet bool
+
+	extensionRuntimeIDMu sync.Mutex
+	extensionRuntimeIDAvailable bool
+	extensionRuntimeIDChecked bool
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	q.extensionIdentityMu.Lock()
 	info, infoSet := q.extensionIdentityInfo, q.extensionIdentityInfoSet
 	q.extensionIdentityMu.Unlock()
-	return &Queries{db: tx, extensionIdentityInfo: info, extensionIdentityInfoSet: infoSet}
+	q.extensionRuntimeIDMu.Lock()
+	runtimeAvailable, runtimeChecked := q.extensionRuntimeIDAvailable, q.extensionRuntimeIDChecked
+	q.extensionRuntimeIDMu.Unlock()
+	return &Queries{
+		db: tx,
+		extensionIdentityInfo: info,
+		extensionIdentityInfoSet: infoSet,
+		extensionRuntimeIDAvailable: runtimeAvailable,
+		extensionRuntimeIDChecked: runtimeChecked,
+	}
 }
