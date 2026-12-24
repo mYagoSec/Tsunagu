@@ -309,3 +309,85 @@ func TestUpsertExtensionSourceVariantRejectsMismatchedOwnerPackage(t *testing.T)
 	}
 }
 
+
+
+func TestExtensionSourceVariantReadersRespectRepositoryProvenance(t *testing.T) {
+	ctx := context.Background()
+	conn, q, keyA, keyB := openRepositoryScopedSourceIdentityDB(t)
+
+	// Same package in A and B: a row claiming A but linked to B is foreign.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extension_source_variants
+			(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (?, 'org.example.shared', 777, 20, 'Foreign snapshot', 'pt-BR', 'manga', TRUE)
+	`, keyA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.GetExtensionSourceVariantByExtensionID(ctx, 20, 777); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("extension B borrowed repository A's variant: %v", err)
+	}
+	listB, err := q.ListExtensionSourceVariants(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range listB {
+		if variant.SourceID == 777 {
+			t.Fatalf("extension B list exposed foreign repository A metadata: %+v", variant)
+		}
+	}
+	if _, err := q.GetExtensionSourceVariant(ctx, "org.example.shared", 777); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("package-only lookup selected one of two repository owners: %v", err)
+	}
+
+	// A detached NULL-key row is recoverable only while its package is unique.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extension_source_variants
+			(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (NULL, 'org.example.unique', 888, NULL, 'Legacy unknown', 'en', 'manga', TRUE)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := q.GetExtensionSourceVariant(ctx, "org.example.unique", 888)
+	if err != nil || legacy.ExtensionID.Valid || legacy.RepositoryKey.Valid {
+		t.Fatalf("unique NULL-provenance legacy variant = %+v, %v", legacy, err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extension_source_variants
+			(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (?, 'org.example.unique', 889, NULL, 'Foreign unique snapshot', 'pt-BR', 'manga', TRUE)
+	`, keyB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.GetExtensionSourceVariant(ctx, "org.example.unique", 889); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unique package reader accepted a known foreign repository snapshot: %v", err)
+	}
+
+	// A remote extension moved to Sideloaded keeps its historical repository key.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO repositories (id, index_url, repository_key) VALUES (3, 'local:sideload', ?)
+	`, repository.SideloadRepositoryKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extensions (id, repository_id, package_name, apk_url, name, version, content_type, lang)
+		VALUES (40, 3, 'org.example.moved', 'historical-remote.apk', 'Moved remote', '1', 'manga', 'en'),
+		       (41, 3, 'org.example.explicit', '', 'Explicit sideload', '1', 'manga', 'en')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO extension_source_variants
+			(repository_key, package_name, source_id, extension_id, name, lang, content_type, available)
+		VALUES (?, 'org.example.moved', 900, 40, 'Retained remote origin', 'pt-BR', 'manga', TRUE),
+		       (?, 'org.example.explicit', 901, 41, 'Wrong explicit sideload origin', 'pt-BR', 'manga', TRUE)
+	`, keyA, keyA); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := q.GetExtensionSourceVariantByExtensionID(ctx, 40, 900)
+	if err != nil || moved.Name != "Retained remote origin" || !moved.RepositoryKey.Valid || moved.RepositoryKey.String != keyA {
+		t.Fatalf("moved remote extension lost its retained origin variant: %+v, %v", moved, err)
+	}
+	if _, err := q.GetExtensionSourceVariantByExtensionID(ctx, 41, 901); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("explicit sideload extension accepted a foreign repository variant: %v", err)
+	}
+}

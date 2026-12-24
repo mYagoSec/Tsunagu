@@ -260,7 +260,13 @@ func (q *Queries) ListExtensionSourceVariants(ctx context.Context, extensionID i
 		JOIN extensions owner
 		  ON owner.id = v.extension_id
 		 AND owner.package_name = v.package_name
+		JOIN repositories owner_repo ON owner_repo.id = owner.repository_id
 		WHERE v.extension_id = ?
+		  AND (
+			v.repository_key IS NULL
+			OR v.repository_key = owner_repo.repository_key
+			OR (owner_repo.index_url = 'local:sideload' AND owner.apk_url != '')
+		  )
 		ORDER BY v.is_preferred DESC, v.lang, v.source_id
 	`, extensionID)
 	if err != nil {
@@ -282,14 +288,20 @@ func (q *Queries) ListExtensionSourceVariants(ctx context.Context, extensionID i
 func (q *Queries) GetExtensionSourceVariant(ctx context.Context, packageName string, sourceID int64) (ExtensionSourceVariant, error) {
 	var v ExtensionSourceVariant
 	err := q.db.QueryRowContext(ctx, `
-		SELECT package_name, source_id, extension_id, repository_key, name, lang, icon_url, content_type,
-		       supports_latest, base_url, is_preferred
-		FROM extension_source_variants
-		WHERE package_name = ? AND source_id = ?
-		  AND (extension_id IS NULL OR extension_id = (
-			SELECT candidate.id FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name
-		  ))
-		  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extension_source_variants.package_name) = 1
+		SELECT v.package_name, v.source_id, v.extension_id, v.repository_key, v.name, v.lang, v.icon_url, v.content_type,
+		       v.supports_latest, v.base_url, v.is_preferred
+		FROM extension_source_variants v
+		JOIN extensions owner
+		  ON owner.package_name = v.package_name
+		 AND (v.extension_id IS NULL OR owner.id = v.extension_id)
+		JOIN repositories owner_repo ON owner_repo.id = owner.repository_id
+		WHERE v.package_name = ? AND v.source_id = ?
+		  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = v.package_name) = 1
+		  AND (
+			v.repository_key IS NULL
+			OR v.repository_key = owner_repo.repository_key
+			OR (owner_repo.index_url = 'local:sideload' AND owner.apk_url != '')
+		  )
 	`, packageName, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.RepositoryKey, &v.Name, &v.Lang,
 		&v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
 	return v, err
@@ -304,7 +316,13 @@ func (q *Queries) GetExtensionSourceVariantByExtensionID(ctx context.Context, ex
 		JOIN extensions owner
 		  ON owner.id = v.extension_id
 		 AND owner.package_name = v.package_name
+		JOIN repositories owner_repo ON owner_repo.id = owner.repository_id
 		WHERE v.extension_id = ? AND v.source_id = ?
+		  AND (
+			v.repository_key IS NULL
+			OR v.repository_key = owner_repo.repository_key
+			OR (owner_repo.index_url = 'local:sideload' AND owner.apk_url != '')
+		  )
 	`, extensionID, sourceID).Scan(&v.PackageName, &v.SourceID, &v.ExtensionID, &v.RepositoryKey, &v.Name, &v.Lang,
 		&v.IconUrl, &v.ContentType, &v.SupportsLatest, &v.BaseUrl, &v.IsPreferred)
 	return v, err
