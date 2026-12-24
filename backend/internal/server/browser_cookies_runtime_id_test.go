@@ -48,7 +48,7 @@ func openBrowserCookiesValidationQueries(t *testing.T, withRuntimeID bool) (*sql
 		is_nsfw BOOLEAN NOT NULL DEFAULT FALSE,
 		supports_latest BOOLEAN NOT NULL DEFAULT TRUE,
 		source_id INTEGER NOT NULL DEFAULT 0,
-		base_url TEXT NOT NULL DEFAULT ''%%s,
+		base_url TEXT NOT NULL DEFAULT ''%s,
 		UNIQUE(repository_id, package_name)
 	)`, runtimeColumn)
 	if _, err := conn.Exec(schema); err != nil { t.Fatalf("create extensions schema: %v", err) }
