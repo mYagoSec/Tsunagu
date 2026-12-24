@@ -79,7 +79,6 @@ func (s *Syncer) AttachSourceByVariantID(ctx context.Context, c *sandbox.Client,
 	return s.q.GetMedia(ctx, mediaID)
 }
 
-
 // extensionForSourceVariant loads the owner row and overlays a non-preferred variant's
 // identity fields. A preferred source already represented by the extension row needs no lookup.
 func (s *Syncer) extensionForSourceVariant(ctx context.Context, extensionID, sourceID int64) (sqlcgen.Extension, error) {

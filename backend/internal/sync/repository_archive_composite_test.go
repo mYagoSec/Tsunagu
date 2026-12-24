@@ -256,7 +256,6 @@ func TestCompositeRepositoryArchiveReaddPreservesExtensionAndVariantIdentity(t *
 	}
 }
 
-
 func TestExtensionForSourceVariantKeepsRepositoryAndSelectedVariant(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newCompositeRepositoryArchiveSyncer(t)

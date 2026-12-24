@@ -119,7 +119,6 @@ func TestMigrationJobCancelsAndRefusesASecond(t *testing.T) {
 	waitFinished(t, r)
 }
 
-
 func TestMigrationJobCancelsOnePendingItemAndContinues(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -193,7 +192,6 @@ func TestMigrationJobCancelsActiveItemAndContinues(t *testing.T) {
 		t.Fatalf("unexpected item states: %s, %s, %s", job.Items[0].State, job.Items[1].State, job.Items[2].State)
 	}
 }
-
 
 func TestMigrationJobRecoversAfterServerRestartAndResumesOnlyPendingItems(t *testing.T) {
 	conn, err := tdb.Open(filepath.Join(t.TempDir(), "resume.db"))
@@ -348,7 +346,6 @@ func TestInterruptedMigrationRejectsChangedDestination(t *testing.T) {
 	}
 }
 
-
 func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
 	ctx := context.Background()
 	conn, err := tdb.OpenRaw(filepath.Join(t.TempDir(), "extensions.db"))
@@ -357,6 +354,28 @@ func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	if _, err := conn.Exec(`CREATE TABLE repositories (
+		id INTEGER PRIMARY KEY,
+		index_url TEXT NOT NULL,
+		repository_key TEXT NOT NULL UNIQUE
+	)`); err != nil {
+		t.Fatalf("create repositories schema: %v", err)
+	}
+	for _, repo := range []struct {
+		id  int64
+		url string
+		key string
+	}{
+		{id: 1, url: "https://repo-a.example/index.json", key: "repo-a"},
+		{id: 2, url: "https://repo-b.example/index.json", key: "repo-b"},
+	} {
+		if _, err := conn.ExecContext(ctx,
+			"INSERT INTO repositories (id, index_url, repository_key) VALUES (?, ?, ?)",
+			repo.id, repo.url, repo.key,
+		); err != nil {
+			t.Fatalf("insert repository %s: %v", repo.key, err)
+		}
+	}
 	if _, err := conn.Exec(`CREATE TABLE extensions (
 		id INTEGER PRIMARY KEY,
 		repository_id INTEGER NOT NULL,
@@ -399,6 +418,41 @@ func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
 			t.Fatalf("insert %s: %v", ext.name, err)
 		}
 	}
+	if _, err := conn.Exec(`CREATE TABLE extension_source_variants (
+		repository_key TEXT,
+		package_name TEXT NOT NULL,
+		source_id INTEGER NOT NULL,
+		extension_id INTEGER,
+		name TEXT NOT NULL,
+		lang TEXT NOT NULL,
+		icon_url TEXT,
+		content_type TEXT NOT NULL,
+		supports_latest BOOLEAN NOT NULL,
+		base_url TEXT NOT NULL,
+		is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
+		PRIMARY KEY(repository_key, package_name, source_id)
+	)`); err != nil {
+		t.Fatalf("create repository-scoped source variants schema: %v", err)
+	}
+	for _, variant := range []struct {
+		repositoryKey string
+		extensionID   int64
+		name          string
+		lang          string
+		supportsLatest bool
+		baseURL       string
+	}{
+		{repositoryKey: "repo-a", extensionID: 10, name: "Reader A Portuguese", lang: "pt-BR", supportsLatest: true, baseURL: "https://repo-a.example/pt"},
+		{repositoryKey: "repo-b", extensionID: 20, name: "Reader B English", lang: "en", supportsLatest: false, baseURL: "https://repo-b.example/en"},
+	} {
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO extension_source_variants
+				(repository_key, package_name, source_id, extension_id, name, lang, content_type, supports_latest, base_url)
+			VALUES (?, 'org.example.shared', 777, ?, ?, ?, 'manga', ?, ?)
+		`, variant.repositoryKey, variant.extensionID, variant.name, variant.lang, variant.supportsLatest, variant.baseURL); err != nil {
+			t.Fatalf("insert %s source variant: %v", variant.name, err)
+		}
+	}
 
 	r := &Resolver{Q: sqlcgen.New(conn), DB: conn}
 	for _, want := range []struct {
@@ -415,6 +469,26 @@ func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
 		}
 		if got.ID != want.row || got.Name != want.name {
 			t.Fatalf("resolve %s = row %d (%s), want row %d (%s)", want.id, got.ID, got.Name, want.row, want.name)
+		}
+	}
+	for _, want := range []struct {
+		id             string
+		row            int64
+		name           string
+		lang           string
+		supportsLatest bool
+		baseURL        string
+	}{
+		{id: "10@777", row: 10, name: "Reader A", lang: "pt-BR", supportsLatest: true, baseURL: "https://repo-a.example/pt"},
+		{id: "20@777", row: 20, name: "Reader B", lang: "en", supportsLatest: false, baseURL: "https://repo-b.example/en"},
+	} {
+		got, err := r.resolveExtension(ctx, want.id)
+		if err != nil {
+			t.Fatalf("resolve source variant %s: %v", want.id, err)
+		}
+		if got.ID != want.row || got.Name != want.name || got.SourceID != 777 ||
+			got.Lang != want.lang || got.SupportsLatest != want.supportsLatest || got.BaseUrl != want.baseURL {
+			t.Errorf("resolve source variant %s = %+v", want.id, got)
 		}
 	}
 	if _, err := r.resolveExtension(ctx, "org.example.shared"); err == nil {
