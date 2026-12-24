@@ -475,18 +475,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	wantA := repoKeys[1]
 	wantB := repoKeys[2]
 
-	mustExec(t, conn, `INSERT INTO extensions
-		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
-		VALUES (23, '00000000-0000-4000-8000-000000000023', 1,
-		        'org.example.orphan', 'Recovered orphan', '1', 'manga', 'pt-BR',
-		        'https://repo-a.example/orphan.apk', 303)`)
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 101"); !got.Valid || got.Int64 != 23 {
-		t.Fatalf("unique package did not relink its detached legacy source: %+v", got)
-	}
-	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 101"); got != wantA {
-		t.Fatalf("relinked legacy source repository key = %q, want %q", got, wantA)
-	}
-	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 100"); got != wantA {
+if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 100"); got != wantA {
 		t.Errorf("retained source provenance = %q, want repository A key %q", got, wantA)
 	}
 	if got := scalar[string](t, conn, "SELECT repository_name FROM media_sources WHERE id = 100"); got != "Repository A" {
@@ -509,6 +498,18 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 	}
 	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 104"); got.Valid {
 		t.Errorf("source with a mismatched extension package received provenance %q", got.String)
+	}
+
+	mustExec(t, conn, `INSERT INTO extensions
+		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
+		VALUES (23, '00000000-0000-4000-8000-000000000023', 1,
+		        'org.example.orphan', 'Recovered orphan', '1', 'manga', 'pt-BR',
+		        'https://repo-a.example/orphan.apk', 303)`)
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 101"); !got.Valid || got.Int64 != 23 {
+		t.Fatalf("unique package did not relink its detached legacy source: %+v", got)
+	}
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 101"); got != wantA {
+		t.Fatalf("relinked legacy source repository key = %q, want %q", got, wantA)
 	}
 
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 102"); !got.Valid || got.Int64 != 12 {
@@ -786,26 +787,26 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		VALUES (19, 'Mihon insert source', '/mihon-insert', 'manga', 'Mihon insert source')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
-		VALUES (118, 19, 'extension', 'Mihon insert source', 'org.example.mihon.insert', '/mihon-insert',
+		VALUES (9001, 19, 'extension', 'Mihon insert source', 'org.example.mihon.insert', '/mihon-insert',
 		        'Mihon insert source', 0, 701, ?, 'Repository A')`, wantA)
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (20, 'Mihon unknown insert source', '/mihon-insert-unknown', 'manga', 'Mihon unknown insert source')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id)
-		VALUES (120, 20, 'extension', 'Mihon unknown insert source', 'org.example.mihon.insert', '/mihon-insert-unknown',
+		VALUES (9002, 20, 'extension', 'Mihon unknown insert source', 'org.example.mihon.insert', '/mihon-insert-unknown',
 		        'Mihon unknown insert source', 0, 701)`)
 	mustExec(t, conn, `INSERT INTO extensions
 		(id, runtime_id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (24, '00000000-0000-4000-8000-000000000024', 1,
 		        'org.example.mihon.insert', 'Mihon Insert', '1', 'manga', 'en',
 		        'https://repo-a.example/mihon.apk', 701)`)
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 118"); !got.Valid || got.Int64 != 24 {
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 9001"); !got.Valid || got.Int64 != 24 {
 		t.Fatalf("Mihon insert trigger did not relink exact repository provenance: %+v", got)
 	}
-	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 120"); !got.Valid || got.String != wantA {
+	if got := scalar[sql.NullString](t, conn, "SELECT repository_key FROM media_sources WHERE id = 9002"); !got.Valid || got.String != wantA {
 		t.Fatalf("Mihon insert trigger did not promote unique NULL provenance: %+v", got)
 	}
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 120"); !got.Valid || got.Int64 != 24 {
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 9002"); !got.Valid || got.Int64 != 24 {
 		t.Fatalf("Mihon insert trigger failed to relink unique NULL provenance: %+v", got)
 	}
 
@@ -815,13 +816,13 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		VALUES (21, 'Shared B Mihon update', '/mihon-update', 'manga', 'Shared B Mihon update')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key, repository_name)
-		VALUES (119, 21, 'extension', 'Shared B Mihon update', 'org.example.shared', '/mihon-update',
+		VALUES (9003, 21, 'extension', 'Shared B Mihon update', 'org.example.shared', '/mihon-update',
 		        'Shared B Mihon update', 0, 111, ?, 'Repository B')`, wantB)
 	mustExec(t, conn, "UPDATE extensions SET source_id = 111 WHERE id = 20")
-	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 119"); !got.Valid || got.Int64 != 20 {
+	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 9003"); !got.Valid || got.Int64 != 20 {
 		t.Fatalf("Mihon source_id trigger failed to relink exact repository B with duplicate package: %+v", got)
 	}
-	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 119"); got != wantB {
+	if got := scalar[string](t, conn, "SELECT repository_key FROM media_sources WHERE id = 9003"); got != wantB {
 		t.Fatalf("Mihon source_id trigger changed repository B provenance: %q", got)
 	}
 
