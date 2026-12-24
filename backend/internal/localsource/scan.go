@@ -498,6 +498,17 @@ func (s *Scanner) upsertMedia(ctx context.Context, externalID, ct, title, cover 
 	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
+
+	// A rescan runs on every successful connection. Avoid taking SQLite's
+	// writer lock for local titles whose effective title and cover are unchanged.
+	// A missing cover keeps the existing path, matching UpdateLocalMedia's
+	// COALESCE semantics.
+	coverUnchanged := !coverArg.Valid ||
+		(existing.CoverLocalPath.Valid && existing.CoverLocalPath.String == coverArg.String)
+	if existing.Title == title && coverUnchanged {
+		return existing, nil
+	}
+
 	return s.q.UpdateLocalMedia(ctx, sqlcgen.UpdateLocalMediaParams{
 		Title:          title,
 		CoverLocalPath: coverArg,

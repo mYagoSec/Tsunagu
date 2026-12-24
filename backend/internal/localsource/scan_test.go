@@ -241,3 +241,87 @@ func TestScanSkipsCorruptArchive(t *testing.T) {
 		t.Errorf("got %+v, want 2 media, 2 chapters, 3 files", res)
 	}
 }
+
+func TestScanSkipsUnchangedMediaWritesAndPersistsCoverChanges(t *testing.T) {
+	conn, err := tdb.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer conn.Close()
+
+	mediaDir := t.TempDir()
+	titleDir := filepath.Join(mediaDir, "local", "manga", "Series")
+	if err := os.MkdirAll(titleDir, 0o755); err != nil {
+		t.Fatalf("mkdir title: %v", err)
+	}
+	writeCBZ(t, filepath.Join(titleDir, "Chapter 1.cbz"), "01.jpg")
+	coverJPG := filepath.Join(titleDir, "cover.jpg")
+	if err := os.WriteFile(coverJPG, []byte("cover-jpg"), 0o644); err != nil {
+		t.Fatalf("write initial cover: %v", err)
+	}
+
+	ctx := context.Background()
+	q := sqlcgen.New(conn)
+	scanner := localsource.New(q, mediaDir)
+	if _, err := scanner.Scan(ctx); err != nil {
+		t.Fatalf("initial scan: %v", err)
+	}
+
+	// This temporary audit trigger proves whether the next scan issues an
+	// UPDATE at all, rather than only checking that the final values match.
+	if _, err := conn.Exec(`
+		CREATE TABLE local_media_update_audit (media_id INTEGER NOT NULL);
+		CREATE TRIGGER audit_local_media_updates
+		AFTER UPDATE OF title, cover_local_path ON media
+		BEGIN
+			INSERT INTO local_media_update_audit (media_id) VALUES (NEW.id);
+		END;
+	`); err != nil {
+		t.Fatalf("create update audit: %v", err)
+	}
+
+	unchanged, err := scanner.Scan(ctx)
+	if err != nil {
+		t.Fatalf("unchanged scan: %v", err)
+	}
+	if unchanged.TitlesSkippedUnchanged != 1 {
+		t.Fatalf("unchanged scan counters = %+v, want one unchanged title", unchanged)
+	}
+	var updates int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM local_media_update_audit").Scan(&updates); err != nil {
+		t.Fatalf("count unchanged updates: %v", err)
+	}
+	if updates != 0 {
+		t.Fatalf("unchanged scan issued %d media UPDATEs, want 0", updates)
+	}
+
+	// Cover filenames are deliberately excluded from the chapter stamp. A
+	// changed cover must still be persisted even while chapters remain unchanged.
+	if err := os.Remove(coverJPG); err != nil {
+		t.Fatalf("remove old cover: %v", err)
+	}
+	coverPNG := filepath.Join(titleDir, "cover.png")
+	if err := os.WriteFile(coverPNG, []byte("cover-png"), 0o644); err != nil {
+		t.Fatalf("write replacement cover: %v", err)
+	}
+	changed, err := scanner.Scan(ctx)
+	if err != nil {
+		t.Fatalf("cover-change scan: %v", err)
+	}
+	if changed.TitlesSkippedUnchanged != 1 {
+		t.Fatalf("cover-change scan counters = %+v, want chapter stamp unchanged", changed)
+	}
+	if err := conn.QueryRow("SELECT COUNT(*) FROM local_media_update_audit").Scan(&updates); err != nil {
+		t.Fatalf("count cover updates: %v", err)
+	}
+	if updates != 1 {
+		t.Fatalf("cover-change scan issued %d media UPDATEs, want exactly 1", updates)
+	}
+	media, err := q.GetLocalMediaByExternalID(ctx, "local:manga/Series")
+	if err != nil {
+		t.Fatalf("get scanned media: %v", err)
+	}
+	if !media.CoverLocalPath.Valid || media.CoverLocalPath.String != coverPNG {
+		t.Fatalf("cover path = %+v, want %q", media.CoverLocalPath, coverPNG)
+	}
+}
