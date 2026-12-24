@@ -108,6 +108,7 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		"DROP TRIGGER IF EXISTS extension_source_variant_relink_update;",
 		"DROP TRIGGER IF EXISTS mihon_source_relink_insert;",
 		"DROP TRIGGER IF EXISTS mihon_source_relink_source_id;",
+		"DROP TRIGGER IF EXISTS title_sources_relink;",
 		`CREATE TABLE extensions_new (
 			id INTEGER PRIMARY KEY,
 			runtime_id TEXT NOT NULL UNIQUE,
@@ -471,6 +472,11 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuild(t *testing.T) {
 		        'org.example.shared', 'Shared A Reinstalled', '2', 'manga', 'en', 'https://repo-a.example/shared-v2.apk', 101)`)
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 100"); !got.Valid || got.Int64 != 21 {
 		t.Fatalf("reinstall in repository A did not relink its source: %+v", got)
+	}
+	for _, sourceID := range []int64{107, 108, 110} {
+		if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = ?", sourceID); got.Valid {
+			t.Fatalf("reinstall guessed owner for unknown/foreign source identity %d: %+v", sourceID, got)
+		}
 	}
 	if got := scalar[sql.NullInt64](t, conn, "SELECT extension_id FROM media_sources WHERE id = 105"); !got.Valid || got.Int64 != 20 {
 		t.Fatalf("repository A reinstall changed repository B source: %+v", got)
