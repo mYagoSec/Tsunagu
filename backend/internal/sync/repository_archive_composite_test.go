@@ -2,8 +2,8 @@ package sync
 
 import (
 	"context"
-	"errors"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -150,10 +150,9 @@ func TestCompositeRepositoryArchiveReaddPreservesExtensionAndVariantIdentity(t *
 	for _, ext := range []struct {
 		row  sqlcgen.Extension
 		name string
-		key  string
 	}{
-		{row: extA, name: "Reader A source", key: "https://repo-a.example"},
-		{row: extB, name: "Reader B source", key: "https://repo-b.example"},
+		{row: extA, name: "Reader A source"},
+		{row: extB, name: "Reader B source"},
 	} {
 		if err := s.q.UpsertExtensionSourceVariant(ctx, sqlcgen.ExtensionSourceVariant{
 			PackageName: packageName,
