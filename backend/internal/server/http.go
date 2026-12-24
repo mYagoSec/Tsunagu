@@ -32,6 +32,15 @@ import (
 	"tsunagu/backend/internal/webui"
 )
 
+func logStartupExtensionPerf(stage string, started time.Time, err error) {
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("extension_perf operation=startup stage=%s duration_ms=%d status=%s",
+		stage, time.Since(started).Milliseconds(), status)
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
 	code int

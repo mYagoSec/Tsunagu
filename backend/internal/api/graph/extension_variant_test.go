@@ -5,6 +5,7 @@ import (
 
 	"tsunagu/backend/internal/api/graph/model"
 	"tsunagu/backend/internal/db/sqlcgen"
+	"tsunagu/backend/internal/sandbox"
 	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 )
 
@@ -65,24 +66,24 @@ func TestRuntimeExtensionID(t *testing.T) {
 	}
 }
 
-func TestGroupLoadedExtensionsByRuntimeID(t *testing.T) {
-	loaded := []*sandboxv1.Extension{
+func TestContainsLoadedExtension(t *testing.T) {
+	loaded := &sandboxv1.ExtensionList{Extensions: []*sandboxv1.Extension{
 		{Id: "ext-42", SourceId: 123, Lang: "en"},
-		{Id: "ext-42", SourceId: 456, Lang: "pt"},
-		{Id: "ext-91", SourceId: 789, Lang: "en"},
 		{Id: "ext-42", SourceId: 0, Lang: "all"},
+		{Id: "ext-91", SourceId: 789, Lang: "en"},
 		nil,
-		{Id: "", SourceId: 222, Lang: "fr"},
+	}}
+	if !sandbox.ContainsLoadedExtension(loaded, "ext-42") {
+		t.Fatal("ext-42 with a valid source variant should be considered loaded")
 	}
-	grouped := groupLoadedExtensionsByRuntimeID(loaded)
-	if got := len(grouped["ext-42"]); got != 2 {
-		t.Fatalf("ext-42 variants = %d, want 2", got)
+	if sandbox.ContainsLoadedExtension(loaded, "ext-42@0") {
+		t.Fatal("invalid source suffix must not match a loaded extension")
 	}
-	if got := len(grouped["ext-91"]); got != 1 {
-		t.Fatalf("ext-91 variants = %d, want 1", got)
+	if sandbox.ContainsLoadedExtension(loaded, "ext-99") {
+		t.Fatal("unknown runtime ID must not be considered loaded")
 	}
-	if _, ok := grouped[""]; ok {
-		t.Fatal("empty package must not be grouped")
+	if sandbox.ContainsLoadedExtension(nil, "ext-42") {
+		t.Fatal("nil response must not be considered loaded")
 	}
 }
 
@@ -117,17 +118,5 @@ func TestApplySearchSourceIdentityPreservesExactLanguageVariant(t *testing.T) {
 				t.Fatalf("externalId = %q, want /work/123", media.ExternalID)
 			}
 		})
-	}
-}
-
-func TestMarkExtensionVariantsAttempted(t *testing.T) {
-	var resolver Resolver
-	resolver.markExtensionVariantsAttempted(42)
-	if _, ok := resolver.extensionVariantsAttempted[42]; !ok {
-		t.Fatal("installed extension should be marked as already loaded")
-	}
-	resolver.markExtensionVariantsAttempted(42)
-	if got := len(resolver.extensionVariantsAttempted); got != 1 {
-		t.Fatalf("attempted extension count = %d, want 1", got)
 	}
 }
