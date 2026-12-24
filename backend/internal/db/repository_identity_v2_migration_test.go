@@ -1037,11 +1037,17 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuildRollsBackLateForeignKeyViolat
 	mustExec(t, conn, `INSERT INTO extensions
 		(id, repository_id, package_name, name, version, content_type, lang, apk_url, source_id)
 		VALUES (10, 1, 'org.example.rollback', 'Rollback Extension', '1', 'manga', 'en', 'https://repo-a.example/a.apk', 701)`)
+	mustExec(t, conn, `UPDATE extensions
+		SET installed = TRUE, jar_path = '/cache/rollback-extension.apk', installed_version = '1'
+		WHERE id = 10`)
 	mustExec(t, conn, `INSERT INTO media (id, extension_name, external_id, content_type, title)
 		VALUES (1, 'Rollback Extension', '/rollback', 'manga', 'Rollback Title')`)
 	mustExec(t, conn, `INSERT INTO media_sources
 		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id)
 		VALUES (100, 1, 'extension', 10, 'Rollback Extension', 'org.example.rollback', '/rollback', 'Rollback Title', 0, 701)`)
+	mustExec(t, conn, `INSERT INTO chapters
+		(id, media_id, source_id, external_id, title, number)
+		VALUES (200, 1, 100, '/rollback/chapter-1', 'Rollback Chapter 1', 1)`)
 
 	before := repositoryIdentityFixtureCounts(t, conn)
 	repoKeys := map[int64]string{
@@ -1060,6 +1066,59 @@ func TestRepositoryIdentityV2SyntheticSQLiteRebuildRollsBackLateForeignKeyViolat
 	after := repositoryIdentityFixtureCounts(t, conn)
 	if before != after {
 		t.Fatalf("late rebuild failure changed fixture row counts: before=%v after=%v", before, after)
+	}
+
+	var repositoryURL, repositoryName string
+	if err := conn.QueryRow("SELECT index_url, name FROM repositories WHERE id = 1").Scan(&repositoryURL, &repositoryName); err != nil {
+		t.Fatal(err)
+	}
+	if repositoryURL != repoAURL || repositoryName != "Repository A" {
+		t.Fatalf("repository values changed during failed rebuild: url=%q name=%q", repositoryURL, repositoryName)
+	}
+
+	var extensionRepositoryID int64
+	var extensionPackage, extensionName, extensionVersion, artifactPath string
+	var extensionSourceID int64
+	var installed bool
+	var installedVersion sql.NullString
+	if err := conn.QueryRow(`
+		SELECT repository_id, package_name, name, version, source_id, installed, jar_path, installed_version
+		FROM extensions WHERE id = 10
+	`).Scan(&extensionRepositoryID, &extensionPackage, &extensionName, &extensionVersion,
+		&extensionSourceID, &installed, &artifactPath, &installedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if extensionRepositoryID != 1 || extensionPackage != "org.example.rollback" ||
+		extensionName != "Rollback Extension" || extensionVersion != "1" || extensionSourceID != 701 ||
+		!installed || artifactPath != "/cache/rollback-extension.apk" ||
+		!installedVersion.Valid || installedVersion.String != "1" {
+		t.Fatalf("extension/install data changed during failed rebuild: repo=%d package=%q name=%q version=%q source=%d installed=%v artifact=%q installedVersion=%+v",
+			extensionRepositoryID, extensionPackage, extensionName, extensionVersion, extensionSourceID,
+			installed, artifactPath, installedVersion)
+	}
+
+	var sourceExtensionID int64
+	var sourcePackage, sourceExternalID string
+	if err := conn.QueryRow("SELECT extension_id, package_name, external_id FROM media_sources WHERE id = 100").
+		Scan(&sourceExtensionID, &sourcePackage, &sourceExternalID); err != nil {
+		t.Fatal(err)
+	}
+	if sourceExtensionID != 10 || sourcePackage != "org.example.rollback" || sourceExternalID != "/rollback" {
+		t.Fatalf("media-source owner changed during failed rebuild: extension=%d package=%q external=%q",
+			sourceExtensionID, sourcePackage, sourceExternalID)
+	}
+
+	var chapterMediaID, chapterSourceID int64
+	var chapterExternalID, chapterTitle string
+	var chapterNumber sql.NullFloat64
+	if err := conn.QueryRow("SELECT media_id, source_id, external_id, title, number FROM chapters WHERE id = 200").
+		Scan(&chapterMediaID, &chapterSourceID, &chapterExternalID, &chapterTitle, &chapterNumber); err != nil {
+		t.Fatal(err)
+	}
+	if chapterMediaID != 1 || chapterSourceID != 100 || chapterExternalID != "/rollback/chapter-1" ||
+		chapterTitle != "Rollback Chapter 1" || !chapterNumber.Valid || chapterNumber.Float64 != 1 {
+		t.Fatalf("chapter row changed during failed rebuild: media=%d source=%d external=%q title=%q number=%+v",
+			chapterMediaID, chapterSourceID, chapterExternalID, chapterTitle, chapterNumber)
 	}
 	for _, column := range []struct {
 		table string
