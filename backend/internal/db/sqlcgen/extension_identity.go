@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"tsunagu/backend/internal/runtimeid"
 )
 
 var (
@@ -148,13 +150,6 @@ func (q *Queries) validateExtensionRepositoryNamespace(ctx context.Context, repo
 	return nil
 }
 
-const extensionRuntimeIDSQLExpression = "lower(hex(randomblob(4))) || '-' || " +
-	"lower(hex(randomblob(2))) || '-4' || " +
-	"substr(lower(hex(randomblob(2))), 2) || '-' || " +
-	"substr('89ab', abs(random()) % 4 + 1, 1) || " +
-	"substr(lower(hex(randomblob(2))), 2) || '-' || " +
-	"lower(hex(randomblob(6)))"
-
 const extensionReturningColumns = "id, repository_id, package_name, name, version, content_type, lang, " +
 	"icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, " +
 	"installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url"
@@ -195,9 +190,16 @@ func (q *Queries) upsertExtensionForDetectedSchema(ctx context.Context, arg Upse
 
 	columns := "repository_id, package_name, name, version, content_type, lang, icon_url, apk_url, jar_url, is_nsfw"
 	values := "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+	args := []any{arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType,
+		arg.Lang, arg.IconUrl, arg.ApkUrl, arg.JarUrl, arg.IsNsfw}
 	if info.hasRuntimeID {
+		runtimeID, err := runtimeid.New()
+		if err != nil {
+			return Extension{}, fmt.Errorf("generate local runtime ID: %w", err)
+		}
 		columns = "runtime_id, " + columns
-		values = extensionRuntimeIDSQLExpression + ", " + values
+		values = "?, " + values
+		args = append([]any{runtimeID}, args...)
 	}
 	conflictTarget := "ON CONFLICT(package_name)"
 	where := " WHERE extensions.repository_id = excluded.repository_id" +
@@ -212,9 +214,7 @@ func (q *Queries) upsertExtensionForDetectedSchema(ctx context.Context, arg Upse
 		"lang = excluded.lang, icon_url = excluded.icon_url, apk_url = excluded.apk_url, " +
 		"jar_url = excluded.jar_url, is_nsfw = excluded.is_nsfw" + where +
 		" RETURNING " + extensionReturningColumns
-	row := q.db.QueryRowContext(ctx, query,
-		arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType,
-		arg.Lang, arg.IconUrl, arg.ApkUrl, arg.JarUrl, arg.IsNsfw)
+	row := q.db.QueryRowContext(ctx, query, args...)
 	return scanExtensionIdentityRow(row)
 }
 
@@ -236,9 +236,15 @@ func (q *Queries) upsertSideloadedExtensionForDetectedSchema(ctx context.Context
 
 	columns := "repository_id, package_name, name, version, content_type, lang, apk_url"
 	values := "?, ?, ?, ?, ?, ?, ''"
+	args := []any{arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType, arg.Lang}
 	if info.hasRuntimeID {
+		runtimeID, err := runtimeid.New()
+		if err != nil {
+			return Extension{}, fmt.Errorf("generate local sideload runtime ID: %w", err)
+		}
 		columns = "runtime_id, " + columns
-		values = extensionRuntimeIDSQLExpression + ", " + values
+		values = "?, " + values
+		args = append([]any{runtimeID}, args...)
 	}
 	conflictTarget := "ON CONFLICT(package_name)"
 	updates := "repository_id = excluded.repository_id, name = excluded.name, version = excluded.version, " +
@@ -251,7 +257,6 @@ func (q *Queries) upsertSideloadedExtensionForDetectedSchema(ctx context.Context
 	query := "INSERT INTO extensions (" + columns + ") VALUES (" + values + ") " +
 		conflictTarget + " DO UPDATE SET " + updates +
 		" RETURNING " + extensionReturningColumns
-	row := q.db.QueryRowContext(ctx, query,
-		arg.RepositoryID, arg.PackageName, arg.Name, arg.Version, arg.ContentType, arg.Lang)
+	row := q.db.QueryRowContext(ctx, query, args...)
 	return scanExtensionIdentityRow(row)
 }
