@@ -375,10 +375,9 @@ class ExtensionRegistry(
                 }
                 val result = runCatching { load(pendingFile, runtimeId) }.getOrElse { e ->
                     println("FAILED to lazily load runtime extension $runtimeId: ${e.stackTraceToString()}")
-                    pendingFiles.remove(runtimeId)
-                    // No pending file remains for this ID, so queued callers can
-                    // finish on this lock and future callers must not retain it.
-                    loadLocks.remove(runtimeId, lock)
+                    // Keep the artifact indexed. A transient classloader, IO, or
+                    // filesystem failure must not turn one request into a permanent
+                    // uninstall; the next RPC will retry while sharing this lock.
                     return@synchronized null
                 }
                 pendingFiles.remove(runtimeId)

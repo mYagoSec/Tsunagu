@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import tsunagu.loader.ContentType
 import tsunagu.loader.LoadedExtension
@@ -55,8 +56,8 @@ class ExtensionRegistryLifecycleTest {
     }
 
     @Test
-    fun failedLazyLoadReleasesItsLockForAlreadyQueuedCallers() {
-        val directory = Files.createTempDirectory("failed-extension-load").toFile()
+    fun failedLazyLoadKeepsPendingArtifactAndRetriesForQueuedCallers() {
+        val directory = Files.createTempDirectory("failed-extension-load-retry").toFile()
         val registry = ExtensionRegistry(directory)
         val pendingField = ExtensionRegistry::class.java.getDeclaredField("pendingFiles").apply { isAccessible = true }
         val locksField = ExtensionRegistry::class.java.getDeclaredField("loadLocks").apply { isAccessible = true }
@@ -69,7 +70,21 @@ class ExtensionRegistryLifecycleTest {
         val accessGates = gatesField.get(registry) as ConcurrentHashMap<String, ExtensionAccessGate>
 
         val extensionId = "failed.extension"
-        pending[extensionId] = File(directory, "missing.jar")
+        pending[extensionId] = File(directory, "retry.jar")
+        val loadAttempts = AtomicInteger()
+        registry.extensionLoader = {
+            if (loadAttempts.incrementAndGet() == 1) {
+                throw IllegalStateException("temporary fixture load failure")
+            }
+            val source = TrackingSource()
+            LoadedExtension(
+                packageName = extensionId,
+                source = source,
+                classLoader = TrackingClassLoader(),
+                contentType = ContentType.NOVEL,
+                sources = listOf(source),
+            )
+        }
 
         val workerCount = 8
         val executor = Executors.newFixedThreadPool(workerCount)
@@ -109,13 +124,13 @@ class ExtensionRegistryLifecycleTest {
                 )
             }
 
-            calls.forEach { call ->
-                assertNull(call.get(10, TimeUnit.SECONDS))
-            }
-
-            assertFalse(pending.containsKey(extensionId))
-            assertFalse(loadLocks.containsKey(extensionId))
-            assertFalse(accessGates.containsKey(extensionId))
+            val results = calls.map { call -> call.get(10, TimeUnit.SECONDS) }
+            assertEquals(1, results.count { it == null }, "one request should observe the first failed load")
+            assertEquals(workerCount * 2 - 1, results.count { it == extensionId })
+            assertEquals(2, loadAttempts.get(), "the next queued request should retry and succeed")
+            assertFalse(pending.containsKey(extensionId), "a successful retry removes the pending artifact")
+            assertTrue(loadLocks.containsKey(extensionId), "the successful runtime keeps its shared load lock")
+            assertFalse(accessGates.containsKey(extensionId), "all read leases should be released")
         } finally {
             start.countDown()
             executor.shutdownNow()
