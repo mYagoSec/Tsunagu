@@ -549,7 +549,7 @@ func TestRestoreCompositeIdentityPreservesDeviceExtensionsAndRegeneratesImported
 	} {
 		var extensionID, variantExtensionID int64
 		if err := backupDB.QueryRowContext(ctx, `
-			SELECT id FROM extensions e
+			SELECT e.id FROM extensions e
 			JOIN repositories r ON r.id = e.repository_id
 			WHERE r.repository_key = ? AND e.package_name = 'org.example.shared'
 		`, test.key).Scan(&extensionID); err != nil {
