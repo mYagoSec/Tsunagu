@@ -257,23 +257,26 @@ func adopt(ctx context.Context, conn *sql.DB, dbPath string, current bool) error
 			}
 		}
 	}
-	// Prefer the same canonical repository/package. A legacy backup can still
-	// reuse one package row from another repository while packageName remains
-	// globally unique; never use that fallback once the package is ambiguous.
-	exec(`UPDATE media SET extension_id = (
+	// In the composite schema a title may only resolve to the exact repository
+	// recorded in the backup. The unique-package fallback exists solely for legacy
+	// global-package databases where that was the only representable identity.
+	repositoryMatch := "r.repository_key = repo.repository_key"
+	if !repositoryScopedExtensions {
+		repositoryMatch += " OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = e.package_name) = 1"
+	}
+	exec(fmt.Sprintf(`
+		UPDATE media SET extension_id = (
 			SELECT e.id
 			FROM extensions e
 			JOIN repositories repo ON repo.id = e.repository_id
 			JOIN restore_media_ext r
 			  ON r.package_name = e.package_name
-			 AND (
-				r.repository_key = repo.repository_key
-				OR (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = e.package_name) = 1
-			 )
+			 AND (%s)
 			WHERE r.media_id = media.id
 			ORDER BY CASE WHEN r.repository_key = repo.repository_key THEN 0 ELSE 1 END
 			LIMIT 1)
-		WHERE id IN (SELECT media_id FROM restore_media_ext)`)
+		WHERE id IN (SELECT media_id FROM restore_media_ext)
+	`, repositoryMatch))
 	exec(`DROP TABLE restore_media_ext`)
 
 	// Downloaded and cached files stayed on the other device.
@@ -370,7 +373,7 @@ func extensionRestoreIdentityMode(ctx context.Context, tx *sql.Tx) (repositorySc
 		if err := columnRows.Close(); err != nil {
 			return false, hasRuntimeID, fmt.Errorf("close columns for extension index %q: %w", index, err)
 		}
-		switch strings.Join(columns, `\x1f`) {
+		switch strings.Join(columns, "\x1f") {
 		case "package_name":
 			globalPackageUnique = true
 		case "repository_id\x1fpackage_name":
