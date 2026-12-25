@@ -225,7 +225,6 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 			// Preserve the previous cover lookup behavior if directory enumeration
 			// fails; chapter enumeration below still behaves as an empty result.
 			cover = findCover(titleDir)
-			entries = nil
 		}
 
 		media, err := s.upsertMedia(ctx, externalID, ct, title, cover)
