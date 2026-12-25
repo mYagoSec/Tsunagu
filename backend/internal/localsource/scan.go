@@ -104,11 +104,11 @@ type Result struct {
 	ChapterEntriesChecked  int `json:"chapterEntriesChecked"`
 
 	// Diagnostic counters and timings are internal and intentionally excluded from JSON.
-	PruneStampPathsChecked int
-	PruneStampPathsDeleted int
-	PruneMangaRowsChecked  int
-	PruneNovelRowsChecked  int
-	PruneEpisodeRowsChecked int
+	PruneStampPathsChecked int `json:"-"`
+	PruneStampPathsDeleted int `json:"-"`
+	PruneMangaRowsChecked  int `json:"-"`
+	PruneNovelRowsChecked  int `json:"-"`
+	PruneEpisodeRowsChecked int `json:"-"`
 
 	IngestDuration                 time.Duration `json:"-"`
 	PruneDuration                  time.Duration `json:"-"`
