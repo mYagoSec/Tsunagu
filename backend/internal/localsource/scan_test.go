@@ -259,12 +259,23 @@ func TestScanSkipsUnchangedMediaWritesAndPersistsCoverChanges(t *testing.T) {
 	if err := os.WriteFile(coverJPG, []byte("cover-jpg"), 0o644); err != nil {
 		t.Fatalf("write initial cover: %v", err)
 	}
+	coverPNG := filepath.Join(titleDir, "cover.png")
+	if err := os.WriteFile(coverPNG, []byte("cover-png"), 0o644); err != nil {
+		t.Fatalf("write alternate cover: %v", err)
+	}
 
 	ctx := context.Background()
 	q := sqlcgen.New(conn)
 	scanner := localsource.New(q, mediaDir)
 	if _, err := scanner.Scan(ctx); err != nil {
 		t.Fatalf("initial scan: %v", err)
+	}
+	media, err := q.GetLocalMediaByExternalID(ctx, "local:manga/Series")
+	if err != nil {
+		t.Fatalf("get initial media: %v", err)
+	}
+	if !media.CoverLocalPath.Valid || media.CoverLocalPath.String != coverJPG {
+		t.Fatalf("initial cover = %+v, want priority cover %q", media.CoverLocalPath, coverJPG)
 	}
 
 	// This temporary audit trigger proves whether the next scan issues an
@@ -299,10 +310,6 @@ func TestScanSkipsUnchangedMediaWritesAndPersistsCoverChanges(t *testing.T) {
 	// changed cover must still be persisted even while chapters remain unchanged.
 	if err := os.Remove(coverJPG); err != nil {
 		t.Fatalf("remove old cover: %v", err)
-	}
-	coverPNG := filepath.Join(titleDir, "cover.png")
-	if err := os.WriteFile(coverPNG, []byte("cover-png"), 0o644); err != nil {
-		t.Fatalf("write replacement cover: %v", err)
 	}
 	changed, err := scanner.Scan(ctx)
 	if err != nil {
