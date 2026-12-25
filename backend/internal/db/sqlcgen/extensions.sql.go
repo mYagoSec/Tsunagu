@@ -126,6 +126,59 @@ func (q *Queries) GetExtensionByPackageName(ctx context.Context, packageName str
 	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
+const getExtensionsByPackageName = `-- name: GetExtensionsByPackageName :many
+SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions
+WHERE package_name = ?
+ORDER BY id
+LIMIT 2
+`
+
+func (q *Queries) GetExtensionsByPackageName(ctx context.Context, packageName string) ([]Extension, error) {
+	rows, err := q.db.QueryContext(ctx, getExtensionsByPackageName, packageName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Extension{}
+	for rows.Next() {
+		var i Extension
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepositoryID,
+			&i.PackageName,
+			&i.Name,
+			&i.Version,
+			&i.ContentType,
+			&i.Lang,
+			&i.IconUrl,
+			&i.IconLocalPath,
+			&i.ApkUrl,
+			&i.JarUrl,
+			&i.JarPath,
+			&i.Installed,
+			&i.Enabled,
+			&i.DiscoveredAt,
+			&i.InstalledAt,
+			&i.InstalledVersion,
+			&i.NeedsUpdate,
+			&i.IsNsfw,
+			&i.SupportsLatest,
+			&i.SourceID,
+			&i.BaseUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
+}
+
 const getExtensionsByIDs = `-- name: GetExtensionsByIDs :many
 
 SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions WHERE id IN (/*SLICE:ids*/?)

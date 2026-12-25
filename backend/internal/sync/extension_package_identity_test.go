@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -126,5 +127,67 @@ func TestSyncerGetExtensionByPackageNameRejectsDuplicateRows(t *testing.T) {
 	}
 	if _, err := syncer.GetExtensionByPackageName(context.Background(), "org.example.shared"); !errors.Is(err, ErrAmbiguousExtensionPackageName) {
 		t.Fatalf("duplicate legacy lookup error = %v, want ErrAmbiguousExtensionPackageName", err)
+	}
+}
+
+
+func TestSyncerGetExtensionByPackageNameDoesNotWaitForWriterLock(t *testing.T) {
+	root := t.TempDir()
+	conn, err := db.Open(filepath.Join(root, "extension-read-lock.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	repoURL := "https://repo.example/index.min.json"
+	repoKey, err := repository.RepositoryIdentityKey(repoURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url, name, repository_key)
+		VALUES (7, ?, 'Example', ?)`, repoURL, repoKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO extensions
+		(id, repository_id, package_name, name, version, content_type, lang, apk_url)
+		VALUES (42, 7, 'org.example.reader', 'Reader', '1.0', 'manga', 'en', 'https://repo.example/reader.apk')`); err != nil {
+		t.Fatal(err)
+	}
+
+	syncer := New(conn, sqlcgen.New(conn), filepath.Join(root, "cache"), filepath.Join(root, "media"))
+	writer, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(context.Background(), `UPDATE extensions SET name = 'Writer Pending' WHERE id = 42`); err != nil {
+		_ = writer.Rollback()
+		t.Fatal(err)
+	}
+
+	lookupDone := make(chan error, 1)
+	go func() {
+		got, lookupErr := syncer.GetExtensionByPackageName(context.Background(), "org.example.reader")
+		if lookupErr == nil && got.ID != 42 {
+			lookupErr = errors.New("lookup returned the wrong extension while a writer was active")
+		}
+		lookupDone <- lookupErr
+	}()
+
+	select {
+	case lookupErr := <-lookupDone:
+		if lookupErr != nil {
+			_ = writer.Rollback()
+			t.Fatalf("read-only extension lookup failed while another writer held its transaction: %v", lookupErr)
+		}
+	case <-time.After(time.Second):
+		// Release the writer before failing so a regression to BEGIN IMMEDIATE
+		// does not leave the lookup goroutine blocked until SQLite's busy timeout.
+		_ = writer.Rollback()
+		<-lookupDone
+		t.Fatal("read-only extension lookup waited for SQLite's writer lock")
+	}
+
+	if err := writer.Rollback(); err != nil {
+		t.Fatalf("rollback writer transaction: %v", err)
 	}
 }

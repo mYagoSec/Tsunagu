@@ -135,3 +135,11 @@ SELECT * FROM extensions WHERE id IN (sqlc.slice('ids'));
 -- name: UpdateExtensionBaseURL :one
 UPDATE extensions SET base_url = ? WHERE id = ?
 RETURNING *;
+
+
+-- name: GetExtensionsByPackageName :many
+-- Read the complete row in one non-transactional SELECT; two rows are enough to detect legacy ambiguity.
+SELECT * FROM extensions
+WHERE package_name = ?
+ORDER BY id
+LIMIT 2;

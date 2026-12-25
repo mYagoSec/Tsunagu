@@ -103,54 +103,25 @@ func uniqueExtensionIDForPackageName(packageName string, ids []int64) (int64, er
 // address extensions by ID so duplicate package names across repositories remain safe.
 // ResolveUniqueExtensionByPackageName is the shared, ambiguity-safe compatibility
 // lookup for APIs that still accept packageName. New callers should use the local
-// extension ID. The ID probe and row load share one SQLite transaction snapshot.
+// extension ID. A single bounded SELECT returns enough row data to resolve a unique
+// match without opening a write-locking transaction on the SQLite desktop connection.
 func ResolveUniqueExtensionByPackageName(ctx context.Context, database *sql.DB, queries *sqlcgen.Queries, packageName string) (sqlcgen.Extension, error) {
 	if database == nil || queries == nil {
 		return sqlcgen.Extension{}, errors.New("extension package lookup requires a database and query set")
 	}
-	tx, err := database.BeginTx(ctx, nil)
-	if err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("begin extension package lookup: %w", err)
-	}
-	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id FROM extensions
-		WHERE package_name = ?
-		ORDER BY id
-		LIMIT 2
-	`, packageName)
+	matches, err := queries.GetExtensionsByPackageName(ctx, packageName)
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("find extension package %q: %w", packageName, err)
 	}
-	ids := make([]int64, 0, 2)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return sqlcgen.Extension{}, fmt.Errorf("scan extension package %q: %w", packageName, err)
-		}
-		ids = append(ids, id)
+	ids := make([]int64, len(matches))
+	for i := range matches {
+		ids[i] = matches[i].ID
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return sqlcgen.Extension{}, fmt.Errorf("read extension package %q: %w", packageName, err)
-	}
-	if err := rows.Close(); err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("close extension package lookup %q: %w", packageName, err)
-	}
-	id, err := uniqueExtensionIDForPackageName(packageName, ids)
-	if err != nil {
+	if _, err := uniqueExtensionIDForPackageName(packageName, ids); err != nil {
 		return sqlcgen.Extension{}, err
 	}
-	ext, err := queries.WithTx(tx).GetExtension(ctx, id)
-	if err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("load extension %d for package %q: %w", id, packageName, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return sqlcgen.Extension{}, fmt.Errorf("commit extension package lookup %q: %w", packageName, err)
-	}
-	return ext, nil
+	return matches[0], nil
 }
 
 // GetExtensionByPackageName preserves the legacy Syncer API while refusing
