@@ -324,7 +324,7 @@ func TestScanSkipsUnchangedMediaWritesAndPersistsCoverChanges(t *testing.T) {
 	if updates != 1 {
 		t.Fatalf("cover-change scan issued %d media UPDATEs, want exactly 1", updates)
 	}
-	media, err := q.GetLocalMediaByExternalID(ctx, "local:manga/Series")
+	media, err = q.GetLocalMediaByExternalID(ctx, "local:manga/Series")
 	if err != nil {
 		t.Fatalf("get scanned media: %v", err)
 	}
