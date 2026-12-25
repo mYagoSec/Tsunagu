@@ -139,7 +139,11 @@ RETURNING *;
 
 -- name: GetExtensionsByPackageName :many
 -- Read the complete row in one non-transactional SELECT; two rows are enough to detect legacy ambiguity.
-SELECT * FROM extensions
+SELECT id, repository_id, package_name, name, version, content_type, lang,
+    icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+    discovered_at, installed_at, installed_version, needs_update, is_nsfw,
+    supports_latest, source_id, base_url
+FROM extensions
 WHERE package_name = ?
 ORDER BY id
 LIMIT 2;
