@@ -202,3 +202,31 @@ func BenchmarkLibraryChapterMetrics(b *testing.B) {
 		})
 	}
 }
+
+
+// BenchmarkLatestChapterByMediaIDs measures the active-source latest-chapter
+// lookup against the same disposable 100-title / 30,000-chapter fixture.
+// The benchmark exercises the indexed SQL path, not GraphQL or UI rendering.
+func BenchmarkLatestChapterByMediaIDs(b *testing.B) {
+	b.StopTimer()
+	conn, allKeys := seedLibraryChapterMetricsBenchmark(b, 100, 300)
+	defer conn.Close()
+
+	q := sqlcgen.New(conn)
+	for _, keyCount := range []int{12, 48, 100} {
+		keys := allKeys[:keyCount]
+		b.Run(fmt.Sprintf("keys_%d", keyCount), func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				rows, err := q.LatestChapterByMediaIDs(context.Background(), keys)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(rows) != keyCount {
+					b.Fatalf("latest chapter query returned %d rows, want %d", len(rows), keyCount)
+				}
+			}
+		})
+	}
+}

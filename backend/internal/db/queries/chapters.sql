@@ -152,14 +152,14 @@ WHERE c.media_id IN (sqlc.slice('media_ids'))
 -- name: LatestChapterByMediaIDs :many
 
 SELECT c.*
-FROM chapters c
-WHERE c.media_id IN (sqlc.slice('media_ids'))
-  AND c.id = (
+FROM active_sources a
+JOIN chapters c ON c.id = (
     SELECT c2.id FROM chapters c2
-    WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
+    WHERE c2.source_id = a.source_id
     ORDER BY c2.number DESC, c2.source_order DESC
     LIMIT 1
-  );
+)
+WHERE a.media_id IN (sqlc.slice('media_ids'));
 
 -- name: UpsertMangaPage :exec
 INSERT INTO manga_pages (chapter_id, page_number, local_path)

@@ -604,14 +604,14 @@ func (q *Queries) GetNovelChapterContent(ctx context.Context, chapterID int64) (
 const latestChapterByMediaIDs = `-- name: LatestChapterByMediaIDs :many
 
 SELECT c.id, c.media_id, c.source_id, c.external_id, c.title, c.number, c.uploaded_at, c.source_order, c.first_seen_at, c.scanlator, c.bookmarked
-FROM chapters c
-WHERE c.media_id IN (/*SLICE:media_ids*/?)
-  AND c.id = (
+FROM active_sources a
+JOIN chapters c ON c.id = (
     SELECT c2.id FROM chapters c2
-    WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
+    WHERE c2.source_id = a.source_id
     ORDER BY c2.number DESC, c2.source_order DESC
     LIMIT 1
-  )
+)
+WHERE a.media_id IN (/*SLICE:media_ids*/)
 `
 
 func (q *Queries) LatestChapterByMediaIDs(ctx context.Context, mediaIds []int64) ([]Chapter, error) {
