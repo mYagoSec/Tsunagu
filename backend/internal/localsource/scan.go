@@ -103,14 +103,23 @@ type Result struct {
 	TitlesSkippedUnchanged int `json:"titlesSkippedUnchanged"`
 	ChapterEntriesChecked  int `json:"chapterEntriesChecked"`
 
-	// Diagnostic phase timings are internal and intentionally excluded from JSON.
-	IngestDuration            time.Duration `json:"-"`
-	PruneDuration             time.Duration `json:"-"`
-	TitleStampDuration        time.Duration `json:"-"`
-	ChapterIngestDuration     time.Duration `json:"-"`
-	TransactionBeginDuration  time.Duration `json:"-"`
-	TransactionBodyDuration   time.Duration `json:"-"`
-	TransactionCommitDuration time.Duration `json:"-"`
+	// Diagnostic counters and timings are internal and intentionally excluded from JSON.
+	PruneStampPathsChecked int
+	PruneStampPathsDeleted int
+	PruneMangaRowsChecked  int
+	PruneNovelRowsChecked  int
+	PruneEpisodeRowsChecked int
+
+	IngestDuration                 time.Duration `json:"-"`
+	PruneDuration                  time.Duration `json:"-"`
+	TitleStampDuration             time.Duration `json:"-"`
+	ChapterIngestDuration          time.Duration `json:"-"`
+	TransactionBeginDuration       time.Duration `json:"-"`
+	TransactionBodyDuration        time.Duration `json:"-"`
+	TransactionCommitDuration      time.Duration `json:"-"`
+	PruneDatabaseReadDuration      time.Duration `json:"-"`
+	PruneFilesystemCheckDuration   time.Duration `json:"-"`
+	PruneDatabaseWriteDuration     time.Duration `json:"-"`
 }
 
 var dirKind = map[string]string{
@@ -160,12 +169,15 @@ func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
 		if err != nil {
 			status = "error"
 		}
-		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d ingest_ms=%d prune_ms=%d title_stamp_ms=%d chapter_ingest_ms=%d tx_begin_ms=%d tx_body_ms=%d tx_commit_ms=%d",
+		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d ingest_ms=%d prune_ms=%d title_stamp_ms=%d chapter_ingest_ms=%d tx_begin_ms=%d tx_body_ms=%d tx_commit_ms=%d prune_stamp_paths=%d prune_stamp_deleted=%d prune_manga_rows=%d prune_novel_rows=%d prune_episode_rows=%d prune_db_read_ms=%d prune_fs_check_ms=%d prune_db_write_ms=%d",
 			status, elapsed.Milliseconds(), res.TitlesChecked, res.TitlesSkippedUnchanged,
 			res.ChapterEntriesChecked, res.MediaTouched, res.ChaptersAdded, res.FilesLinked, res.RowsPruned,
 			res.IngestDuration.Milliseconds(), res.PruneDuration.Milliseconds(), res.TitleStampDuration.Milliseconds(),
 			res.ChapterIngestDuration.Milliseconds(), res.TransactionBeginDuration.Milliseconds(),
-			res.TransactionBodyDuration.Milliseconds(), res.TransactionCommitDuration.Milliseconds())
+			res.TransactionBodyDuration.Milliseconds(), res.TransactionCommitDuration.Milliseconds(),
+			res.PruneStampPathsChecked, res.PruneStampPathsDeleted, res.PruneMangaRowsChecked,
+			res.PruneNovelRowsChecked, res.PruneEpisodeRowsChecked, res.PruneDatabaseReadDuration.Milliseconds(),
+			res.PruneFilesystemCheckDuration.Milliseconds(), res.PruneDatabaseWriteDuration.Milliseconds())
 	}()
 
 	ingestStarted := time.Now()
@@ -190,7 +202,7 @@ func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
 	res.IngestDuration = time.Since(ingestStarted)
 
 	pruneStarted := time.Now()
-	pruned, err := s.prune(ctx)
+	pruned, err := s.prune(ctx, &res)
 	res.PruneDuration = time.Since(pruneStarted)
 	if err != nil {
 		return res, err
@@ -586,66 +598,118 @@ func (p *pruner) gone(path string) bool {
 	return err != nil && os.IsNotExist(err)
 }
 
-func (s *Scanner) prune(ctx context.Context) (int, error) {
+func (s *Scanner) prune(ctx context.Context, res *Result) (int, error) {
 	n := 0
 	root := s.LocalDir()
 	// A missing root is likely an unmounted drive; don't prune every row.
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+	rootCheckStarted := time.Now()
+	fi, rootErr := os.Stat(root)
+	res.PruneFilesystemCheckDuration += time.Since(rootCheckStarted)
+	if rootErr != nil || !fi.IsDir() {
 		return 0, nil
 	}
 	p := newPruner(root)
 
-	if stamps, err := s.q.ListLocalTitleStampPaths(ctx); err == nil {
+	stampQueryStarted := time.Now()
+	stamps, stampErr := s.q.ListLocalTitleStampPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(stampQueryStarted)
+	if stampErr == nil {
+		res.PruneStampPathsChecked += len(stamps)
+		loopStarted := time.Now()
+		var writeDuration time.Duration
 		for _, path := range stamps {
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				_ = s.q.DeleteLocalTitleStamp(ctx, path)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				continue
 			}
+			writeStarted := time.Now()
+			if err := s.q.DeleteLocalTitleStamp(ctx, path); err == nil {
+				res.PruneStampPathsDeleted++
+			}
+			writeDuration += time.Since(writeStarted)
 		}
+		res.PruneDatabaseWriteDuration += writeDuration
+		res.PruneFilesystemCheckDuration += time.Since(loopStarted) - writeDuration
 	}
 
+	mangaQueryStarted := time.Now()
 	pages, err := s.q.ListAllMangaPagePaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(mangaQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneMangaRowsChecked += len(pages)
+	mangaLoopStarted := time.Now()
+	var mangaWriteDuration time.Duration
 	for _, r := range pages {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteMangaPage(ctx, sqlcgen.DeleteMangaPageParams{
+		writeStarted := time.Now()
+		err := s.q.DeleteMangaPage(ctx, sqlcgen.DeleteMangaPageParams{
 			ChapterID: r.ChapterID, PageNumber: r.PageNumber,
-		}); err != nil {
+		})
+		mangaWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += mangaWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(mangaLoopStarted) - mangaWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += mangaWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(mangaLoopStarted) - mangaWriteDuration
 
+	novelQueryStarted := time.Now()
 	novels, err := s.q.ListAllNovelContentPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(novelQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneNovelRowsChecked += len(novels)
+	novelLoopStarted := time.Now()
+	var novelWriteDuration time.Duration
 	for _, r := range novels {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteNovelChapterContent(ctx, r.ChapterID); err != nil {
+		writeStarted := time.Now()
+		err := s.q.DeleteNovelChapterContent(ctx, r.ChapterID)
+		novelWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += novelWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(novelLoopStarted) - novelWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += novelWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(novelLoopStarted) - novelWriteDuration
 
+	streamQueryStarted := time.Now()
 	streams, err := s.q.ListAllEpisodeStreamPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(streamQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneEpisodeRowsChecked += len(streams)
+	streamLoopStarted := time.Now()
+	var streamWriteDuration time.Duration
 	for _, r := range streams {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteAnimeEpisodeStream(ctx, r.ChapterID); err != nil {
+		writeStarted := time.Now()
+		err := s.q.DeleteAnimeEpisodeStream(ctx, r.ChapterID)
+		streamWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += streamWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(streamLoopStarted) - streamWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += streamWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(streamLoopStarted) - streamWriteDuration
 
 	return n, nil
 }
