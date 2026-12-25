@@ -98,3 +98,48 @@ func TestScanPrunesOnlyMissingFiles(t *testing.T) {
 		t.Fatalf("pruned %d rows, want only the deleted file's", res.RowsPruned)
 	}
 }
+
+func TestScanReportsPruneWorkByContentKind(t *testing.T) {
+	conn, scanner, mediaDir := pruneFixture(t)
+	if err := os.MkdirAll(filepath.Join(mediaDir, "local"), 0o755); err != nil {
+		t.Fatalf("create local source root: %v", err)
+	}
+
+	outside := filepath.Join(t.TempDir(), "outside")
+	cbz := filepath.Join(outside, "chapter.cbz")
+	docx := filepath.Join(outside, "chapter.docx")
+	if _, err := conn.Exec(`
+		INSERT INTO manga_pages (chapter_id, page_number, local_path)
+		VALUES (1, 1, ?), (2, 1, ?);
+		INSERT INTO novel_chapter_content (chapter_id, local_path) VALUES (1, ?);
+		INSERT INTO anime_episode_streams (chapter_id, stream_url, local_path) VALUES (2, '', ?);
+	`, filepath.Join(outside, "page.jpg"), localsource.ZipPagePath(cbz, "001.jpg"),
+		localsource.DocxBookPath(docx), filepath.Join(outside, "episode.mp4")); err != nil {
+		t.Fatalf("insert paths for prune diagnostics: %v", err)
+	}
+
+	res, err := scanner.Scan(context.Background())
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if res.PruneMangaRowsChecked != 2 || res.PruneNovelRowsChecked != 1 || res.PruneEpisodeRowsChecked != 1 {
+		t.Fatalf("prune path counters = manga:%d novel:%d episodes:%d; want 2, 1, 1",
+			res.PruneMangaRowsChecked, res.PruneNovelRowsChecked, res.PruneEpisodeRowsChecked)
+	}
+	if res.RowsPruned != 0 {
+		t.Fatalf("pruned %d rows outside the local source root, want 0", res.RowsPruned)
+	}
+	if got := pageRows(t, conn); got != 2 {
+		t.Fatalf("manga page rows after scan = %d, want 2", got)
+	}
+	var novels, streams int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM novel_chapter_content").Scan(&novels); err != nil {
+		t.Fatalf("count novel rows: %v", err)
+	}
+	if err := conn.QueryRow("SELECT COUNT(*) FROM anime_episode_streams").Scan(&streams); err != nil {
+		t.Fatalf("count episode rows: %v", err)
+	}
+	if novels != 1 || streams != 1 {
+		t.Fatalf("novel/episode rows after scan = %d/%d, want 1/1", novels, streams)
+	}
+}
