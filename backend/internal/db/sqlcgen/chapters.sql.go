@@ -611,7 +611,7 @@ JOIN chapters c ON c.id = (
     ORDER BY c2.number DESC, c2.source_order DESC
     LIMIT 1
 )
-WHERE a.media_id IN (/*SLICE:media_ids*/)
+WHERE a.media_id IN (/*SLICE:media_ids*/?)
 `
 
 func (q *Queries) LatestChapterByMediaIDs(ctx context.Context, mediaIds []int64) ([]Chapter, error) {
