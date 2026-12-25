@@ -446,6 +446,7 @@ func Start(opts Options) (*Server, error) {
 	mux := http.NewServeMux()
 
 	mux.Handle("/content/", &rest.ContentHandler{Q: q, Sc: supervised, Sr: streamResolver, Serving: serving})
+	mux.Handle(rest.DownloadFolderPathPathPrefix, &rest.DownloadFolderPathHandler{Q: q})
 	mux.Handle("/proxy/cover/", &rest.CoverProxyHandler{Q: q, DB: conn, CoverCacheDir: filepath.Join(absMediaDir, "covers"), Sc: supervised})
 	remoteImg := &rest.RemoteCoverProxyHandler{CoverCacheDir: filepath.Join(absMediaDir, "covers", "remote")}
 	mux.Handle("/proxy/cover/remote/", remoteImg)

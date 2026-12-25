@@ -489,18 +489,8 @@ func downloadFolderPathByMediaFn(q *sqlcgen.Queries) func(context.Context, []int
 			if !ok {
 				continue
 			}
-			var folder string
-			switch entry.contentType {
-			case "manga":
-				if archivePath, _, ok := localsource.ParseZipPagePath(entry.path); ok {
-					folder = filepath.Dir(archivePath)
-				} else {
-					folder = filepath.Dir(filepath.Dir(entry.path))
-				}
-			case "novel", "anime":
-				folder = filepath.Dir(entry.path)
-			}
-			if folder != "" {
+			folder, ok := localsource.DownloadFolderFromPath(entry.contentType, entry.path)
+			if ok {
 				out[i] = &folder
 			}
 		}
