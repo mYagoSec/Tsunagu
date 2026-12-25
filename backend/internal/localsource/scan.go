@@ -216,7 +216,19 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		media, err := s.upsertMedia(ctx, externalID, ct, title, findCover(titleDir))
+		// Read the title directory once for both its cover and chapter entries.
+		// Previously findCover performed up to five separate Stat calls before
+		// this ReadDir, including when no cover existed.
+		entries, readErr := os.ReadDir(titleDir)
+		cover := findCoverFromEntries(titleDir, entries)
+		if readErr != nil {
+			// Preserve the previous cover lookup behavior if directory enumeration
+			// fails; chapter enumeration below still behaves as an empty result.
+			cover = findCover(titleDir)
+			entries = nil
+		}
+
+		media, err := s.upsertMedia(ctx, externalID, ct, title, cover)
 		if err != nil {
 			log.Printf("local source: skipping %q: %v", title, err)
 			continue
@@ -228,7 +240,6 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		}
 		res.MediaTouched++
 
-		entries, _ := os.ReadDir(titleDir)
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			if e.IsDir() {
@@ -641,6 +652,30 @@ func (s *Scanner) prune(ctx context.Context) (int, error) {
 }
 
 var coverFilenames = []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.avif"}
+
+// findCoverFromEntries preserves findCover's priority and Stat semantics while
+// reusing a directory listing already needed to enumerate chapter entries.
+func findCoverFromEntries(dir string, entries []os.DirEntry) string {
+	available := make(map[string]struct{}, len(coverFilenames))
+	for _, entry := range entries {
+		for _, candidate := range coverFilenames {
+			if entry.Name() == candidate {
+				available[candidate] = struct{}{}
+				break
+			}
+		}
+	}
+	for _, name := range coverFilenames {
+		if _, ok := available[name]; !ok {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
+}
 
 func findCover(dir string) string {
 	for _, name := range coverFilenames {
