@@ -447,9 +447,18 @@ func (r *mutationResolver) AddMediaToFolder(ctx context.Context, mediaID string,
 	if err != nil {
 		return false, err
 	}
-	c, err := r.Sc.Ensure(ctx)
+	media, err := r.Q.GetMedia(ctx, mid)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("get media %d for foldering: %w", mid, err)
+	}
+	var c *sandbox.Client
+	// The sandbox is only needed when adding a not-yet-enriched remote title.
+	// Existing library entries and local titles can be foldered without starting it.
+	if !media.AddedAt.Valid && !media.DetailsFetchedAt.Valid && media.ExtensionID.Valid {
+		c, err = r.Sc.Ensure(ctx)
+		if err != nil {
+			return false, err
+		}
 	}
 	return true, r.Sy.AddMediaToFolder(ctx, c, mid, fid)
 }

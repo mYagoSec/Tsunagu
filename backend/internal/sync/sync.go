@@ -1432,8 +1432,17 @@ func (s *Syncer) SetInLibrary(ctx context.Context, c *sandbox.Client, mediaID in
 }
 
 func (s *Syncer) AddMediaToFolder(ctx context.Context, c *sandbox.Client, mediaID, folderID int64) error {
-	if _, err := s.SetInLibrary(ctx, c, mediaID, true); err != nil {
-		return fmt.Errorf("add media %d to library for foldering: %w", mediaID, err)
+	media, err := s.q.GetMedia(ctx, mediaID)
+	if err != nil {
+		return fmt.Errorf("get media %d for foldering: %w", mediaID, err)
+	}
+	// A title already in the library does not need another SetInLibrary write.
+	// Besides being redundant, that UPDATE can contend with chapter sync and
+	// background metadata work on SQLite while the user is only assigning a folder.
+	if !media.AddedAt.Valid {
+		if _, err := s.SetInLibrary(ctx, c, mediaID, true); err != nil {
+			return fmt.Errorf("add media %d to library for foldering: %w", mediaID, err)
+		}
 	}
 	return s.q.AddMediaToFolder(ctx, sqlcgen.AddMediaToFolderParams{MediaID: mediaID, FolderID: folderID})
 }
