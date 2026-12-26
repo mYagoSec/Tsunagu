@@ -4560,7 +4560,7 @@ No perfil isolado Moku Test, sem reset/import/export e sem tocar no perfil princ
 ### CI, commits e entrega
 - Moku code/cache: 4bdcb0630bb96a427686d235f08c8a5eeeffe758; validação 51980748302 success (Svelte/TypeScript, traduções, testes unitários e build frontend).
 - Moku workflow: 2662119c9abefe372b49fd06ec1d8473390545d2 torna o Windows Test Installer exclusivamente workflow_dispatch; a validação automática continua no push. Run 51980927200 success nesse commit.
-- Moku preview: otimização c0af4854656e5b4e7a53ef34e8bcffc365fa6b6b remove a resolução extra quando a variante selecionada já é a default; validação 51986302371 estava em execução no último checkpoint.
+- Moku preview: otimização c0af4854656e5b4e7a53ef34e8bcffc365fa6b6b remove a resolução extra quando a variante selecionada já é a default; validação 51986302371 **completed/success** no SHA funcional c0af.
 - Tsunagu: 8c67c572408c0d67c6c5b57cf79ba740082d83af; CI push 51980507635 e PR 51980514278 success, incluindo backend build/vet/test, cross-compile e sandbox Gradle.
 - O workflow antigo disparou automaticamente um Windows Test Installer (51980748268) no commit 4bdcb06, antes de o gatilho ser mudado para manual; ele terminou success, mas o artefato não foi baixado, inspecionado nem distribuído. Não é entrega desta revisão nem motivo para instalar.
 - Não preparar outro Setup nesta etapa. A validação funcional final continua manual no Moku Test: confirmar em Xcomic e MangaBowl PT-BR que título/sinopse, nomes/numeração e páginas/imagens pertencem à variante PT-BR; reabrir a mesma obra para confirmar que a ficha e o inventário corrigidos são reutilizados sem nova busca remota.
