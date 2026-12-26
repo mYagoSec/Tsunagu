@@ -1332,17 +1332,26 @@ func (s *Syncer) syncResolvedMediaSourceChapters(ctx context.Context, c *sandbox
 // stay scoped to that source; SyncChapters intentionally uses the media's active
 // source and would silently replace the language variant the caller selected.
 func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client, ext sqlcgen.Extension, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
+	preferredSourceID := ext.SourceID
 	if sourceID == 0 {
-		sourceID = ext.SourceID
+		sourceID = preferredSourceID
 	}
 	ext.SourceID = sourceID
 	if sourceID != 0 {
 		variant, vErr := s.q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, sourceID)
 		if vErr == nil {
+			if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != ext.ID {
+				return sqlcgen.Medium{}, fmt.Errorf("source variant %s/%d does not belong to extension %d", ext.PackageName, sourceID, ext.ID)
+			}
+			if !variant.Available {
+				return sqlcgen.Medium{}, fmt.Errorf("source variant %s/%d is unavailable", ext.PackageName, sourceID)
+			}
 			ext.SourceID = variant.SourceID
 			ext.Lang = variant.Lang
 			ext.SupportsLatest = variant.SupportsLatest
 			ext.BaseUrl = variant.BaseUrl
+		} else if !errors.Is(vErr, sql.ErrNoRows) || sourceID != preferredSourceID {
+			return sqlcgen.Medium{}, fmt.Errorf("lookup source variant %s/%d: %w", ext.PackageName, sourceID, vErr)
 		}
 	}
 
@@ -1480,7 +1489,8 @@ func (s *Syncer) extensionForMediaSource(ctx context.Context, src sqlcgen.MediaS
 	if err != nil {
 		return sqlcgen.Extension{}, 0, fmt.Errorf("get extension %d for source %d: %w", src.ExtensionID.Int64, src.ID, err)
 	}
-	sourceID := ext.SourceID
+	preferredSourceID := ext.SourceID
+	sourceID := preferredSourceID
 	if src.LegacySourceID.Valid && src.LegacySourceID.Int64 != 0 {
 		sourceID = src.LegacySourceID.Int64
 	}
@@ -1488,13 +1498,16 @@ func (s *Syncer) extensionForMediaSource(ctx context.Context, src sqlcgen.MediaS
 	if sourceID != 0 {
 		variant, variantErr := s.q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, sourceID)
 		if variantErr == nil {
-			if !variant.ExtensionID.Valid {
+			if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != ext.ID {
 				return sqlcgen.Extension{}, 0, fmt.Errorf("source variant %s/%d is not registered by the installed extension", ext.PackageName, sourceID)
+			}
+			if !variant.Available {
+				return sqlcgen.Extension{}, 0, fmt.Errorf("source variant %s/%d is unavailable", ext.PackageName, sourceID)
 			}
 			ext.Lang = variant.Lang
 			ext.SupportsLatest = variant.SupportsLatest
 			ext.BaseUrl = variant.BaseUrl
-		} else if !errors.Is(variantErr, sql.ErrNoRows) {
+		} else if !errors.Is(variantErr, sql.ErrNoRows) || sourceID != preferredSourceID {
 			return sqlcgen.Extension{}, 0, fmt.Errorf("get source variant %s/%d: %w", ext.PackageName, sourceID, variantErr)
 		}
 	}

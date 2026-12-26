@@ -105,4 +105,21 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 		t.Fatalf("variant availability after row 1 refresh: row1=(%d,%d) row2=(%d,%d), want (1,0)/(1,1)",
 			rowOneCount, rowOneAvailable, rowTwoCount, rowTwoAvailable)
 	}
+
+	s := New(conn, q, filepath.Join(root, "cache"), filepath.Join(root, "media"))
+	staleSource := sqlcgen.MediaSource{
+		Kind: "extension",
+		ExtensionID: sql.NullInt64{Int64: 1, Valid: true},
+		LegacySourceID: sql.NullInt64{Int64: 123, Valid: true},
+	}
+	if _, _, err := s.extensionForMediaSource(ctx, staleSource); err == nil {
+		t.Fatal("library refresh accepted a source variant marked unavailable")
+	}
+	staleExtension, err := q.GetExtension(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveMediaForExtension(ctx, nil, staleExtension, 123, "/stale-entry", false); err == nil {
+		t.Fatal("media resolution accepted a source variant marked unavailable")
+	}
 }
