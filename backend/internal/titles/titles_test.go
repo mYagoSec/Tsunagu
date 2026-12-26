@@ -846,3 +846,51 @@ func TestForSourcesStillWritesWhenSearchListingChanges(t *testing.T) {
 		t.Fatalf("media update count = %d, want 2 (source mirror + listing)", got)
 	}
 }
+
+
+func TestForSourceBindsLegacyRowToSelectedLanguageAndRefreshesActiveDetails(t *testing.T) {
+	f := newFixture(t)
+	english := f.exts["src.a"]
+	english.SourceID = 11001
+	english.Lang = "en"
+
+	_, source, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: english,
+		ExternalID: "/same-work",
+		Title: "English title",
+		Description: "English description",
+		WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !source.LegacySourceID.Valid || source.LegacySourceID.Int64 != 11001 {
+		t.Fatalf("initial source identity = %+v, want English source ID 11001", source.LegacySourceID)
+	}
+
+	// Simulate a library row imported before its language SourceID was stored.
+	f.exec("UPDATE media_sources SET legacy_source_id = NULL WHERE id = ?", source.ID)
+
+	portuguese := english
+	portuguese.SourceID = 22002
+	portuguese.Lang = "pt-br"
+	updated, selected, err := f.store.ForSource(f.ctx, titles.Listing{
+		Extension: portuguese,
+		ExternalID: "/same-work",
+		Title: "Título em português",
+		Description: "Descrição em português",
+		WithDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.ID != source.ID || selected.MediaID != updated.ID {
+		t.Fatalf("selected source/media changed unexpectedly: source=%d media=%d, original source=%d", selected.ID, selected.MediaID, source.ID)
+	}
+	if !selected.LegacySourceID.Valid || selected.LegacySourceID.Int64 != 22002 {
+		t.Fatalf("selected legacy source identity = %+v, want PT-BR source ID 22002", selected.LegacySourceID)
+	}
+	if updated.Title != "Título em português" || !updated.Description.Valid || updated.Description.String != "Descrição em português" {
+		t.Fatalf("active title details were not refreshed from PT-BR: title=%q description=%+v", updated.Title, updated.Description)
+	}
+}

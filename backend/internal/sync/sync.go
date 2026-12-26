@@ -1266,6 +1266,16 @@ func sandboxExtensionID(extensionRowID int64, sourceID int64) string {
 	return fmt.Sprintf("%s@%d", base, sourceID)
 }
 
+// legacySourceNeedsVariantDetailsRefresh identifies an extension source imported
+// before language-specific Source IDs were persisted. The first explicit
+// non-default open refreshes its listing; subsequent opens stay on the cache path.
+func legacySourceNeedsVariantDetailsRefresh(src sqlcgen.MediaSource, selectedSourceID, preferredSourceID int64) bool {
+	return selectedSourceID > 0 &&
+		selectedSourceID != preferredSourceID &&
+		src.Kind == "extension" &&
+		!src.LegacySourceID.Valid
+}
+
 // RuntimeExtensionID returns the device-local sandbox key for one extension row.
 // It intentionally derives identity from the local database ID, never package metadata.
 func RuntimeExtensionID(extensionRowID, sourceID int64) string {
@@ -1359,6 +1369,40 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 		ExtensionID: ext.ID, ExternalID: sourceEntryID, LegacySourceID: sourceID,
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
+		// A pre-variant library row may have a cached listing but no persisted
+		// SourceID. Hydrate it once through the exact selected variant before
+		// returning the cache, so a PT-BR route cannot inherit English details.
+		if sourceID > 0 {
+			src, sourceErr := s.q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+				ExtensionID: ext.ID, ExternalID: sourceEntryID, LegacySourceID: sourceID,
+			})
+			if sourceErr != nil && !errors.Is(sourceErr, sql.ErrNoRows) {
+				return sqlcgen.Medium{}, fmt.Errorf("get selected source %s/%s@%d: %w", ext.PackageName, sourceEntryID, sourceID, sourceErr)
+			}
+			if sourceErr == nil && src.Kind == "extension" && !src.LegacySourceID.Valid && sourceID > 0 {
+				// resolveExtension overlays ext.SourceID with the requested route variant.
+				// Read the stored owner row only for an unbound legacy source so we can
+				// distinguish the default language from an explicitly selected variant.
+				owner, ownerErr := s.q.GetExtension(ctx, ext.ID)
+				if ownerErr != nil {
+					return sqlcgen.Medium{}, fmt.Errorf("get preferred source identity for extension %d: %w", ext.ID, ownerErr)
+				}
+				if legacySourceNeedsVariantDetailsRefresh(src, sourceID, owner.SourceID) {
+					details, detailsErr := c.GetDetails(ctx, RuntimeExtensionIDForExtension(ext, sourceID), sourceEntryID)
+					if detailsErr != nil {
+						return sqlcgen.Medium{}, fmt.Errorf("refresh legacy source details for %s/%s@%d: %w", ext.PackageName, sourceEntryID, sourceID, detailsErr)
+					}
+					refreshed, refreshErr := s.upsertEntryFromDetails(ctx, c, ext, details)
+					if refreshErr != nil {
+						return sqlcgen.Medium{}, fmt.Errorf("update legacy source details for %s/%s@%d: %w", ext.PackageName, sourceEntryID, sourceID, refreshErr)
+					}
+					if refreshed.ID != existing.ID {
+						return sqlcgen.Medium{}, fmt.Errorf("selected source %s/%s@%d resolved to media %d, expected %d", ext.PackageName, sourceEntryID, sourceID, refreshed.ID, existing.ID)
+					}
+					existing = refreshed
+				}
+			}
+		}
 		if syncChapters {
 			if err := s.syncResolvedMediaSourceChapters(ctx, c, existing.ID, ext, sourceID, sourceEntryID); err != nil {
 				return sqlcgen.Medium{}, err

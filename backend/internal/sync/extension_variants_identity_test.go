@@ -123,3 +123,24 @@ func TestExtensionSourceVariantAvailabilityIsScopedToLocalExtensionRow(t *testin
 		t.Fatal("media resolution accepted a source variant marked unavailable")
 	}
 }
+
+
+func TestLegacySourceDetailsRefreshOnlyForMissingVariantIdentity(t *testing.T) {
+	legacy := sqlcgen.MediaSource{Kind: "extension"}
+	if !legacySourceNeedsVariantDetailsRefresh(legacy, 22002, 11001) {
+		t.Fatal("legacy source with an explicit variant must refresh and bind its listing")
+	}
+	if legacySourceNeedsVariantDetailsRefresh(legacy, 11001, 11001) {
+		t.Fatal("the library's initial default-language resolve must leave room for the UI to select its preferred variant")
+	}
+	identified := legacy
+	identified.LegacySourceID = sql.NullInt64{Int64: 22002, Valid: true}
+	if legacySourceNeedsVariantDetailsRefresh(identified, 22002, 11001) {
+		t.Fatal("an already identified variant must not refresh details on every open")
+	}
+	local := legacy
+	local.Kind = "local"
+	if legacySourceNeedsVariantDetailsRefresh(local, 22002, 11001) {
+		t.Fatal("local sources cannot be rebound to extension variants")
+	}
+}
