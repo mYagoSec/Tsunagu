@@ -172,3 +172,62 @@ func TestMediaSourceFallbackUsesExactRepositoryProvenance(t *testing.T) {
 		t.Fatalf("wrong source ID matched: %v",err)
 	}
 }
+
+func TestGetMediaByExtensionIDRejectsForeignRepositorySource(t *testing.T) {
+	ctx := context.Background()
+	conn, q, keyA, keyB := openRepositoryScopedSourceIdentityDB(t)
+
+	_, err := conn.Exec(`CREATE TABLE media (
+		id INTEGER PRIMARY KEY,
+		extension_id INTEGER,
+		extension_name TEXT NOT NULL DEFAULT '',
+		external_id TEXT NOT NULL DEFAULT '',
+		content_type TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL DEFAULT '',
+		cover_path TEXT,
+		cover_local_path TEXT,
+		description TEXT,
+		status TEXT,
+		author TEXT,
+		artist TEXT,
+		extension_removed_at TIMESTAMP,
+		added_at TIMESTAMP,
+		last_viewed_at TIMESTAMP,
+		details_fetched_at TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		chapters_synced_at TIMESTAMP,
+		cover_override TEXT,
+		content_block_rank REAL NOT NULL DEFAULT 0,
+		metadata_search_failed_at TIMESTAMP,
+		chapters_checked_at TIMESTAMP,
+		sync_key TEXT
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO media (id) VALUES (1), (2)`); err != nil {
+		t.Fatal(err)
+	}
+	// Both rows have the same package, extension ID, external ID and legacy source ID.
+	// The first row has repository B's provenance even though extension 10 belongs to A.
+	// Without the repository join, its lower priority would make it shadow the valid row.
+	_, err = conn.Exec(`INSERT INTO media_sources
+		(id, media_id, kind, extension_id, extension_name, package_name, external_id, title, priority, legacy_source_id, repository_key)
+		VALUES
+		(100, 1, 'extension', 10, 'Foreign source', 'org.example.shared', '/same', 'Foreign result', 0, 77, ?),
+		(101, 2, 'extension', 10, 'Owned source', 'org.example.shared', '/same', 'Owned result', 1, 77, ?)`,
+		keyB, keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	media, err := q.GetMediaByExtensionID(ctx, sqlcgen.GetMediaByExtensionIDParams{
+		ExtensionID: 10, ExternalID: "/same", LegacySourceID: 77,
+	})
+	if err != nil {
+		t.Fatalf("get media by extension identity: %v", err)
+	}
+	if media.ID != 2 {
+		t.Fatalf("resolved media ID = %d, want 2 (the row owned by repository A)", media.ID)
+	}
+}

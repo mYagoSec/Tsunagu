@@ -45,10 +45,19 @@ RETURNING *;
 SELECT * FROM media WHERE id = ?;
 
 -- name: GetMediaByExtensionID :one
--- Resolve through the selected local extension row, not its APK-declared package name.
-SELECT m.* FROM media m JOIN media_sources s ON s.media_id = m.id
-WHERE s.kind = 'extension' AND s.extension_id = ? AND s.external_id = ?
+-- Resolve through the selected local extension row and enforce the same
+-- repository provenance as GetMediaSourceByExtensionID.
+SELECT m.* FROM media m
+JOIN media_sources s ON s.media_id = m.id
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
               WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
          s.priority, s.id

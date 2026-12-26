@@ -246,9 +246,17 @@ func (q *Queries) GetMedia(ctx context.Context, id int64) (Medium, error) {
 }
 
 const getMediaByExtensionID = `-- name: GetMediaByExtensionID :one
-SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
-WHERE s.kind = 'extension' AND s.extension_id = ? AND s.external_id = ?
+SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m
+JOIN media_sources s ON s.media_id = m.id
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
   AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
 ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
               WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
          s.priority, s.id
