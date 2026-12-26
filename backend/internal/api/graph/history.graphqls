@@ -67,7 +67,7 @@ type ReadingHistoryImport {
 
 extend type Query {
   "Reading history, newest first. Synced between paired devices."
-  readingSessions(limit: Int, before: Time, mediaId: ID): [ReadingSession!]!
+  readingSessions(limit: Int, before: Time, after: Time, mediaId: ID, countedOnly: Boolean): [ReadingSession!]!
   "Stats with days counted in timeZone, an IANA name like Europe/Berlin; the server's own zone when omitted."
   readingStats(timeZone: String): ReadingStats!
 }

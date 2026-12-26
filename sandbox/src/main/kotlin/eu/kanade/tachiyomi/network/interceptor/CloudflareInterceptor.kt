@@ -17,6 +17,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -37,8 +38,11 @@ class CloudflareInterceptor(
     private val solverClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(100, TimeUnit.SECONDS)
+            // First-run managed installation downloads the official solver before
+            // the first challenged request can be served. Keep that request alive
+            // while the backend supervisor finishes installation and health-checks it.
+            .readTimeout(15, TimeUnit.MINUTES)
+            .callTimeout(15, TimeUnit.MINUTES)
             .build()
     }
 
@@ -51,25 +55,21 @@ class CloudflareInterceptor(
             ?: original
         val response = chain.proceed(request)
 
-        if (response.code !in ERROR_CODES || response.header("Server") !in SERVER_CHECK) {
-            return response
-        }
-
-        // Not a challenge: the origin itself refused. Some embed hosts (e.g. anidrive.click)
-        // only serve requests that look like a browser navigation, so retry once as one.
-        if (!isChallenge(response)) {
-            if (response.code != 403 || request.header("Sec-Fetch-Mode") != null) return response
-            response.close()
-            return chain.proceed(withNavigationHeaders(request))
-        }
+        if (!response.isCloudflareChallenge()) return response
 
         if (solverUrl.isEmpty()) {
             response.close()
-            throw IOException("Cloudflare challenge on $host; set flaresolverr_url in settings to bypass it")
+            throw IOException("Cloudflare challenge on $host; enable FlareSolverr in Settings > Server (Managed or External mode).")
         }
 
         response.close()
         val servable = request.method == "GET" && !request.wantsImage()
+        if (request.method == "POST" && !request.wantsImage()) {
+            // FlareSolverr executes the POST and returns its response. Replaying the
+            // original POST as well could duplicate a source-side action or search.
+            logger.info { "Cloudflare POST on $host; using FlareSolverr response directly" }
+            return solverPage(request, solveAndStore(request))
+        }
         if (servable && host in solverOnlyHosts) return solverPage(request, solveAndStore(request))
 
         var fresh: Solved? = null
@@ -96,7 +96,7 @@ class CloudflareInterceptor(
     }
 
     private fun solveAndStore(request: Request): Solved {
-        val solved = solve(request.url.toString())
+        val solved = solve(request)
             ?: throw IOException("FlareSolverr could not solve the Cloudflare challenge on ${request.url.host}")
         cookieStore.addAll(request.url, solved.cookies)
         if (solved.userAgent.isNotBlank()) cookieStore.setUserAgent(request.url, solved.userAgent)
@@ -123,7 +123,10 @@ class CloudflareInterceptor(
     }
 
     private fun Response.isCloudflareChallenge() =
-        code in ERROR_CODES && header("Server") in SERVER_CHECK && isChallenge(this)
+        code in ERROR_CODES && isCloudflareServer() && isChallenge(this)
+
+    private fun Response.isCloudflareServer() =
+        header("Server")?.trim()?.lowercase()?.let { it in SERVER_CHECK } == true
 
     private fun Request.wantsImage() =
         header("Accept")?.startsWith("image/") == true ||
@@ -134,6 +137,9 @@ class CloudflareInterceptor(
             .replace("&nbsp;", " ").replace("&amp;", "&")
 
     private fun isChallenge(response: Response): Boolean {
+        // Cloudflare does not always include cf-mitigated or the older body markers.
+        // Suwayomi treats the HTTP status + Server header as the authoritative signal.
+        if (response.isCloudflareServer()) return true
         if (response.header(CF_MITIGATED).equals("challenge", ignoreCase = true)) return true
         val head = runCatching { response.peekBody(CHALLENGE_PEEK_BYTES).string() }.getOrDefault("")
         return CHALLENGE_MARKERS.any { it in head }
@@ -165,10 +171,24 @@ class CloudflareInterceptor(
         val html: String,
     )
 
-    private fun solve(targetUrl: String): Solved? {
+    private fun solve(request: Request): Solved? {
+        val command = when (request.method.uppercase()) {
+            "GET" -> "request.get"
+            "POST" -> "request.post"
+            else -> return null
+        }
+        val postData = if (command == "request.post") {
+            val requestBody = request.body
+            if (requestBody == null) "" else {
+                val buffer = Buffer()
+                requestBody.writeTo(buffer)
+                val charset = requestBody.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                buffer.readString(charset)
+            }
+        } else null
         val payload = json.encodeToString(
             V1Request.serializer(),
-            V1Request(cmd = "request.get", url = targetUrl, maxTimeout = 60_000),
+            V1Request(cmd = command, url = request.url.toString(), maxTimeout = 60_000, postData = postData),
         ).toRequestBody(JSON_MEDIA)
 
         val call = Request.Builder().url("$solverUrl/v1").post(payload).build()
@@ -183,7 +203,7 @@ class CloudflareInterceptor(
                 logger.warn { "FlareSolverr: ${parsed?.message ?: "unparseable response"}" }
                 return null
             }
-            val url = targetUrl.toHttpUrlOrNull() ?: return null
+            val url = request.url
             val cookies = parsed.solution.cookies.mapNotNull { c ->
                 if (c.name.isBlank()) return@mapNotNull null
                 Cookie.Builder()
@@ -196,12 +216,17 @@ class CloudflareInterceptor(
                     .build()
             }
             val s = parsed.solution
-            return Solved(cookies, s.userAgent, s.url.ifEmpty { targetUrl }, s.status.takeIf { it in 100..599 } ?: 200, s.response)
+            return Solved(cookies, s.userAgent, s.url.ifEmpty { request.url.toString() }, s.status.takeIf { it in 100..599 } ?: 200, s.response)
         }
     }
 
     @Serializable
-    private data class V1Request(val cmd: String, val url: String, val maxTimeout: Int)
+    private data class V1Request(
+        val cmd: String,
+        val url: String,
+        val maxTimeout: Int,
+        val postData: String? = null,
+    )
 
     @Serializable
     private data class V1Response(

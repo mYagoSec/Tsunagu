@@ -1,5 +1,5 @@
 -- name: UpsertExtension :one
--- Another repo's sync doesn't take over a row; a sideloaded row is handed back.
+-- The Go wrapper preserves the legacy conflict policy until the composite key is active.
 INSERT INTO extensions (
     repository_id, package_name, name, version, content_type, lang,
     icon_url, apk_url, jar_url, is_nsfw
@@ -19,7 +19,7 @@ WHERE extensions.repository_id = excluded.repository_id
 RETURNING *;
 
 -- name: UpsertSideloadedExtension :one
--- A sideload replaces whatever version a repo provided.
+-- The Go wrapper preserves legacy takeover behavior until the composite key is active.
 INSERT INTO extensions (
     repository_id, package_name, name, version, content_type, lang, apk_url
 ) VALUES (?, ?, ?, ?, ?, ?, '')
@@ -41,17 +41,24 @@ UPDATE extensions SET repository_id = sqlc.arg(to_repo) WHERE repository_id = sq
 SELECT * FROM extensions WHERE id = ?;
 
 -- name: GetExtensionByPackageName :one
-SELECT * FROM extensions WHERE package_name = ?;
+-- Legacy direct SQLC callers must never pick an arbitrary owner when repositories share a package.
+SELECT * FROM extensions
+WHERE package_name = ?
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extensions.package_name) = 1;
 
 -- name: ListExtensionsByRepository :many
-SELECT * FROM extensions WHERE repository_id = ? ORDER BY name;
+SELECT extensions.* FROM extensions
+WHERE repository_id = ?
+  AND repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+ORDER BY name;
 
 -- name: ListInstalledExtensions :many
 SELECT * FROM extensions WHERE installed = TRUE AND enabled = TRUE ORDER BY name;
 
 -- name: QueryExtensions :many
 SELECT * FROM extensions
-WHERE (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
   AND (CAST(sqlc.narg('content_type') AS TEXT) IS NULL OR content_type = sqlc.narg('content_type'))
   AND (CAST(sqlc.narg('lang') AS TEXT) IS NULL OR lang = sqlc.narg('lang'))
   AND (CAST(sqlc.narg('installed') AS BOOLEAN) IS NULL OR installed = sqlc.narg('installed'))
@@ -64,7 +71,8 @@ LIMIT sqlc.arg('lim') OFFSET sqlc.arg('off');
 
 -- name: ListExtensionLanguages :many
 SELECT DISTINCT lang FROM extensions
-WHERE (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
   AND (CAST(sqlc.narg('content_type') AS TEXT) IS NULL OR content_type = sqlc.narg('content_type'))
   AND (CAST(sqlc.narg('installed') AS BOOLEAN) IS NULL OR installed = sqlc.narg('installed'))
   AND (CAST(sqlc.narg('search') AS TEXT) IS NULL
@@ -75,7 +83,8 @@ ORDER BY lang;
 
 -- name: CountExtensions :one
 SELECT COUNT(*) FROM extensions
-WHERE (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(sqlc.narg('repository_id') AS INTEGER) IS NULL OR repository_id = sqlc.narg('repository_id'))
   AND (CAST(sqlc.narg('content_type') AS TEXT) IS NULL OR content_type = sqlc.narg('content_type'))
   AND (CAST(sqlc.narg('lang') AS TEXT) IS NULL OR lang = sqlc.narg('lang'))
   AND (CAST(sqlc.narg('installed') AS BOOLEAN) IS NULL OR installed = sqlc.narg('installed'))
@@ -126,3 +135,15 @@ SELECT * FROM extensions WHERE id IN (sqlc.slice('ids'));
 -- name: UpdateExtensionBaseURL :one
 UPDATE extensions SET base_url = ? WHERE id = ?
 RETURNING *;
+
+
+-- name: GetExtensionsByPackageName :many
+-- Read the complete row in one non-transactional SELECT; two rows are enough to detect legacy ambiguity.
+SELECT id, repository_id, package_name, name, version, content_type, lang,
+    icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled,
+    discovered_at, installed_at, installed_version, needs_update, is_nsfw,
+    supports_latest, source_id, base_url
+FROM extensions
+WHERE package_name = ?
+ORDER BY id
+LIMIT 2;

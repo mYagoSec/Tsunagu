@@ -76,19 +76,23 @@ func (r *mutationResolver) ResetReadingStats(ctx context.Context) (bool, error) 
 	return true, history.Reset(ctx, r.DB)
 }
 
-func (r *queryResolver) ReadingSessions(ctx context.Context, limit *int32, before *time.Time, mediaID *string) ([]*model.ReadingSession, error) {
+func (r *queryResolver) ReadingSessions(ctx context.Context, limit *int32, before *time.Time, after *time.Time, mediaID *string, countedOnly *bool) ([]*model.ReadingSession, error) {
 	id, err := optionalID(mediaID)
 	if err != nil {
 		return nil, err
 	}
-	lim, until := 100, int64(0)
+	lim, until, since := 100, int64(0), int64(0)
 	if limit != nil {
 		lim = int(*limit)
 	}
 	if before != nil {
 		until = before.UnixMilli()
 	}
-	sessions, err := history.List(ctx, r.DB, lim, until, id)
+	if after != nil {
+		since = after.UnixMilli()
+	}
+	onlyCounted := countedOnly != nil && *countedOnly
+	sessions, err := history.ListRange(ctx, r.DB, lim, since, until, id, onlyCounted)
 	if err != nil {
 		return nil, err
 	}

@@ -87,9 +87,42 @@ func (e *Engine) seenMatrix(ctx context.Context, q querier) (map[string]Seen, er
 	return out, rows.Err()
 }
 
+// A compaction pass releases SQLite's writer lock between bounded batches so
+// maintenance cannot stall library, chapter-sync, or download writes.
+const compactBatchSize = 64
+
+type compactCursor struct {
+	origin string
+	seq    int64
+	valid  bool
+}
+
 func (e *Engine) Compact(ctx context.Context) (int, error) {
-	dropped := 0
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	totalDropped := 0
+	cursor := compactCursor{}
+	for {
+		dropped, next, more, err := e.compactBatch(ctx, cursor)
+		if err != nil {
+			return totalDropped, err
+		}
+		totalDropped += dropped
+		if !more {
+			return totalDropped, nil
+		}
+		cursor = next
+		// Give interactive writers waiting on SQLite a chance between batches.
+		select {
+		case <-ctx.Done():
+			return totalDropped, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// compactBatch examines at most one page of removal records. The cursor advances
+// over every examined row, including tombstones that are not safe to delete yet.
+func (e *Engine) compactBatch(ctx context.Context, after compactCursor) (dropped int, next compactCursor, more bool, err error) {
+	err = e.write(ctx, "compact", func(tx *sql.Tx) error {
 		seen, err := e.seenMatrix(ctx, tx)
 		if err != nil {
 			return err
@@ -110,7 +143,18 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 				stable[o] = min(stable[o], s.VV[o])
 			}
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT origin, seq, tags FROM sync_ops WHERE type = 'remove'`)
+
+		// This filter/order pair is backed by the partial removal index from migration 0038.
+		// Without it SQLite scans the full operation log to find sparse tombstones.
+		query := `SELECT origin, seq, tags FROM sync_ops WHERE type = 'remove'`
+		args := make([]any, 0, 3)
+		if after.valid {
+			query += ` AND (origin, seq) > (?, ?)`
+			args = append(args, after.origin, after.seq)
+		}
+		query += ` ORDER BY origin, seq LIMIT ?`
+		args = append(args, compactBatchSize)
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -119,7 +163,8 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 			seq    int64
 			tags   []string
 		}
-		var gone []removal
+		gone := make([]removal, 0, compactBatchSize)
+		scanned := 0
 		for rows.Next() {
 			var r removal
 			var tags sql.NullString
@@ -127,6 +172,9 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 				rows.Close()
 				return err
 			}
+			scanned++
+			next = compactCursor{origin: r.origin, seq: r.seq, valid: true}
+
 			limit, ok := stable[r.origin]
 			if others == 0 {
 				limit, ok = math.MaxInt64, true
@@ -142,23 +190,32 @@ func (e *Engine) Compact(ctx context.Context) (int, error) {
 			}
 			gone = append(gone, r)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
+
 		for _, r := range gone {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM sync_ops WHERE origin = ? AND seq = ?`, r.origin, r.seq); err != nil {
 				return err
 			}
-			for _, t := range r.tags {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM sync_set_removed WHERE tag = ?`, t); err != nil {
+			for _, tag := range r.tags {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM sync_set_removed WHERE tag = ?`, tag); err != nil {
 					return err
 				}
 			}
 		}
 		dropped = len(gone)
+		more = scanned == compactBatchSize
 		return nil
 	})
-	return dropped, err
+	if err != nil {
+		return 0, compactCursor{}, false, err
+	}
+	return dropped, next, more, nil
 }
 
 // inboundGrace covers the gap between one held exchange ending and the watcher's next one starting.

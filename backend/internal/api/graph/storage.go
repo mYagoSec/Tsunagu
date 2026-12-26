@@ -18,14 +18,90 @@ import (
 const storageInfoCacheTTL = 20 * time.Second
 
 func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
-	r.storageInfoMu.Lock()
-	if r.storageInfoCache != nil && time.Since(r.storageInfoCacheAt) < storageInfoCacheTTL {
-		cached := r.storageInfoCache
-		r.storageInfoMu.Unlock()
-		return cached, nil
-	}
-	r.storageInfoMu.Unlock()
+	return r.cachedStorageInfo(r.buildStorageInfo)
+}
 
+type diskStatsFunc func(path string) (totalBytes, freeBytes int64, err error)
+
+// existingDirectoryAncestor resolves a directory that may not have been created
+// yet to its nearest existing parent. Disk capacity belongs to the containing
+// volume, so this is sufficient until the downloads directory is created.
+func existingDirectoryAncestor(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("directory path is empty")
+	}
+	candidate := filepath.Clean(path)
+	for {
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("%q is not a directory", candidate)
+			}
+			return candidate, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect directory %q: %w", candidate, err)
+		}
+		// Do not mistake a broken symlink for a missing directory underneath
+		// its parent: its eventual target volume cannot be inferred safely.
+		if linkInfo, linkErr := os.Lstat(candidate); linkErr == nil && linkInfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("directory %q is a broken symlink", candidate)
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return "", fmt.Errorf("no existing directory ancestor for %q: %w", path, err)
+		}
+		candidate = parent
+	}
+}
+
+func diskStatsForDirectory(path string, stats diskStatsFunc) (totalBytes, freeBytes int64, err error) {
+	existing, err := existingDirectoryAncestor(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return stats(existing)
+}
+
+// storageDiskStats keeps the library summary tied to MediaDir while measuring
+// queue capacity on the actual DownloadsDir volume. If DownloadsDir does not
+// exist yet, it checks the nearest existing parent on that same volume.
+func storageDiskStats(mediaDir, downloadsDir string, stats diskStatsFunc) (mediaTotal, mediaFree, downloadsFree int64, err error) {
+	mediaTotal, mediaFree, err = diskStatsForDirectory(mediaDir, stats)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("media disk stats: %w", err)
+	}
+	if filepath.Clean(downloadsDir) == filepath.Clean(mediaDir) {
+		return mediaTotal, mediaFree, mediaFree, nil
+	}
+	_, downloadsFree, err = diskStatsForDirectory(downloadsDir, stats)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("downloads disk stats: %w", err)
+	}
+	return mediaTotal, mediaFree, downloadsFree, nil
+}
+
+
+// cachedStorageInfo keeps the refresh under one lock: concurrent callers share a
+// single directory walk, and an invalidation cannot be overwritten by an older
+// refresh that finishes after a clear or relocation.
+func (r *Resolver) cachedStorageInfo(compute func() (*model.StorageInfo, error)) (*model.StorageInfo, error) {
+	r.storageInfoMu.Lock()
+	defer r.storageInfoMu.Unlock()
+
+	if r.storageInfoCache != nil && time.Since(r.storageInfoCacheAt) < storageInfoCacheTTL {
+		return r.storageInfoCache, nil
+	}
+	info, err := compute()
+	if err != nil {
+		return nil, err
+	}
+	r.storageInfoCache = info
+	r.storageInfoCacheAt = time.Now()
+	return info, nil
+}
+
+func (r *Resolver) buildStorageInfo() (*model.StorageInfo, error) {
 	c := r.Cfg.Config()
 	cats := r.storageCats()
 	out := make([]*model.StorageCategory, len(cats))
@@ -63,9 +139,9 @@ func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
 		used += int64(out[i].Bytes)
 	}
 
-	total, free, err := diskStats(r.MediaDir)
+	total, free, downloadsFree, err := storageDiskStats(r.MediaDir, r.Dm.DownloadsDir(), diskStats)
 	if err != nil {
-		return nil, fmt.Errorf("disk stats: %w", err)
+		return nil, err
 	}
 	// DataDir/DBPath are often unset or relative; resolve against media dir.
 	dataDir := c.DataDir
@@ -81,17 +157,13 @@ func (r *Resolver) storageInfoModel() (*model.StorageInfo, error) {
 	info := &model.StorageInfo{
 		UsedBytes:    float64(used),
 		TotalBytes:   float64(total),
-		FreeBytes:    float64(free),
+		FreeBytes:          float64(free),
+		DownloadsFreeBytes: float64(downloadsFree),
 		DataDir:      dataDir,
 		MediaDir:     r.MediaDir,
 		DatabasePath: dbPath,
 		Categories:   out,
 	}
-
-	r.storageInfoMu.Lock()
-	r.storageInfoCache = info
-	r.storageInfoCacheAt = time.Now()
-	r.storageInfoMu.Unlock()
 
 	return info, nil
 }

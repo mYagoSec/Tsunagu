@@ -267,6 +267,7 @@ type ComplexityRoot struct {
 		ContentType        func(childComplexity int) int
 		Description        func(childComplexity int) int
 		DetailsFetchedAt   func(childComplexity int) int
+		ChaptersSyncedAt   func(childComplexity int) int
 		DownloadFolderPath func(childComplexity int) int
 		DownloadedCount    func(childComplexity int) int
 		ExtensionID        func(childComplexity int) int
@@ -325,6 +326,8 @@ type ComplexityRoot struct {
 		CoverURL           func(childComplexity int) int
 		Description        func(childComplexity int) int
 		ExtensionID        func(childComplexity int) int
+		ExtensionIconURL   func(childComplexity int) int
+		ExtensionLang      func(childComplexity int) int
 		ExtensionName      func(childComplexity int) int
 		ExtensionRemovedAt func(childComplexity int) int
 		ExternalID         func(childComplexity int) int
@@ -332,6 +335,7 @@ type ComplexityRoot struct {
 		Kind               func(childComplexity int) int
 		PackageName        func(childComplexity int) int
 		Priority           func(childComplexity int) int
+		SourceID           func(childComplexity int) int
 		Status             func(childComplexity int) int
 		Title              func(childComplexity int) int
 	}
@@ -400,7 +404,7 @@ type ComplexityRoot struct {
 		AllowSyncFirewall          func(childComplexity int) int
 		ApplyMetadataMatch         func(childComplexity int, mediaID string, providerID string, provider *string) int
 		BindTrack                  func(childComplexity int, mediaID string, trackerKey string, remoteID string) int
-		CancelMigration            func(childComplexity int) int
+		CancelMigration            func(childComplexity int, mediaID *string) int
 		ClearDownloads             func(childComplexity int, status []model.DownloadStatus) int
 		ClearImageCache            func(childComplexity int) int
 		ClearReadingHistory        func(childComplexity int, mediaID *string) int
@@ -527,7 +531,7 @@ type ComplexityRoot struct {
 		MigrationJob             func(childComplexity int) int
 		PopularManga             func(childComplexity int, extensionID string, page *int32) int
 		ReadingProgress          func(childComplexity int, mediaID string, extensionID *string, externalID *string) int
-		ReadingSessions          func(childComplexity int, limit *int32, before *time.Time, mediaID *string) int
+		ReadingSessions          func(childComplexity int, limit *int32, before *time.Time, after *time.Time, mediaID *string, countedOnly *bool) int
 		ReadingStats             func(childComplexity int, timeZone *string) int
 		RecentChapters           func(childComplexity int, since *time.Time, limit *int32) int
 		Repositories             func(childComplexity int) int
@@ -694,13 +698,14 @@ type ComplexityRoot struct {
 	}
 
 	StorageInfo struct {
-		Categories   func(childComplexity int) int
-		DataDir      func(childComplexity int) int
-		DatabasePath func(childComplexity int) int
-		FreeBytes    func(childComplexity int) int
-		MediaDir     func(childComplexity int) int
-		TotalBytes   func(childComplexity int) int
-		UsedBytes    func(childComplexity int) int
+		Categories         func(childComplexity int) int
+		DataDir            func(childComplexity int) int
+		DatabasePath       func(childComplexity int) int
+		DownloadsFreeBytes func(childComplexity int) int
+		FreeBytes          func(childComplexity int) int
+		MediaDir           func(childComplexity int) int
+		TotalBytes         func(childComplexity int) int
+		UsedBytes          func(childComplexity int) int
 	}
 
 	SubtitleTrack struct {
@@ -1010,7 +1015,7 @@ type MutationResolver interface {
 	ClearReadingHistory(ctx context.Context, mediaID *string) (int32, error)
 	ResetReadingStats(ctx context.Context) (bool, error)
 	StartMigration(ctx context.Context, items []*model.MigrationItemInput) (*model.MigrationJob, error)
-	CancelMigration(ctx context.Context) (*model.MigrationJob, error)
+	CancelMigration(ctx context.Context, mediaID *string) (*model.MigrationJob, error)
 	DismissDuplicate(ctx context.Context, mediaID string, otherMediaID string) (bool, error)
 	StartDownloadsMove(ctx context.Context, newPath string, migrate bool) (*model.DownloadsMoveJob, error)
 	RestoreDatabaseBackup(ctx context.Context, name string) (bool, error)
@@ -1073,7 +1078,7 @@ type QueryResolver interface {
 	TrackerLibrary(ctx context.Context, trackerKey string, contentType model.ContentType, statuses []string) ([]*model.TrackerLibraryEntry, error)
 	SearchMetadata(ctx context.Context, query string, contentType model.ContentType, provider *string) ([]*model.MetadataCandidate, error)
 	SkipTimestamps(ctx context.Context, chapterID string, episodeLengthMs *int32) ([]*model.SkipMarker, error)
-	ReadingSessions(ctx context.Context, limit *int32, before *time.Time, mediaID *string) ([]*model.ReadingSession, error)
+	ReadingSessions(ctx context.Context, limit *int32, before *time.Time, after *time.Time, mediaID *string, countedOnly *bool) ([]*model.ReadingSession, error)
 	ReadingStats(ctx context.Context, timeZone *string) (*model.ReadingStats, error)
 	MigrationJob(ctx context.Context) (*model.MigrationJob, error)
 	DuplicateTitles(ctx context.Context, mediaID string, limit *int32) ([]*model.DuplicateTitle, error)
@@ -2072,6 +2077,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Media.DetailsFetchedAt(childComplexity), true
+	case "Media.chaptersSyncedAt":
+		if e.ComplexityRoot.Media.ChaptersSyncedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Media.ChaptersSyncedAt(childComplexity), true
 	case "Media.downloadFolderPath":
 		if e.ComplexityRoot.Media.DownloadFolderPath == nil {
 			break
@@ -2369,6 +2380,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.MediaSource.ExtensionID(childComplexity), true
+	case "MediaSource.extensionIconUrl":
+		if e.ComplexityRoot.MediaSource.ExtensionIconURL == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.ExtensionIconURL(childComplexity), true
+	case "MediaSource.extensionLang":
+		if e.ComplexityRoot.MediaSource.ExtensionLang == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.ExtensionLang(childComplexity), true
 	case "MediaSource.extensionName":
 		if e.ComplexityRoot.MediaSource.ExtensionName == nil {
 			break
@@ -2411,6 +2434,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.MediaSource.Priority(childComplexity), true
+	case "MediaSource.sourceId":
+		if e.ComplexityRoot.MediaSource.SourceID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.MediaSource.SourceID(childComplexity), true
 	case "MediaSource.status":
 		if e.ComplexityRoot.MediaSource.Status == nil {
 			break
@@ -2752,7 +2781,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			break
 		}
 
-		return e.ComplexityRoot.Mutation.CancelMigration(childComplexity), true
+		args, err := ec.field_Mutation_cancelMigration_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CancelMigration(childComplexity, args["mediaId"].(*string)), true
 	case "Mutation.clearDownloads":
 		if e.ComplexityRoot.Mutation.ClearDownloads == nil {
 			break
@@ -3973,7 +4007,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Query.ReadingSessions(childComplexity, args["limit"].(*int32), args["before"].(*time.Time), args["mediaId"].(*string)), true
+		return e.ComplexityRoot.Query.ReadingSessions(childComplexity, args["limit"].(*int32), args["before"].(*time.Time), args["after"].(*time.Time), args["mediaId"].(*string), args["countedOnly"].(*bool)), true
 	case "Query.readingStats":
 		if e.ComplexityRoot.Query.ReadingStats == nil {
 			break
@@ -4710,6 +4744,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.StorageInfo.DatabasePath(childComplexity), true
+	case "StorageInfo.downloadsFreeBytes":
+		if e.ComplexityRoot.StorageInfo.DownloadsFreeBytes == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StorageInfo.DownloadsFreeBytes(childComplexity), true
 	case "StorageInfo.freeBytes":
 		if e.ComplexityRoot.StorageInfo.FreeBytes == nil {
 			break
@@ -6044,6 +6084,8 @@ func (ec *executionContext) childFields_Media(ctx context.Context, field graphql
 		return ec.fieldContext_Media_artist(ctx, field)
 	case "detailsFetchedAt":
 		return ec.fieldContext_Media_detailsFetchedAt(ctx, field)
+	case "chaptersSyncedAt":
+		return ec.fieldContext_Media_chaptersSyncedAt(ctx, field)
 	case "extensionRemovedAt":
 		return ec.fieldContext_Media_extensionRemovedAt(ctx, field)
 	case "addedAt":
@@ -6136,8 +6178,14 @@ func (ec *executionContext) childFields_MediaSource(ctx context.Context, field g
 		return ec.fieldContext_MediaSource_kind(ctx, field)
 	case "extensionId":
 		return ec.fieldContext_MediaSource_extensionId(ctx, field)
+	case "sourceId":
+		return ec.fieldContext_MediaSource_sourceId(ctx, field)
 	case "extensionName":
 		return ec.fieldContext_MediaSource_extensionName(ctx, field)
+	case "extensionIconUrl":
+		return ec.fieldContext_MediaSource_extensionIconUrl(ctx, field)
+	case "extensionLang":
+		return ec.fieldContext_MediaSource_extensionLang(ctx, field)
 	case "packageName":
 		return ec.fieldContext_MediaSource_packageName(ctx, field)
 	case "externalId":
@@ -6550,6 +6598,8 @@ func (ec *executionContext) childFields_StorageInfo(ctx context.Context, field g
 		return ec.fieldContext_StorageInfo_totalBytes(ctx, field)
 	case "freeBytes":
 		return ec.fieldContext_StorageInfo_freeBytes(ctx, field)
+	case "downloadsFreeBytes":
+		return ec.fieldContext_StorageInfo_downloadsFreeBytes(ctx, field)
 	case "dataDir":
 		return ec.fieldContext_StorageInfo_dataDir(ctx, field)
 	case "mediaDir":
@@ -7221,6 +7271,20 @@ func (ec *executionContext) field_Mutation_bindTrack_args(ctx context.Context, r
 		return nil, err
 	}
 	args["remoteId"] = arg2
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_cancelMigration_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOID2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["mediaId"] = arg0
 	return args, nil
 }
 
@@ -9189,14 +9253,30 @@ func (ec *executionContext) field_Query_readingSessions_args(ctx context.Context
 		return nil, err
 	}
 	args["before"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+		func(ctx context.Context, v any) (*time.Time, error) {
+			return ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["after"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mediaId",
 		func(ctx context.Context, v any) (*string, error) {
 			return ec.unmarshalOID2ᚖstring(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["mediaId"] = arg2
+	args["mediaId"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "countedOnly",
+		func(ctx context.Context, v any) (*bool, error) {
+			return ec.unmarshalOBoolean2ᚖbool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["countedOnly"] = arg4
 	return args, nil
 }
 
@@ -13311,6 +13391,29 @@ func (ec *executionContext) fieldContext_Media_detailsFetchedAt(_ context.Contex
 	return graphql.NewScalarFieldContext("Media", field, false, false, errors.New("field of type Time does not have child fields"))
 }
 
+func (ec *executionContext) _Media_chaptersSyncedAt(ctx context.Context, field graphql.CollectedField, obj *model.Media) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Media_chaptersSyncedAt(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ChaptersSyncedAt, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalOTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Media_chaptersSyncedAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Media", field, false, false, errors.New("field of type Time does not have child fields"))
+}
+
 func (ec *executionContext) _Media_extensionRemovedAt(ctx context.Context, field graphql.CollectedField, obj *model.Media) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -14279,6 +14382,29 @@ func (ec *executionContext) fieldContext_MediaSource_extensionId(_ context.Conte
 	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type ID does not have child fields"))
 }
 
+func (ec *executionContext) _MediaSource_sourceId(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_sourceId(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SourceID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOID2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_sourceId(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type ID does not have child fields"))
+}
+
 func (ec *executionContext) _MediaSource_extensionName(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -14299,6 +14425,52 @@ func (ec *executionContext) _MediaSource_extensionName(ctx context.Context, fiel
 	)
 }
 func (ec *executionContext) fieldContext_MediaSource_extensionName(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _MediaSource_extensionIconUrl(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_extensionIconUrl(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ExtensionIconURL, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_extensionIconUrl(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _MediaSource_extensionLang(ctx context.Context, field graphql.CollectedField, obj *model.MediaSource) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_MediaSource_extensionLang(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ExtensionLang, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_MediaSource_extensionLang(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("MediaSource", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
@@ -18812,7 +18984,8 @@ func (ec *executionContext) _Mutation_cancelMigration(ctx context.Context, field
 			return ec.fieldContext_Mutation_cancelMigration(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return ec.Resolvers.Mutation().CancelMigration(ctx)
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().CancelMigration(ctx, fc.Args["mediaId"].(*string))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.MigrationJob) graphql.Marshaler {
@@ -18822,7 +18995,7 @@ func (ec *executionContext) _Mutation_cancelMigration(ctx context.Context, field
 		false,
 	)
 }
-func (ec *executionContext) fieldContext_Mutation_cancelMigration(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_Mutation_cancelMigration(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "Mutation",
 		Field:      field,
@@ -18831,6 +19004,17 @@ func (ec *executionContext) fieldContext_Mutation_cancelMigration(_ context.Cont
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_MigrationJob(ctx, field)
 		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_cancelMigration_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
 	}
 	return fc, nil
 }
@@ -21257,7 +21441,7 @@ func (ec *executionContext) _Query_readingSessions(ctx context.Context, field gr
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Query().ReadingSessions(ctx, fc.Args["limit"].(*int32), fc.Args["before"].(*time.Time), fc.Args["mediaId"].(*string))
+			return ec.Resolvers.Query().ReadingSessions(ctx, fc.Args["limit"].(*int32), fc.Args["before"].(*time.Time), fc.Args["after"].(*time.Time), fc.Args["mediaId"].(*string), fc.Args["countedOnly"].(*bool))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v []*model.ReadingSession) graphql.Marshaler {
@@ -23927,6 +24111,29 @@ func (ec *executionContext) _StorageInfo_freeBytes(ctx context.Context, field gr
 	)
 }
 func (ec *executionContext) fieldContext_StorageInfo_freeBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StorageInfo", field, false, false, errors.New("field of type Float does not have child fields"))
+}
+
+func (ec *executionContext) _StorageInfo_downloadsFreeBytes(ctx context.Context, field graphql.CollectedField, obj *model.StorageInfo) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StorageInfo_downloadsFreeBytes(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.DownloadsFreeBytes, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StorageInfo_downloadsFreeBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("StorageInfo", field, false, false, errors.New("field of type Float does not have child fields"))
 }
 
@@ -30686,6 +30893,11 @@ func (ec *executionContext) _Media(ctx context.Context, sel ast.SelectionSet, ob
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "chaptersSyncedAt":
+			out.Values[i] = ec._Media_chaptersSyncedAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "extensionRemovedAt":
 			out.Values[i] = ec._Media_extensionRemovedAt(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
@@ -31564,9 +31776,24 @@ func (ec *executionContext) _MediaSource(ctx context.Context, sel ast.SelectionS
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
+		case "sourceId":
+			out.Values[i] = ec._MediaSource_sourceId(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		case "extensionName":
 			out.Values[i] = ec._MediaSource_extensionName(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "extensionIconUrl":
+			out.Values[i] = ec._MediaSource_extensionIconUrl(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "extensionLang":
+			out.Values[i] = ec._MediaSource_extensionLang(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
 		case "packageName":
@@ -35081,6 +35308,11 @@ func (ec *executionContext) _StorageInfo(ctx context.Context, sel ast.SelectionS
 			}
 		case "freeBytes":
 			out.Values[i] = ec._StorageInfo_freeBytes(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "downloadsFreeBytes":
+			out.Values[i] = ec._StorageInfo_downloadsFreeBytes(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

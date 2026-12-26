@@ -42,19 +42,33 @@ func (s *Scanner) SetEnricher(e Enricher) { s.enricher = e }
 
 func (s *Scanner) SetDB(db *sql.DB) { s.db = db }
 
-func (s *Scanner) inTx(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
+func (s *Scanner) inTx(ctx context.Context, res *Result, fn func(*sqlcgen.Queries) error) error {
 	if s.db == nil {
-		return fn(s.q)
+		bodyStarted := time.Now()
+		err := fn(s.q)
+		res.TransactionBodyDuration += time.Since(bodyStarted)
+		return err
 	}
+
+	beginStarted := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
+	res.TransactionBeginDuration += time.Since(beginStarted)
 	if err != nil {
 		return err
 	}
-	if err := fn(s.q.WithTx(tx)); err != nil {
+
+	bodyStarted := time.Now()
+	err = fn(s.q.WithTx(tx))
+	res.TransactionBodyDuration += time.Since(bodyStarted)
+	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+
+	commitStarted := time.Now()
+	err = tx.Commit()
+	res.TransactionCommitDuration += time.Since(commitStarted)
+	return err
 }
 
 // chapterWriter writes one local title's chapter rows.
@@ -81,10 +95,31 @@ func (s *Scanner) SetLocalDir(dir string) {
 }
 
 type Result struct {
-	MediaTouched  int `json:"mediaTouched"`
-	ChaptersAdded int `json:"chaptersAdded"`
-	FilesLinked   int `json:"filesLinked"`
-	RowsPruned    int `json:"rowsPruned"`
+	MediaTouched           int `json:"mediaTouched"`
+	ChaptersAdded          int `json:"chaptersAdded"`
+	FilesLinked            int `json:"filesLinked"`
+	RowsPruned             int `json:"rowsPruned"`
+	TitlesChecked          int `json:"titlesChecked"`
+	TitlesSkippedUnchanged int `json:"titlesSkippedUnchanged"`
+	ChapterEntriesChecked  int `json:"chapterEntriesChecked"`
+
+	// Diagnostic counters and timings are internal and intentionally excluded from JSON.
+	PruneStampPathsChecked int `json:"-"`
+	PruneStampPathsDeleted int `json:"-"`
+	PruneMangaRowsChecked  int `json:"-"`
+	PruneNovelRowsChecked  int `json:"-"`
+	PruneEpisodeRowsChecked int `json:"-"`
+
+	IngestDuration                 time.Duration `json:"-"`
+	PruneDuration                  time.Duration `json:"-"`
+	TitleStampDuration             time.Duration `json:"-"`
+	ChapterIngestDuration          time.Duration `json:"-"`
+	TransactionBeginDuration       time.Duration `json:"-"`
+	TransactionBodyDuration        time.Duration `json:"-"`
+	TransactionCommitDuration      time.Duration `json:"-"`
+	PruneDatabaseReadDuration      time.Duration `json:"-"`
+	PruneFilesystemCheckDuration   time.Duration `json:"-"`
+	PruneDatabaseWriteDuration     time.Duration `json:"-"`
 }
 
 var dirKind = map[string]string{
@@ -123,9 +158,29 @@ var archiveExts = map[string]bool{
 	".cb7": true, ".7z": true, ".cbt": true, ".tar": true, ".pdf": true,
 }
 
-func (s *Scanner) Scan(ctx context.Context) (Result, error) {
-	var res Result
+func (s *Scanner) Scan(ctx context.Context) (res Result, err error) {
+	started := time.Now()
+	defer func() {
+		elapsed := time.Since(started)
+		if err == nil && elapsed < 100*time.Millisecond {
+			return
+		}
+		status := "success"
+		if err != nil {
+			status = "error"
+		}
+		log.Printf("local_source_scan_perf status=%s duration_ms=%d titles_checked=%d titles_skipped_unchanged=%d chapter_entries_checked=%d media_touched=%d chapters_added=%d files_linked=%d rows_pruned=%d ingest_ms=%d prune_ms=%d title_stamp_ms=%d chapter_ingest_ms=%d tx_begin_ms=%d tx_body_ms=%d tx_commit_ms=%d prune_stamp_paths=%d prune_stamp_deleted=%d prune_manga_rows=%d prune_novel_rows=%d prune_episode_rows=%d prune_db_read_ms=%d prune_fs_check_ms=%d prune_db_write_ms=%d",
+			status, elapsed.Milliseconds(), res.TitlesChecked, res.TitlesSkippedUnchanged,
+			res.ChapterEntriesChecked, res.MediaTouched, res.ChaptersAdded, res.FilesLinked, res.RowsPruned,
+			res.IngestDuration.Milliseconds(), res.PruneDuration.Milliseconds(), res.TitleStampDuration.Milliseconds(),
+			res.ChapterIngestDuration.Milliseconds(), res.TransactionBeginDuration.Milliseconds(),
+			res.TransactionBodyDuration.Milliseconds(), res.TransactionCommitDuration.Milliseconds(),
+			res.PruneStampPathsChecked, res.PruneStampPathsDeleted, res.PruneMangaRowsChecked,
+			res.PruneNovelRowsChecked, res.PruneEpisodeRowsChecked, res.PruneDatabaseReadDuration.Milliseconds(),
+			res.PruneFilesystemCheckDuration.Milliseconds(), res.PruneDatabaseWriteDuration.Milliseconds())
+	}()
 
+	ingestStarted := time.Now()
 	root := s.LocalDir()
 	if fi, err := os.Stat(root); err == nil && fi.IsDir() {
 		kinds, _ := os.ReadDir(root)
@@ -139,12 +194,16 @@ func (s *Scanner) Scan(ctx context.Context) (Result, error) {
 				continue
 			}
 			if err := s.ingestKind(ctx, filepath.Join(root, kd.Name()), kd.Name(), ct, &res); err != nil {
+				res.IngestDuration = time.Since(ingestStarted)
 				return res, err
 			}
 		}
 	}
+	res.IngestDuration = time.Since(ingestStarted)
 
-	pruned, err := s.prune(ctx)
+	pruneStarted := time.Now()
+	pruned, err := s.prune(ctx, &res)
+	res.PruneDuration = time.Since(pruneStarted)
 	if err != nil {
 		return res, err
 	}
@@ -161,6 +220,7 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		if !td.IsDir() {
 			continue
 		}
+		res.TitlesChecked++
 		title := td.Name()
 		titleDir := filepath.Join(kindDir, title)
 		externalID := "local:" + strings.ToLower(kindSegment) + "/" + title
@@ -168,7 +228,18 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		media, err := s.upsertMedia(ctx, externalID, ct, title, findCover(titleDir))
+		// Read the title directory once for both its cover and chapter entries.
+		// Previously findCover performed up to five separate Stat calls before
+		// this ReadDir, including when no cover existed.
+		entries, readErr := os.ReadDir(titleDir)
+		cover := findCoverFromEntries(titleDir, entries)
+		if readErr != nil {
+			// Preserve the previous cover lookup behavior if directory enumeration
+			// fails; chapter enumeration below still behaves as an empty result.
+			cover = findCover(titleDir)
+		}
+
+		media, err := s.upsertMedia(ctx, externalID, ct, title, cover)
 		if err != nil {
 			log.Printf("local source: skipping %q: %v", title, err)
 			continue
@@ -180,7 +251,6 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 		}
 		res.MediaTouched++
 
-		entries, _ := os.ReadDir(titleDir)
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			if e.IsDir() {
@@ -202,9 +272,13 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 				" or, for manga, a .cbz/.zip file", e.Name(), titleDir)
 		}
 		sort.Sort(naturalSort(names))
+		res.ChapterEntriesChecked += len(names)
 
+		stampStarted := time.Now()
 		stamp := titleStamp(titleDir, names)
+		res.TitleStampDuration += time.Since(stampStarted)
 		if prev, err := s.q.GetLocalTitleStamp(ctx, titleDir); err == nil && stamp != "" && prev == stamp {
+			res.TitlesSkippedUnchanged++
 			continue
 		}
 		failed := false
@@ -217,7 +291,8 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 			)
 			ext := strings.ToLower(filepath.Ext(chapName))
 			// One transaction per chapter: a bad file rolls back only itself and the scan goes on.
-			err = s.inTx(ctx, func(q *sqlcgen.Queries) error {
+			chapterStarted := time.Now()
+			err = s.inTx(ctx, res, func(q *sqlcgen.Queries) error {
 				w := chapterWriter{q: q, mediaID: media.ID, sourceID: src.ID, externalID: externalID}
 				var err error
 				switch {
@@ -233,6 +308,7 @@ func (s *Scanner) ingestKind(ctx context.Context, kindDir, kindSegment, ct strin
 				}
 				return err
 			})
+			res.ChapterIngestDuration += time.Since(chapterStarted)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -444,6 +520,17 @@ func (s *Scanner) upsertMedia(ctx context.Context, externalID, ct, title, cover 
 	if err != nil {
 		return sqlcgen.Medium{}, err
 	}
+
+	// A rescan runs on every successful connection. Avoid taking SQLite's
+	// writer lock for local titles whose effective title and cover are unchanged.
+	// A missing cover keeps the existing path, matching UpdateLocalMedia's
+	// COALESCE semantics.
+	coverUnchanged := !coverArg.Valid ||
+		(existing.CoverLocalPath.Valid && existing.CoverLocalPath.String == coverArg.String)
+	if existing.Title == title && coverUnchanged {
+		return existing, nil
+	}
+
 	return s.q.UpdateLocalMedia(ctx, sqlcgen.UpdateLocalMediaParams{
 		Title:          title,
 		CoverLocalPath: coverArg,
@@ -511,71 +598,147 @@ func (p *pruner) gone(path string) bool {
 	return err != nil && os.IsNotExist(err)
 }
 
-func (s *Scanner) prune(ctx context.Context) (int, error) {
+func (s *Scanner) prune(ctx context.Context, res *Result) (int, error) {
 	n := 0
 	root := s.LocalDir()
 	// A missing root is likely an unmounted drive; don't prune every row.
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+	rootCheckStarted := time.Now()
+	fi, rootErr := os.Stat(root)
+	res.PruneFilesystemCheckDuration += time.Since(rootCheckStarted)
+	if rootErr != nil || !fi.IsDir() {
 		return 0, nil
 	}
 	p := newPruner(root)
 
-	if stamps, err := s.q.ListLocalTitleStampPaths(ctx); err == nil {
+	stampQueryStarted := time.Now()
+	stamps, stampErr := s.q.ListLocalTitleStampPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(stampQueryStarted)
+	if stampErr == nil {
+		res.PruneStampPathsChecked += len(stamps)
+		loopStarted := time.Now()
+		var writeDuration time.Duration
 		for _, path := range stamps {
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				_ = s.q.DeleteLocalTitleStamp(ctx, path)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				continue
 			}
+			writeStarted := time.Now()
+			if err := s.q.DeleteLocalTitleStamp(ctx, path); err == nil {
+				res.PruneStampPathsDeleted++
+			}
+			writeDuration += time.Since(writeStarted)
 		}
+		res.PruneDatabaseWriteDuration += writeDuration
+		res.PruneFilesystemCheckDuration += time.Since(loopStarted) - writeDuration
 	}
 
+	mangaQueryStarted := time.Now()
 	pages, err := s.q.ListAllMangaPagePaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(mangaQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneMangaRowsChecked += len(pages)
+	mangaLoopStarted := time.Now()
+	var mangaWriteDuration time.Duration
 	for _, r := range pages {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteMangaPage(ctx, sqlcgen.DeleteMangaPageParams{
+		writeStarted := time.Now()
+		err := s.q.DeleteMangaPage(ctx, sqlcgen.DeleteMangaPageParams{
 			ChapterID: r.ChapterID, PageNumber: r.PageNumber,
-		}); err != nil {
+		})
+		mangaWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += mangaWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(mangaLoopStarted) - mangaWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += mangaWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(mangaLoopStarted) - mangaWriteDuration
 
+	novelQueryStarted := time.Now()
 	novels, err := s.q.ListAllNovelContentPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(novelQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneNovelRowsChecked += len(novels)
+	novelLoopStarted := time.Now()
+	var novelWriteDuration time.Duration
 	for _, r := range novels {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteNovelChapterContent(ctx, r.ChapterID); err != nil {
+		writeStarted := time.Now()
+		err := s.q.DeleteNovelChapterContent(ctx, r.ChapterID)
+		novelWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += novelWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(novelLoopStarted) - novelWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += novelWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(novelLoopStarted) - novelWriteDuration
 
+	streamQueryStarted := time.Now()
 	streams, err := s.q.ListAllEpisodeStreamPaths(ctx)
+	res.PruneDatabaseReadDuration += time.Since(streamQueryStarted)
 	if err != nil {
 		return n, err
 	}
+	res.PruneEpisodeRowsChecked += len(streams)
+	streamLoopStarted := time.Now()
+	var streamWriteDuration time.Duration
 	for _, r := range streams {
 		if !p.gone(r.LocalPath.String) {
 			continue
 		}
-		if err := s.q.DeleteAnimeEpisodeStream(ctx, r.ChapterID); err != nil {
+		writeStarted := time.Now()
+		err := s.q.DeleteAnimeEpisodeStream(ctx, r.ChapterID)
+		streamWriteDuration += time.Since(writeStarted)
+		if err != nil {
+			res.PruneDatabaseWriteDuration += streamWriteDuration
+			res.PruneFilesystemCheckDuration += time.Since(streamLoopStarted) - streamWriteDuration
 			return n, err
 		}
 		n++
 	}
+	res.PruneDatabaseWriteDuration += streamWriteDuration
+	res.PruneFilesystemCheckDuration += time.Since(streamLoopStarted) - streamWriteDuration
 
 	return n, nil
 }
 
 var coverFilenames = []string{"cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.avif"}
+
+// findCoverFromEntries preserves findCover's priority and Stat semantics while
+// reusing a directory listing already needed to enumerate chapter entries.
+func findCoverFromEntries(dir string, entries []os.DirEntry) string {
+	available := make(map[string]struct{}, len(coverFilenames))
+	for _, entry := range entries {
+		for _, candidate := range coverFilenames {
+			if entry.Name() == candidate {
+				available[candidate] = struct{}{}
+				break
+			}
+		}
+	}
+	for _, name := range coverFilenames {
+		if _, ok := available[name]; !ok {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
+}
 
 func findCover(dir string) string {
 	for _, name := range coverFilenames {

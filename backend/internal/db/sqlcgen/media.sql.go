@@ -245,47 +245,71 @@ func (q *Queries) GetMedia(ctx context.Context, id int64) (Medium, error) {
 	return i, err
 }
 
-const getMediaBySource = `-- name: GetMediaBySource :one
-SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
-WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
-`
+const getMediaByExtensionID = `-- name: GetMediaByExtensionID :one
+SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m
+JOIN media_sources s ON s.media_id = m.id
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
 
-type GetMediaBySourceParams struct {
-	PackageName string `json:"package_name"`
-	ExternalID  string `json:"external_id"`
+type GetMediaByExtensionIDParams struct {
+	ExtensionID    int64  `json:"extension_id"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
 }
 
-// The title a source's entry belongs to, whether or not it is the title's active source.
-func (q *Queries) GetMediaBySource(ctx context.Context, arg GetMediaBySourceParams) (Medium, error) {
-	row := q.db.QueryRowContext(ctx, getMediaBySource, arg.PackageName, arg.ExternalID)
+func (q *Queries) GetMediaByExtensionID(ctx context.Context, arg GetMediaByExtensionIDParams) (Medium, error) {
+	row := q.db.QueryRowContext(ctx, getMediaByExtensionID, arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
 	var i Medium
 	err := row.Scan(
-		&i.ID,
-		&i.ExtensionID,
-		&i.ExtensionName,
-		&i.ExternalID,
-		&i.ContentType,
-		&i.Title,
-		&i.CoverPath,
-		&i.CoverLocalPath,
-		&i.Description,
-		&i.Status,
-		&i.Author,
-		&i.Artist,
-		&i.ExtensionRemovedAt,
-		&i.AddedAt,
-		&i.LastViewedAt,
-		&i.DetailsFetchedAt,
-		&i.UpdatedAt,
-		&i.ChaptersSyncedAt,
-		&i.CoverOverride,
-		&i.ContentBlockRank,
-		&i.MetadataSearchFailedAt,
-		&i.ChaptersCheckedAt,
-		&i.SyncKey,
+		&i.ID, &i.ExtensionID, &i.ExtensionName, &i.ExternalID, &i.ContentType, &i.Title,
+		&i.CoverPath, &i.CoverLocalPath, &i.Description, &i.Status, &i.Author, &i.Artist,
+		&i.ExtensionRemovedAt, &i.AddedAt, &i.LastViewedAt, &i.DetailsFetchedAt, &i.UpdatedAt,
+		&i.ChaptersSyncedAt, &i.CoverOverride, &i.ContentBlockRank, &i.MetadataSearchFailedAt,
+		&i.ChaptersCheckedAt, &i.SyncKey,
 	)
 	return i, err
 }
+
+const getMediaBySource = `-- name: GetMediaBySource :one
+SELECT m.id, m.extension_id, m.extension_name, m.external_id, m.content_type, m.title, m.cover_path, m.cover_local_path, m.description, m.status, m.author, m.artist, m.extension_removed_at, m.added_at, m.last_viewed_at, m.details_fetched_at, m.updated_at, m.chapters_synced_at, m.cover_override, m.content_block_rank, m.metadata_search_failed_at, m.chapters_checked_at, m.sync_key FROM media m JOIN media_sources s ON s.media_id = m.id
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
+
+type GetMediaBySourceParams struct {
+	PackageName    string `json:"package_name"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaBySource(ctx context.Context, arg GetMediaBySourceParams) (Medium, error) {
+	row := q.db.QueryRowContext(ctx, getMediaBySource, arg.PackageName, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID)
+	var i Medium
+	err := row.Scan(
+		&i.ID, &i.ExtensionID, &i.ExtensionName, &i.ExternalID, &i.ContentType, &i.Title,
+		&i.CoverPath, &i.CoverLocalPath, &i.Description, &i.Status, &i.Author, &i.Artist,
+		&i.ExtensionRemovedAt, &i.AddedAt, &i.LastViewedAt, &i.DetailsFetchedAt, &i.UpdatedAt,
+		&i.ChaptersSyncedAt, &i.CoverOverride, &i.ContentBlockRank, &i.MetadataSearchFailedAt,
+		&i.ChaptersCheckedAt, &i.SyncKey,
+	)
+	return i, err
+}
+
 
 const insertSourceMedia = `-- name: InsertSourceMedia :one
 INSERT INTO media (
@@ -800,6 +824,11 @@ func (q *Queries) UpdateLocalMedia(ctx context.Context, arg UpdateLocalMediaPara
 const updateMediaBare = `-- name: UpdateMediaBare :one
 UPDATE media SET
     title = COALESCE(NULLIF(?1, ''), title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND ?2 IS NOT NULL
+         AND ?2 IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(?2, cover_path)
 WHERE id = ?3
 RETURNING id, extension_id, extension_name, external_id, content_type, title, cover_path, cover_local_path, description, status, author, artist, extension_removed_at, added_at, last_viewed_at, details_fetched_at, updated_at, chapters_synced_at, cover_override, content_block_rank, metadata_search_failed_at, chapters_checked_at, sync_key
@@ -859,6 +888,11 @@ func (q *Queries) UpdateMediaCoverLocalPath(ctx context.Context, arg UpdateMedia
 const updateMediaDetails = `-- name: UpdateMediaDetails :one
 UPDATE media SET
     title       = COALESCE(NULLIF(?1, ''),       title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND NULLIF(?2, '') IS NOT NULL
+         AND NULLIF(?2, '') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path  = COALESCE(NULLIF(?2, ''),  cover_path),
     description = COALESCE(NULLIF(?3, ''), description),
     status      = COALESCE(NULLIF(?4, ''),      status),
@@ -920,9 +954,14 @@ func (q *Queries) UpdateMediaDetails(ctx context.Context, arg UpdateMediaDetails
 
 const updateSourcelessMedia = `-- name: UpdateSourcelessMedia :one
 UPDATE media SET
-    title = ?,
-    cover_path = COALESCE(?3, cover_path)
-WHERE id = ?
+    title = ?1,
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND ?2 IS NOT NULL
+         AND ?2 IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
+    cover_path = COALESCE(?2, cover_path)
+WHERE id = ?3
 RETURNING id, extension_id, extension_name, external_id, content_type, title, cover_path, cover_local_path, description, status, author, artist, extension_removed_at, added_at, last_viewed_at, details_fetched_at, updated_at, chapters_synced_at, cover_override, content_block_rank, metadata_search_failed_at, chapters_checked_at, sync_key
 `
 
@@ -961,4 +1000,34 @@ func (q *Queries) UpdateSourcelessMedia(ctx context.Context, arg UpdateSourceles
 		&i.SyncKey,
 	)
 	return i, err
+}
+
+
+const updateMetadataCoverPath = `-- name: UpdateMetadataCoverPath :exec
+UPDATE media
+SET cover_path = NULLIF(?1, ''),
+    cover_local_path = CASE
+        WHEN ?2 THEN NULL
+        ELSE cover_local_path
+    END
+WHERE id = ?3
+  AND (cover_override IS NULL OR cover_override = '')
+  AND (cover_path IS NULL OR cover_path = '' OR cover_path = ?4)
+`
+
+type UpdateMetadataCoverPathParams struct {
+	CoverPath        string `json:"cover_path"`
+	ClearLocalCache  bool   `json:"clear_local_cache"`
+	ID               int64  `json:"id"`
+	PreviousCoverPath string `json:"previous_cover_path"`
+}
+
+func (q *Queries) UpdateMetadataCoverPath(ctx context.Context, arg UpdateMetadataCoverPathParams) error {
+	_, err := q.db.ExecContext(ctx, updateMetadataCoverPath,
+		arg.CoverPath,
+		arg.ClearLocalCache,
+		arg.ID,
+		arg.PreviousCoverPath,
+	)
+	return err
 }

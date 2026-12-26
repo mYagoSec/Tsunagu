@@ -46,7 +46,6 @@ type Config struct {
 	MALClientSecret      string
 	CloudflareSolverMode string
 	CloudflareSolverURL  string
-	ContentFilterLevel   string
 	MangaDownloadFormat  string
 
 	// Env-overridden keys with their file values, so overrides are never saved.
@@ -92,8 +91,8 @@ func Defaults() Config {
 		SandboxExtDir:        "sandbox/extensions",
 		SandboxStorageDir:    "data/plugin-storage",
 		NovelEnabled:         true,
-		MetadataBackfill:     true,
-		IdleTimeoutMin:       15,
+		MetadataBackfill:     false,
+		IdleTimeoutMin:       5,
 		TrackerPollHours:     6,
 		BackupIntervalHours:  24,
 		BackupRetentionCount: 7,
@@ -102,7 +101,6 @@ func Defaults() Config {
 		MALClientID:          "611c821aee93c5e51411bfa86ca32597",
 		CloudflareSolverMode: "disabled",
 		CloudflareSolverURL:  "http://127.0.0.1:8191",
-		ContentFilterLevel:   "moderate",
 		MangaDownloadFormat:  "loose",
 	}
 }

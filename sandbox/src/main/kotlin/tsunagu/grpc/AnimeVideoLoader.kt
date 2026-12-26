@@ -14,7 +14,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
@@ -25,7 +25,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 object AnimeVideoLoader {
     private val logger = KotlinLogging.logger {}
     private val hosterMethods = setOf("getHosterList", "hosterListRequest", "hosterListParse")
-    private val usesHostersByClass = ConcurrentHashMap<Class<*>, Boolean>()
+    // Weak keys avoid pinning extension classes; Boolean values do not retain them.
+    private val usesHostersByClass = WeakHashMap<Class<*>, Boolean>()
     private const val HOSTER_TIMEOUT_MS = 45_000L
     private const val RESOLVE_TIMEOUT_MS = 30_000L
     private const val PARALLEL_RESOLVES = 4
@@ -48,10 +49,12 @@ object AnimeVideoLoader {
     }
 
     private fun usesHosters(source: AnimeHttpSource): Boolean =
-        usesHostersByClass.getOrPut(source.javaClass) {
-            generateSequence<Class<*>>(source.javaClass) { it.superclass }
-                .takeWhile { it != AnimeHttpSource::class.java && it != ParsedAnimeHttpSource::class.java }
-                .any { cls -> cls.declaredMethods.any { it.name in hosterMethods } }
+        synchronized(usesHostersByClass) {
+            usesHostersByClass.getOrPut(source.javaClass) {
+                generateSequence<Class<*>>(source.javaClass) { it.superclass }
+                    .takeWhile { it != AnimeHttpSource::class.java && it != ParsedAnimeHttpSource::class.java }
+                    .any { cls -> cls.declaredMethods.any { it.name in hosterMethods } }
+            }
         }
 
     private suspend fun videosOf(source: AnimeHttpSource, hoster: Hoster, errors: MutableCollection<String>): List<Video> {

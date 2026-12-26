@@ -97,6 +97,33 @@ func TestHistoryAndStats(t *testing.T) {
 	}
 }
 
+func TestListRangeUsesInclusiveStartExclusiveEndAndCountedFilter(t *testing.T) {
+	conn, ctx := setup(t)
+	start := at("2026-11-11 00:00")
+	end := at("2026-11-12 00:00")
+	for _, s := range []Session{
+		{ID: "at-start", MediaID: 1, StartedAt: start - 1000, EndedAt: start, DurationMs: 1000, Chapters: 1},
+		{ID: "inside", MediaID: 1, StartedAt: start + 1000, EndedAt: start + 2000, DurationMs: 1000, Chapters: 2},
+		{ID: "at-end", MediaID: 2, StartedAt: end - 1000, EndedAt: end, DurationMs: 1000, Chapters: 1},
+	} {
+		if _, err := Record(ctx, conn, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imported := []Session{{ID: "imported-detail", MediaID: 2, StartedAt: start + 3000, EndedAt: start + 4000, DurationMs: 1000, Chapters: 5}}
+	if n, skipped, err := Import(ctx, conn, "legacy", imported, []Day{{Date: "2026-11-11", Chapters: 3}}); err != nil || n != 1 || skipped != 0 {
+		t.Fatalf("import: %d %d %v", n, skipped, err)
+	}
+	all, err := ListRange(ctx, conn, 20, start, end, nil, false)
+	if err != nil || len(all) != 3 || all[0].ID != "imported-detail" || all[2].ID != "at-start" {
+		t.Fatalf("bounded sessions: %+v %v", all, err)
+	}
+	counted, err := ListRange(ctx, conn, 20, start, end, nil, true)
+	if err != nil || len(counted) != 2 || counted[0].ID != "inside" || counted[1].ID != "at-start" {
+		t.Fatalf("counted sessions: %+v %v", counted, err)
+	}
+}
+
 func TestImportKeepsOldStatsWithoutCountingTwice(t *testing.T) {
 	conn, ctx := setup(t)
 	sessions := []Session{

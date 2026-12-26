@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	gosync "sync"
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
@@ -25,63 +27,17 @@ import (
 	"tsunagu/backend/internal/auth"
 	"tsunagu/backend/internal/db/sqlcgen"
 	"tsunagu/backend/internal/mokusync"
-	"tsunagu/backend/internal/sandbox"
-	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
-	"tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/titles"
 	"tsunagu/backend/internal/webui"
 )
 
-func reloadInstalledExtensions(ctx context.Context, sy *sync.Syncer, sc *sandbox.SupervisedClient) error {
-	installed, err := sy.ListInstalledExtensions(ctx)
+func logStartupExtensionPerf(stage string, started time.Time, err error) {
+	status := "success"
 	if err != nil {
-		return err
+		status = "error"
 	}
-	if len(installed) == 0 {
-		return nil
-	}
-
-	toLoad := make([]*sandboxv1.ExtensionToLoad, 0, len(installed))
-	sandboxOnly := 0
-	for _, ext := range installed {
-		// Sideloads live only in the sandbox's extensions dir.
-		if !ext.JarPath.Valid || ext.JarPath.String == "" {
-			sandboxOnly++
-			continue
-		}
-		toLoad = append(toLoad, &sandboxv1.ExtensionToLoad{
-			ExtensionId: ext.PackageName,
-			JarPath:     ext.JarPath.String,
-			ContentType: sandbox.ContentTypeToProto(ext.ContentType),
-			Lang:        ext.Lang,
-		})
-	}
-	if sandboxOnly > 0 {
-		log.Printf("%d extensions without a cached jar load from the sandbox extensions dir", sandboxOnly)
-	}
-	if len(toLoad) == 0 {
-		return nil
-	}
-	log.Printf("reloading %d installed extensions", len(toLoad))
-
-	c, err := sc.Ensure(ctx)
-	if err != nil {
-		return err
-	}
-	resp, err := c.LoadExtensions(ctx, toLoad)
-	if err != nil {
-		return err
-	}
-	byPackage := make(map[string]sqlcgen.Extension, len(installed))
-	for _, ext := range installed {
-		byPackage[ext.PackageName] = ext
-	}
-	for _, loaded := range resp.GetExtensions() {
-		if ext, ok := byPackage[loaded.GetId()]; ok {
-			sy.PersistExtensionMeta(ctx, ext, loaded)
-		}
-	}
-	return nil
+	log.Printf("extension_perf operation=startup stage=%s duration_ms=%d status=%s",
+		stage, time.Since(started).Milliseconds(), status)
 }
 
 type statusRecorder struct {
@@ -154,10 +110,151 @@ func authMiddleware(token string, am *auth.Manager, next http.Handler) http.Hand
 	})
 }
 
+type graphFieldProfileKey struct{}
+
+type graphFieldTiming struct {
+	calls   int
+	total   time.Duration
+	max     time.Duration
+	failures int
+}
+
+type graphFieldProfile struct {
+	mu        gosync.Mutex
+	operation string
+	fields    map[string]*graphFieldTiming
+}
+
+func shouldProfileGraphQLOperation(operationName string) bool {
+	switch operationName {
+	case "Library", "OrphanedDownloads", "Media", "Chapters", "SyncChapters", "RescanLocalMedia", "About":
+		return true
+	default:
+		return false
+	}
+}
+
+// databasePoolWaitDelta is process-wide: concurrent requests can contribute to
+// the window. It is a contention signal, not an attribution to this operation.
+func databasePoolWaitDelta(before, after sql.DBStats) (int64, time.Duration) {
+	waitCount := after.WaitCount - before.WaitCount
+	if waitCount < 0 {
+		waitCount = 0
+	}
+	waitDuration := after.WaitDuration - before.WaitDuration
+	if waitDuration < 0 {
+		waitDuration = 0
+	}
+	return waitCount, waitDuration
+}
+
+func databasePoolSnapshot(db *sql.DB) sql.DBStats {
+	if db == nil {
+		return sql.DBStats{}
+	}
+	return db.Stats()
+}
+
+func logGraphQLOperationPerf(operation string, started time.Time, response *graphql.Response, poolBefore, poolAfter sql.DBStats) {
+	if response == nil {
+		return
+	}
+	elapsed := time.Since(started)
+	errorCount := len(response.Errors)
+	status := "success"
+	if errorCount > 0 {
+		status = "error"
+	}
+	if status == "success" && elapsed < 250*time.Millisecond {
+		return
+	}
+	waitCount, waitDuration := databasePoolWaitDelta(poolBefore, poolAfter)
+	log.Printf("graphql_operation_perf operation=%s duration_ms=%d status=%s errors=%d db_open=%d db_in_use=%d db_idle=%d db_wait_count_window=%d db_wait_ms_window=%d",
+		operation, elapsed.Milliseconds(), status, errorCount, poolAfter.OpenConnections,
+		poolAfter.InUse, poolAfter.Idle, waitCount, waitDuration.Milliseconds())
+}
+
+func (p *graphFieldProfile) record(operation, name string, elapsed time.Duration, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.operation == "" {
+		p.operation = operation
+	}
+	entry := p.fields[name]
+	if entry == nil {
+		entry = &graphFieldTiming{}
+		p.fields[name] = entry
+	}
+	entry.calls++
+	entry.total += elapsed
+	if elapsed > entry.max {
+		entry.max = elapsed
+	}
+	if err != nil {
+		entry.failures++
+	}
+}
+
+func (p *graphFieldProfile) logSlowOrFailed() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for name, timing := range p.fields {
+		// A fast resolver failure is still actionable, especially when the
+		// surrounding GraphQL operation records errors but the field is not slow.
+		if timing.failures == 0 && timing.max < 250*time.Millisecond && timing.total < time.Second {
+			continue
+		}
+		log.Printf("graphql_field_perf operation=%s field=%s calls=%d total_ms=%d max_ms=%d failures=%d",
+			p.operation, name, timing.calls, timing.total.Milliseconds(), timing.max.Milliseconds(), timing.failures)
+	}
+}
+
 func registerGraphQL(mux *http.ServeMux, resolver *graph.Resolver) {
 	srv := handler.NewDefaultServer(graph.NewExecutableSchema(graph.Config{Resolvers: resolver}))
 	srv.Use(extension.FixedComplexityLimit(8000))
 	srv.SetErrorPresenter(sandboxErrorPresenter)
+	// Record one bounded summary for each slow or failed operation. This names
+	// the request itself, complementing field and SQL timings without logging
+	// query text, variables, media IDs, or other user data.
+	srv.AroundOperations(func(ctx context.Context, next graphql.OperationHandler) graphql.ResponseHandler {
+		if !graphql.HasOperationContext(ctx) {
+			return next(ctx)
+		}
+		operation := graphql.GetOperationContext(ctx).OperationName
+		if !shouldProfileGraphQLOperation(operation) {
+			return next(ctx)
+		}
+		started := time.Now()
+		poolBefore := databasePoolSnapshot(resolver.DB)
+		responseHandler := next(ctx)
+		return func(ctx context.Context) *graphql.Response {
+			response := responseHandler(ctx)
+			poolAfter := databasePoolSnapshot(resolver.DB)
+			logGraphQLOperationPerf(operation, started, response, poolBefore, poolAfter)
+			return response
+		}
+	})
+	// Library and detail requests fan out into batched DataLoaders. Aggregate
+	// timings by GraphQL field so slow batches and resolvers are visible without
+	// emitting one log line for every media item.
+	srv.AroundFields(func(ctx context.Context, next graphql.Resolver) (interface{}, error) {
+		operation := graphql.GetOperationContext(ctx)
+		if operation == nil || !shouldProfileGraphQLOperation(operation.OperationName) {
+			return next(ctx)
+		}
+		started := time.Now()
+		result, err := next(ctx)
+		if field := graphql.GetFieldContext(ctx); field != nil {
+			if profile, ok := ctx.Value(graphFieldProfileKey{}).(*graphFieldProfile); ok && profile != nil {
+				name := field.Field.Name
+				if field.Object != "" {
+					name = field.Object + "." + name
+				}
+				profile.record(operation.OperationName, name, time.Since(started), err)
+			}
+		}
+		return result, err
+	})
 	mux.Handle("/api/graphql", withLoaders(resolver.Q, srv))
 	mux.Handle("/api/graphql/playground", playground.Handler("Tsunagu GraphQL", "/api/graphql"))
 }
@@ -238,7 +335,10 @@ func sandboxErrorPresenter(ctx context.Context, e error) *gqlerror.Error {
 
 func withLoaders(q *sqlcgen.Queries, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := graph.WithLoaders(r.Context(), q)
+		profile := &graphFieldProfile{fields: make(map[string]*graphFieldTiming)}
+		ctx := context.WithValue(r.Context(), graphFieldProfileKey{}, profile)
+		ctx = graph.WithLoaders(ctx, q)
+		defer profile.logSlowOrFailed()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

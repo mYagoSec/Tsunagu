@@ -2,6 +2,7 @@ package mokusync
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -402,5 +403,79 @@ func TestSmallBatchesStillConverge(t *testing.T) {
 	a.syncWith(b)
 	if d := diff(a.libraryState(), b.libraryState()); d != "" {
 		t.Fatalf("libraries differ:\n%s", d)
+	}
+}
+
+func TestCompactDeletesRemovalTombstonesInBoundedBatches(t *testing.T) {
+	n := newNode(t, "a", nil)
+	const total = compactBatchSize*2 + 5
+	addRemovals := func(first, count int) {
+		t.Helper()
+		for i := first; i < first+count; i++ {
+			tag := fmt.Sprintf("compact-tag-%03d", i)
+			n.exec(`INSERT INTO sync_set_removed (tag) VALUES (?)`, tag)
+			n.exec(`INSERT INTO sync_ops (origin, seq, clock, kind, key, field, type, value, tags)
+				VALUES (?, ?, ?, 'library', ?, 'membership', 'remove', NULL, ?)`,
+				n.e.node, i, fmt.Sprintf("clock-%03d", i), fmt.Sprintf("key-%03d", i), fmt.Sprintf("[\"%s\"]", tag))
+		}
+	}
+	addRemovals(1, total)
+
+	first, cursor, more, err := n.e.compactBatch(n.ctx, compactCursor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != compactBatchSize || !more || !cursor.valid {
+		t.Fatalf("first compact batch = (%d, more=%v, cursor=%+v), want a full batch and a valid continuation", first, more, cursor)
+	}
+	second, cursor, more, err := n.e.compactBatch(n.ctx, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != compactBatchSize || !more {
+		t.Fatalf("second compact batch = (%d, more=%v), want another full batch", second, more)
+	}
+	third, _, more, err := n.e.compactBatch(n.ctx, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third != 5 || more {
+		t.Fatalf("final compact batch = (%d, more=%v), want 5 and done", third, more)
+	}
+	var remaining int
+	for _, table := range []string{"sync_ops", "sync_set_removed"} {
+		query := "SELECT COUNT(*) FROM " + table
+		if table == "sync_ops" {
+			query += " WHERE type = 'remove'"
+		}
+		if err := n.db.QueryRowContext(n.ctx, query).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if remaining != 0 {
+			t.Errorf("%s contains %d stale rows after cursor batches, want 0", table, remaining)
+		}
+	}
+
+	// Also exercise the public compaction loop, which follows cursors and releases
+	// the transaction between each full batch.
+	addRemovals(total+1, compactBatchSize+1)
+	dropped, err := n.e.Compact(n.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := compactBatchSize + 1; dropped != want {
+		t.Fatalf("Compact removed %d records, want %d", dropped, want)
+	}
+	for _, table := range []string{"sync_ops", "sync_set_removed"} {
+		query := "SELECT COUNT(*) FROM " + table
+		if table == "sync_ops" {
+			query += " WHERE type = 'remove'"
+		}
+		if err := n.db.QueryRowContext(n.ctx, query).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if remaining != 0 {
+			t.Errorf("%s contains %d stale rows after Compact, want 0", table, remaining)
+		}
 	}
 }

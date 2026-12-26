@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -30,6 +32,7 @@ import (
 	"tsunagu/backend/internal/metadata"
 	"tsunagu/backend/internal/mokusync"
 	"tsunagu/backend/internal/sandbox"
+	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	"tsunagu/backend/internal/streamresolve"
 	"tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/titles"
@@ -137,6 +140,7 @@ func Start(opts Options) (*Server, error) {
 	log.Printf("config file: %s", tomlPath)
 
 	wantAddr := bootCfg.HTTPAddr
+	log.Printf("startup: binding HTTP listener on %s", wantAddr)
 	if !strings.Contains(wantAddr, ":") {
 		wantAddr = ":" + wantAddr
 	}
@@ -151,17 +155,22 @@ func Start(opts Options) (*Server, error) {
 	}
 	s.cleanups = append(s.cleanups, func() { _ = ln.Close() })
 	boundAddr := ln.Addr().String()
+	log.Printf("startup: HTTP listener bound on %s", boundAddr)
 
 	// A restore staged through the API replaces the database before anything opens it.
+	log.Printf("startup: checking for a pending database restore")
 	if restored, err := backup.ApplyPending(context.Background(), bootCfg.DBPath, filepath.Join(bootCfg.DataDir, "backups")); err != nil {
 		log.Printf("%v; starting on the existing database", err)
 	} else if restored {
 		log.Print("restored the database from a snapshot; the one it replaced is in backups/ as pre-restore-*.db")
 	}
+	log.Printf("startup: opening database at %s", bootCfg.DBPath)
+	databaseStarted := time.Now()
 	conn, err := db.Open(bootCfg.DBPath)
 	if err != nil {
 		return nil, fmt.Errorf("opening db: %w", err)
 	}
+	log.Printf("startup: database ready in %s", time.Since(databaseStarted).Round(time.Millisecond))
 	s.cleanups = append(s.cleanups, func() { _ = conn.Close() })
 	q := sqlcgen.New(conn)
 	s.q = q
@@ -172,19 +181,29 @@ func Start(opts Options) (*Server, error) {
 
 	store := config.NewStore(bootCfg, q, tomlPath, activeKeys)
 
+	log.Printf("startup: initializing content filters")
 	cfMgr, err := contentfilter.New(q)
 	if err != nil {
 		return nil, fmt.Errorf("content filter: %w", err)
 	}
-	store.OnChange("content_filter_level", func(context.Context) {
-		cfMgr.SetLevel(contentfilter.ParseLevel(store.Config().ContentFilterLevel))
-	})
-
+	log.Printf("startup: synchronizing settings")
 	if err := store.Sync(context.Background()); err != nil {
 		return nil, fmt.Errorf("syncing config: %w", err)
 	}
-	fsMgr.ApplyConfig(store.Config().CloudflareSolverMode, store.Config().CloudflareSolverURL)
-	cfMgr.SetLevel(contentfilter.ParseLevel(store.Config().ContentFilterLevel))
+	log.Printf("startup: settings synchronized")
+	// Moku Desktop opts into an always-ready managed FlareSolverr service.
+	// Preserve both historical opt-in environment flags for compatibility.
+	// Installation and server startup run in the background.
+	keepFlareSolverrReady := os.Getenv("MOKU_AUTO_FLARESOLVERR") == "1" || os.Getenv("MOKU_KEEP_FLARESOLVERR_ACTIVE") == "1"
+	if keepFlareSolverrReady &&
+		flaresolverr.SupportedOnPlatform() &&
+		store.Config().CloudflareSolverMode == flaresolverr.ModeDisabled {
+		if _, err := store.Set(context.Background(), "cloudflare_solver_mode", flaresolverr.ModeManaged); err != nil {
+			return nil, fmt.Errorf("enabling managed FlareSolverr for Moku Desktop: %w", err)
+		}
+		log.Print("moku desktop: FlareSolverr set to managed mode for this session")
+	}
+	fsMgr.ApplyConfigWithAlwaysReady(store.Config().CloudflareSolverMode, store.Config().CloudflareSolverURL, keepFlareSolverrReady)
 
 	cfg := store.Config()
 	if opts.APIToken != "" {
@@ -231,19 +250,88 @@ func Start(opts Options) (*Server, error) {
 	})
 	metadataMgr := metadata.NewManager(conn, q)
 	syncer.SetEnricher(metadataMgr)
-	metadataMgr.SetRecomputer(cfMgr)
-	syncer.SetRecomputer(cfMgr)
 
 	sandboxAddr := cfg.SandboxAddr
 	if opts.ExternalSandbox {
 		// No fallback to the configured port: it could dial an unrelated listener.
 		sandboxAddr = opts.SandboxAddr
 	}
+	legacyArtifactMapPath := ""
+	if !opts.ExternalSandbox {
+		mapStarted := time.Now()
+		path, mapped, mapErr := createLegacyArtifactRuntimeIDMap(life, conn, cfg.SandboxStorageDir)
+		logStartupExtensionPerf("legacy_artifact_map", mapStarted, mapErr)
+		if mapErr != nil {
+			log.Printf("warning: could not prepare legacy extension artifact map; ambiguous legacy files will remain untouched: %v", mapErr)
+		} else if path != "" {
+			legacyArtifactMapPath = path
+			s.cleanups = append(s.cleanups, func() { _ = os.Remove(path) })
+			log.Printf("startup: prepared legacy artifact identity map (%d unique installed packages)", mapped)
+		}
+	}
+
+	var extensionChangeNotifierMu gosync.RWMutex
+	var extensionChangeNotifier func()
+	var extensionChangePending bool
+
 	supervised := sandbox.NewSupervised(sandbox.SupervisedConfig{
+		ExtensionLoadResolver: func(ctx context.Context, requestedID string) (string, *sandboxv1.ExtensionToLoad, error) {
+			ext, lookupErr := q.GetExtensionByRuntimeID(ctx, requestedID)
+			if errors.Is(lookupErr, sql.ErrNoRows) || errors.Is(lookupErr, sqlcgen.ErrExtensionRuntimeIDInvalid) {
+				ext, lookupErr = sync.ResolveUniqueExtensionByPackageName(ctx, conn, q, requestedID)
+			}
+			if lookupErr != nil {
+				return "", nil, lookupErr
+			}
+			if !ext.Installed {
+				return "", nil, fmt.Errorf("extension %q is not installed", requestedID)
+			}
+			runtimeID := sync.RuntimeExtensionBaseID(ext)
+			if runtimeID == "" {
+				return "", nil, fmt.Errorf("extension %q has no valid local runtime ID", requestedID)
+			}
+			if !ext.JarPath.Valid || strings.TrimSpace(ext.JarPath.String) == "" {
+				// Sideloads already indexed from the sandbox extensions directory
+				// remain lazily loadable by the JVM registry itself.
+				return runtimeID, nil, nil
+			}
+			return runtimeID, &sandboxv1.ExtensionToLoad{
+				ExtensionId: runtimeID,
+				JarPath:     ext.JarPath.String,
+				ContentType: sandbox.ContentTypeToProto(ext.ContentType),
+				Lang:        ext.Lang,
+			}, nil
+		},
+		ExtensionLoaded: func(ctx context.Context, runtimeID string, loaded *sandboxv1.ExtensionList) {
+			ext, lookupErr := q.GetExtensionByRuntimeID(ctx, runtimeID)
+			if lookupErr != nil {
+				log.Printf("extension first-use metadata %s: lookup failed: %v", runtimeID, lookupErr)
+				return
+			}
+			variants := make([]*sandboxv1.Extension, 0, len(loaded.GetExtensions()))
+			for _, variant := range loaded.GetExtensions() {
+				if variant != nil && variant.GetId() == runtimeID && variant.GetSourceId() != 0 {
+					variants = append(variants, variant)
+				}
+			}
+			if len(variants) > 0 {
+				syncer.PersistExtensionVariants(ctx, ext, variants)
+			}
+			extensionChangeNotifierMu.Lock()
+			notify := extensionChangeNotifier
+			if notify == nil {
+				extensionChangePending = true
+			}
+			extensionChangeNotifierMu.Unlock()
+			if notify != nil {
+				notify()
+			}
+		},
 		JarPath:       cfg.SandboxJarPath,
 		Port:          cfg.SandboxPort,
 		ExtensionsDir: cfg.SandboxExtDir,
 		StorageDir:    cfg.SandboxStorageDir,
+		LegacyArtifactMapPath: legacyArtifactMapPath,
 		NovelEnabled:  cfg.NovelEnabled,
 		Addr:          sandboxAddr,
 		Token:         opts.SandboxToken,
@@ -262,7 +350,7 @@ func Start(opts Options) (*Server, error) {
 
 	applyCloudflare := func(ctx context.Context) {
 		c := store.Config()
-		fsMgr.ApplyConfig(c.CloudflareSolverMode, c.CloudflareSolverURL)
+		fsMgr.ApplyConfigWithAlwaysReady(c.CloudflareSolverMode, c.CloudflareSolverURL, keepFlareSolverrReady)
 		// sandbox only reads SANDBOX_FLARESOLVERR_URL at spawn, so kick it
 		supervised.Restart()
 	}
@@ -275,17 +363,6 @@ func Start(opts Options) (*Server, error) {
 	}
 	store.OnChange("novel_enabled", applySpawnOptions)
 	store.OnChange("sandbox_heap_mb", applySpawnOptions)
-
-	s.goBG(func() {
-		ctx, cancel := context.WithTimeout(life, 3*time.Minute)
-		defer cancel()
-		start := time.Now()
-		if err := reloadInstalledExtensions(ctx, syncer, supervised); err != nil {
-			log.Printf("warning: could not reload installed extensions on startup: %v (after %s)", err, time.Since(start).Round(time.Second))
-		} else {
-			log.Printf("reloaded installed extensions in %s", time.Since(start).Round(time.Second))
-		}
-	})
 
 	resolveDownloadsDir := func() string {
 		d := strings.TrimSpace(store.Config().DownloadsDir)
@@ -341,7 +418,6 @@ func Start(opts Options) (*Server, error) {
 	if cfg.MetadataBackfill {
 		s.goBG(func() { metadataMgr.EnrichLibrary(life) })
 	}
-	s.goBG(func() { cfMgr.RecomputeIfStale(life) })
 	s.goBG(func() { pruneBrowsedDaily(life, syncer) })
 	s.goBG(func() {
 		t := time.NewTicker(time.Minute)
@@ -370,13 +446,21 @@ func Start(opts Options) (*Server, error) {
 	mux := http.NewServeMux()
 
 	mux.Handle("/content/", &rest.ContentHandler{Q: q, Sc: supervised, Sr: streamResolver, Serving: serving})
-	mux.Handle("/proxy/cover/", &rest.CoverProxyHandler{Q: q, CoverCacheDir: filepath.Join(absMediaDir, "covers"), Sc: supervised})
+	mux.Handle(rest.DownloadFolderPathPathPrefix, &rest.DownloadFolderPathHandler{Q: q})
+	mux.Handle("/proxy/cover/", &rest.CoverProxyHandler{Q: q, DB: conn, CoverCacheDir: filepath.Join(absMediaDir, "covers"), Sc: supervised})
 	remoteImg := &rest.RemoteCoverProxyHandler{CoverCacheDir: filepath.Join(absMediaDir, "covers", "remote")}
 	mux.Handle("/proxy/cover/remote/", remoteImg)
 	mux.Handle("/proxy/img/", remoteImg)
 	mux.Handle("/proxy/icon/", &rest.IconProxyHandler{Q: q, IconCacheDir: filepath.Join(absMediaDir, "icons")})
 	mux.Handle("/internal/flaresolverr/", fsMgr.SolveHandler("/internal/flaresolverr"))
-	mux.Handle("/api/backups/import-file", &rest.BackupImportHandler{Q: q, DB: conn, Cfg: store, Rerank: func() { s.goBG(func() { _ = cfMgr.RecomputeAll(life) }) }})
+	mux.Handle("/api/backups/import-file", &rest.BackupImportHandler{
+		Q: q, DB: conn, Cfg: store, CoverCacheDir: filepath.Join(absMediaDir, "covers"),
+		ExtensionsDir: cfg.SandboxExtDir, Sy: syncer, Sc: supervised,
+	})
+	mux.Handle("/api/backups/export-file", &rest.BackupExportHandler{
+		Q: q, DB: conn, Cfg: store, ExtensionsDir: cfg.SandboxExtDir, JarCacheDir: cfg.JarCacheDir,
+		CoverCacheDir: filepath.Join(absMediaDir, "covers"),
+	})
 	mux.Handle("/api/backups/restore-file", &rest.DatabaseRestoreHandler{Cfg: store})
 	mux.Handle("/api/extensions/install-file", &rest.ExtensionUploadHandler{Sy: syncer, Sc: supervised})
 	mux.HandleFunc("/api/tracker/mal/callback", func(w http.ResponseWriter, r *http.Request) {
@@ -390,10 +474,20 @@ func Start(opts Options) (*Server, error) {
 		_, _ = w.Write([]byte("<h2>Connected to MyAnimeList as " + html.EscapeString(info.Username) + "</h2><p>You can close this tab.</p>"))
 	})
 	authMgr := auth.New(q)
+	log.Printf("startup: opening Moku Sync")
 	syncEngine, err := mokusync.Open(context.Background(), conn)
 	if err != nil {
 		return nil, fmt.Errorf("opening moku-sync: %w", err)
 	}
+	extensionChangeNotifierMu.Lock()
+	extensionChangeNotifier = syncEngine.ExtensionsChanged
+	notifyPendingExtensionChange := extensionChangePending
+	extensionChangePending = false
+	extensionChangeNotifierMu.Unlock()
+	if notifyPendingExtensionChange {
+		syncEngine.ExtensionsChanged()
+	}
+	log.Printf("startup: Moku Sync ready")
 	mux.Handle("/api/sync/v1/", &mokusync.Handler{E: syncEngine})
 	syncEngine.SetResolver(syncResolver{sy: syncer, sc: supervised})
 	syncCtx, stopSync := context.WithCancel(life)
@@ -408,18 +502,20 @@ func Start(opts Options) (*Server, error) {
 			log.Printf("moku-sync: other devices can't reach this one: %v", err)
 		}
 	}
-	s.goBG(func() { syncEngine.Run(syncCtx, nil, 2*time.Second, time.Minute) })
+	// Without paired devices, capture local sync changes at a low idle cadence; pairing wakes the runner immediately.
+	s.goBG(func() { syncEngine.Run(syncCtx, nil, 2*time.Second, 5*time.Minute) })
 	registerRoutes(mux, authMgr)
 	webUI := newWebUI(store, opts.Version)
 	webCtx, stopWebUI := context.WithCancel(life)
 	s.cleanups = append(s.cleanups, stopWebUI)
 	s.goBG(func() { webUI.Run(webCtx) })
 	mux.Handle("/", webUI)
-	registerGraphQL(mux, &graph.Resolver{
+	graphResolver := &graph.Resolver{
 		Sy: syncer, Sc: supervised, Dm: downloadMgr, Au: automationMgr, Ls: localScanner, Tk: trackerMgr,
 		Md: metadataMgr, Sr: streamResolver, Q: q, DB: conn, Fs: fsMgr, Cfg: store, Cf: cfMgr, Am: authMgr, Ms: syncEngine, Wu: webUI, Sv: serving,
 		MediaDir: absMediaDir, Name: Name, Version: opts.Version, BuildTime: opts.BuildTime,
-	})
+	}
+	registerGraphQL(mux, graphResolver)
 
 	s.http = &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -460,9 +556,24 @@ func Start(opts Options) (*Server, error) {
 	return s, nil
 }
 
+func validateBrowserCookiesExtension(ctx context.Context, q *sqlcgen.Queries, extensionID string) error {
+	if _, err := q.GetExtensionByRuntimeID(ctx, extensionID); err == nil {
+		return nil
+	} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, sqlcgen.ErrExtensionRuntimeIDInvalid) {
+		return fmt.Errorf("resolve extension runtime ID %q: %w", extensionID, err)
+	}
+
+	// Older clients may still send a package name. Keep the previous strict
+	// unique-package behavior; never guess when multiple repositories own it.
+	if _, err := q.GetExtensionByPackageName(ctx, extensionID); err == nil {
+		return nil
+	}
+	return fmt.Errorf("unknown source %q", extensionID)
+}
+
 func (s *Server) BrowserCookies(ctx context.Context, extensionID, url, stateJSON string, apply bool) (string, error) {
-	if _, err := s.q.GetExtensionByPackageName(ctx, extensionID); err != nil {
-		return "", fmt.Errorf("unknown source %q", extensionID)
+	if err := validateBrowserCookiesExtension(ctx, s.q, extensionID); err != nil {
+		return "", err
 	}
 	client, err := s.sandbox.Ensure(ctx)
 	if err != nil {

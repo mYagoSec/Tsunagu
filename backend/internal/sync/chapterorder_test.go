@@ -38,3 +38,70 @@ func TestChaptersAreNewestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeChapterSummariesResolvesTitleNumbersBeforeOrdering(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []chapterSummary
+		want []string
+	}{
+		{
+			name: "newest-first titles without numeric fields",
+			in: []chapterSummary{
+				{SourceID: "10", Name: "Chapter 10"},
+				{SourceID: "2", Name: "Chapter 2"},
+				{SourceID: "1", Name: "Chapter 1"},
+			},
+			want: []string{"1", "2", "10"},
+		},
+		{
+			name: "oldest-first titles without numeric fields",
+			in: []chapterSummary{
+				{SourceID: "1", Name: "Chapter 1"},
+				{SourceID: "2", Name: "Chapter 2"},
+				{SourceID: "10", Name: "Chapter 10"},
+			},
+			want: []string{"1", "2", "10"},
+		},
+		{
+			name: "decimal chapter numbers parsed from titles",
+			in: []chapterSummary{
+				{SourceID: "2.5", Name: "Chapter 2.5"},
+				{SourceID: "2", Name: "Chapter 2"},
+				{SourceID: "1", Name: "Chapter 1"},
+			},
+			want: []string{"1", "2", "2.5"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeChapterSummaries(tc.in)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d summaries, want %d", len(got), len(tc.want))
+			}
+			for i, id := range tc.want {
+				if got[i].SourceID != id {
+					t.Errorf("position %d has source ID %q, want %q", i, got[i].SourceID, id)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeChapterSummariesKeepsSourceNumbersAuthoritative(t *testing.T) {
+	input := []chapterSummary{
+		{SourceID: "one", Name: "Chapter 10", Number: 1},
+		{SourceID: "two", Name: "Chapter 2", Number: 2},
+		{SourceID: "ten", Name: "Chapter 1", Number: 10},
+	}
+	got := normalizeChapterSummaries(input)
+	wantIDs := []string{"one", "two", "ten"}
+	wantNumbers := []float64{1, 2, 10}
+	for i := range wantIDs {
+		if got[i].SourceID != wantIDs[i] || got[i].Number != wantNumbers[i] {
+			t.Errorf("position %d = (%q, %v), want (%q, %v)",
+				i, got[i].SourceID, got[i].Number, wantIDs[i], wantNumbers[i])
+		}
+	}
+}
+

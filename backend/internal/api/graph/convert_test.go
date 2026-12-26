@@ -1,6 +1,12 @@
 package graph
 
-import "testing"
+import (
+	"database/sql"
+	"testing"
+	"time"
+
+	"tsunagu/backend/internal/db/sqlcgen"
+)
 
 func TestParseSourceLabel(t *testing.T) {
 	cases := []struct{ in, kind, server string }{
@@ -16,5 +22,22 @@ func TestParseSourceLabel(t *testing.T) {
 		if k != c.kind || s != c.server {
 			t.Errorf("%q => (%q,%q), want (%q,%q)", c.in, k, s, c.kind, c.server)
 		}
+	}
+}
+
+func TestToMediaIncludesChaptersSyncedAt(t *testing.T) {
+	want := time.Date(2026, time.December, 22, 10, 30, 0, 0, time.UTC)
+	got := toMedia(sqlcgen.Medium{
+		ID:               7,
+		ContentType:      "manga",
+		Title:            "Synced title",
+		ChaptersSyncedAt: sql.NullTime{Time: want, Valid: true},
+	}, "")
+
+	if got.ChaptersSyncedAt == nil {
+		t.Fatal("chaptersSyncedAt is nil")
+	}
+	if !got.ChaptersSyncedAt.Equal(want) {
+		t.Fatalf("chaptersSyncedAt = %s, want %s", got.ChaptersSyncedAt, want)
 	}
 }

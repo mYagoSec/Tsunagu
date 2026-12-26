@@ -28,9 +28,9 @@ func (q *Queries) AddMediaSyncAlias(ctx context.Context, arg AddMediaSyncAliasPa
 
 const createMediaSource = `-- name: CreateMediaSource :one
 INSERT INTO media_sources (media_id, kind, extension_id, extension_name, package_name, external_id, title,
-    cover_url, description, status, author, artist, priority)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at
+    cover_url, description, status, author, artist, priority, legacy_source_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
 `
 
 type CreateMediaSourceParams struct {
@@ -47,6 +47,7 @@ type CreateMediaSourceParams struct {
 	Author        sql.NullString `json:"author"`
 	Artist        sql.NullString `json:"artist"`
 	Priority      int64          `json:"priority"`
+	LegacySourceID sql.NullInt64 `json:"legacy_source_id"`
 }
 
 func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourceParams) (MediaSource, error) {
@@ -64,6 +65,7 @@ func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourcePa
 		arg.Author,
 		arg.Artist,
 		arg.Priority,
+		arg.LegacySourceID,
 	)
 	var i MediaSource
 	err := row.Scan(
@@ -84,6 +86,7 @@ func (q *Queries) CreateMediaSource(ctx context.Context, arg CreateMediaSourcePa
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
@@ -98,7 +101,7 @@ func (q *Queries) DeleteMediaSource(ctx context.Context, id int64) error {
 }
 
 const getLocalMediaSource = `-- name: GetLocalMediaSource :one
-SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at FROM media_sources WHERE media_id = ? AND kind = 'local'
+SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources WHERE media_id = ? AND kind = 'local'
 `
 
 func (q *Queries) GetLocalMediaSource(ctx context.Context, mediaID int64) (MediaSource, error) {
@@ -122,12 +125,13 @@ func (q *Queries) GetLocalMediaSource(ctx context.Context, mediaID int64) (Media
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
 
 const getMediaSource = `-- name: GetMediaSource :one
-SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at FROM media_sources WHERE id = ?
+SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id FROM media_sources WHERE id = ?
 `
 
 func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, error) {
@@ -151,21 +155,39 @@ func (q *Queries) GetMediaSource(ctx context.Context, id int64) (MediaSource, er
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
 
-const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
-SELECT id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at FROM media_sources WHERE kind = 'extension' AND package_name = ? AND external_id = ?
-`
+const getMediaSourceByExtensionID = `-- name: GetMediaSourceByExtensionID :one
+-- Local UI/reader operations already resolved the extension row; don't key this lookup by APK package name.
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id
+FROM media_sources s
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
 
-type GetMediaSourceByIdentityParams struct {
-	PackageName string `json:"package_name"`
-	ExternalID  string `json:"external_id"`
+type GetMediaSourceByExtensionIDParams struct {
+	ExtensionID    int64  `json:"extension_id"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
 }
 
-func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
-	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity, arg.PackageName, arg.ExternalID)
+func (q *Queries) GetMediaSourceByExtensionID(ctx context.Context, arg GetMediaSourceByExtensionIDParams) (MediaSource, error) {
+	row := q.db.QueryRowContext(ctx, getMediaSourceByExtensionID,
+		arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+	)
 	var i MediaSource
 	err := row.Scan(
 		&i.ID,
@@ -185,6 +207,73 @@ func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSour
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
+	)
+	return i, err
+}
+
+const getMediaSourceByIdentity = `-- name: GetMediaSourceByIdentity :one
+-- A retained package/source identity can be restored only while that package maps
+-- to exactly one extension row and the stored repository snapshot does not conflict.
+-- Package-less numeric source IDs are intentionally not used to infer a repository.
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id FROM media_sources s
+WHERE s.kind = 'extension'
+  AND s.external_id = ?
+  AND s.package_name = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = (
+          SELECT r.repository_key
+          FROM extensions candidate
+          JOIN repositories r ON r.id = candidate.repository_id
+          WHERE candidate.package_name = s.package_name
+      )
+  )
+  AND EXISTS (
+      SELECT 1
+      FROM extensions candidate
+      JOIN repositories r ON r.id = candidate.repository_id
+      WHERE candidate.package_name = s.package_name
+        AND (r.index_url != 'local:sideload' OR candidate.apk_url = '')
+  )
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1
+              ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
+
+type GetMediaSourceByIdentityParams struct {
+	PackageName    string `json:"package_name"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaSourceByIdentity(ctx context.Context, arg GetMediaSourceByIdentityParams) (MediaSource, error) {
+	row := q.db.QueryRowContext(ctx, getMediaSourceByIdentity,
+		arg.ExternalID, arg.PackageName, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+	)
+	var i MediaSource
+	err := row.Scan(
+		&i.ID,
+		&i.MediaID,
+		&i.Kind,
+		&i.ExtensionID,
+		&i.ExtensionName,
+		&i.PackageName,
+		&i.ExternalID,
+		&i.Title,
+		&i.CoverUrl,
+		&i.Description,
+		&i.Status,
+		&i.Author,
+		&i.Artist,
+		&i.Priority,
+		&i.AddedAt,
+		&i.ChaptersSyncedAt,
+		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }
@@ -262,18 +351,64 @@ func (q *Queries) ListMediaSources(ctx context.Context, mediaID int64) ([]MediaS
 }
 
 const listSourcesOfTitles = `-- name: ListSourcesOfTitles :many
-SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
-    CAST(COALESCE(e.installed, FALSE) AS BOOLEAN) AS available,
-    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count
-FROM media_sources s LEFT JOIN extensions e ON e.id = s.extension_id
+SELECT s.id, s.media_id, s.kind, s.extension_id,
+    COALESCE(v.name, e.name, s.extension_name) AS extension_name,
+    s.package_name, s.external_id, s.title, s.cover_url, s.description, s.status, s.author, s.artist,
+    s.priority, s.added_at, s.chapters_synced_at, s.extension_removed_at,
+    s.legacy_source_id AS legacy_source_id,
+    CAST(COALESCE(e.installed AND e.enabled AND (s.legacy_source_id IS NULL OR (v.extension_id IS NOT NULL AND v.available)), FALSE) AS BOOLEAN) AS available,
+    CAST((SELECT COUNT(*) FROM chapters c WHERE c.source_id = s.id) AS INTEGER) AS chapter_count,
+    COALESCE(v.icon_url, e.icon_url) AS extension_icon_url,
+    COALESCE(v.lang, e.lang) AS extension_lang
+FROM media_sources s
+LEFT JOIN extensions e
+  ON e.id = s.extension_id
+ AND e.package_name = s.package_name
+ AND EXISTS (
+     SELECT 1 FROM repositories r
+     WHERE r.id = e.repository_id
+       AND (
+           s.repository_key IS NULL
+           OR s.repository_key = r.repository_key
+           OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+       )
+ )
+LEFT JOIN extension_source_variants v
+  ON v.source_id = s.legacy_source_id
+ AND v.package_name = s.package_name
+ AND (
+     (
+         s.repository_key IS NOT NULL
+         AND v.repository_key = s.repository_key
+         AND (v.extension_id IS NULL OR v.extension_id = e.id)
+     )
+     OR (
+         s.repository_key IS NULL
+         AND v.repository_key IS NULL
+         AND (
+             v.extension_id = e.id
+             OR (
+                 s.extension_id IS NULL
+                 AND v.extension_id = (
+                     SELECT candidate.id
+                     FROM extensions candidate
+                     WHERE candidate.package_name = s.package_name
+                 )
+                 AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+             )
+         )
+     )
+ )
 WHERE s.media_id IN (/*SLICE:media_ids*/?)
 ORDER BY s.media_id, s.priority
 `
 
 type ListSourcesOfTitlesRow struct {
-	MediaSource  MediaSource `json:"media_source"`
-	Available    bool        `json:"available"`
-	ChapterCount int64       `json:"chapter_count"`
+	MediaSource      MediaSource  `json:"media_source"`
+	Available        bool         `json:"available"`
+	ChapterCount     int64        `json:"chapter_count"`
+	ExtensionIconURL sql.NullString `json:"extension_icon_url"`
+	ExtensionLang    sql.NullString `json:"extension_lang"`
 }
 
 // Every source of the given titles in order, with its extension's install state and chapter count.
@@ -314,8 +449,11 @@ func (q *Queries) ListSourcesOfTitles(ctx context.Context, mediaIds []int64) ([]
 			&i.MediaSource.AddedAt,
 			&i.MediaSource.ChaptersSyncedAt,
 			&i.MediaSource.ExtensionRemovedAt,
+			&i.MediaSource.LegacySourceID,
 			&i.Available,
 			&i.ChapterCount,
+			&i.ExtensionIconURL,
+			&i.ExtensionLang,
 		); err != nil {
 			return nil, err
 		}
@@ -431,38 +569,48 @@ func (q *Queries) SyncKeyTaken(ctx context.Context, key sql.NullString) (bool, e
 
 const updateMediaSourceListing = `-- name: UpdateMediaSourceListing :one
 UPDATE media_sources SET
-    extension_name = ?1,
-    title       = COALESCE(NULLIF(?2, ''), title),
-    cover_url   = COALESCE(NULLIF(?3, ''), cover_url),
-    description = COALESCE(NULLIF(?4, ''), description),
-    status      = COALESCE(NULLIF(?5, ''), status),
-    author      = COALESCE(NULLIF(?6, ''), author),
-    artist      = COALESCE(NULLIF(?7, ''), artist)
-WHERE id = ?8
-RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at
+    extension_id = COALESCE(?1, extension_id),
+    extension_name = ?2,
+    package_name = COALESCE(NULLIF(?3, ''), package_name),
+    title       = COALESCE(NULLIF(?4, ''), title),
+    cover_url   = COALESCE(NULLIF(?5, ''), cover_url),
+    description = COALESCE(NULLIF(?6, ''), description),
+    status      = COALESCE(NULLIF(?7, ''), status),
+    author      = COALESCE(NULLIF(?8, ''), author),
+    artist      = COALESCE(NULLIF(?9, ''), artist),
+    legacy_source_id = COALESCE(legacy_source_id, ?10),
+    extension_removed_at = NULL
+WHERE id = ?11
+RETURNING id, media_id, kind, extension_id, extension_name, package_name, external_id, title, cover_url, description, status, author, artist, priority, added_at, chapters_synced_at, extension_removed_at, legacy_source_id
 `
 
 type UpdateMediaSourceListingParams struct {
-	ExtensionName string      `json:"extension_name"`
-	Title         interface{} `json:"title"`
-	CoverUrl      interface{} `json:"cover_url"`
-	Description   interface{} `json:"description"`
-	Status        interface{} `json:"status"`
-	Author        interface{} `json:"author"`
-	Artist        interface{} `json:"artist"`
-	ID            int64       `json:"id"`
+	ExtensionID    sql.NullInt64  `json:"extension_id"`
+	ExtensionName  string         `json:"extension_name"`
+	PackageName    string         `json:"package_name"`
+	Title          interface{}    `json:"title"`
+	CoverUrl       interface{}    `json:"cover_url"`
+	Description    interface{}    `json:"description"`
+	Status         interface{}    `json:"status"`
+	Author         interface{}    `json:"author"`
+	Artist         interface{}    `json:"artist"`
+	LegacySourceID sql.NullInt64  `json:"legacy_source_id"`
+	ID             int64          `json:"id"`
 }
 
 // What the source says about its entry; fields a listing leaves out keep what was there.
 func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaSourceListingParams) (MediaSource, error) {
 	row := q.db.QueryRowContext(ctx, updateMediaSourceListing,
+		arg.ExtensionID,
 		arg.ExtensionName,
+		arg.PackageName,
 		arg.Title,
 		arg.CoverUrl,
 		arg.Description,
 		arg.Status,
 		arg.Author,
 		arg.Artist,
+		arg.LegacySourceID,
 		arg.ID,
 	)
 	var i MediaSource
@@ -484,6 +632,54 @@ func (q *Queries) UpdateMediaSourceListing(ctx context.Context, arg UpdateMediaS
 		&i.AddedAt,
 		&i.ChaptersSyncedAt,
 		&i.ExtensionRemovedAt,
+		&i.LegacySourceID,
+	)
+	return i, err
+}
+
+
+
+const getMediaSourceByExtensionIdentity = `-- name: GetMediaSourceByExtensionIdentity :one
+SELECT s.id, s.media_id, s.kind, s.extension_id, s.extension_name, s.package_name, s.external_id, s.title,
+       s.cover_url, s.description, s.status, s.author, s.artist, s.priority, s.added_at,
+       s.chapters_synced_at, s.extension_removed_at, s.legacy_source_id
+FROM media_sources s
+JOIN extensions target ON target.id = ?
+JOIN repositories target_repo ON target_repo.id = target.repository_id
+WHERE s.kind = 'extension'
+  AND s.package_name = target.package_name
+  AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (s.extension_id IS NULL OR s.extension_id = target.id)
+  AND (
+      (s.repository_key IS NOT NULL AND s.repository_key = target_repo.repository_key)
+      OR (
+          s.repository_key IS NULL
+          AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = target.package_name) = 1
+      )
+  )
+  AND (target_repo.index_url != 'local:sideload' OR target.apk_url = '')
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1`
+
+type GetMediaSourceByExtensionIdentityParams struct {
+	ExtensionID    int64  `json:"extension_id"`
+	ExternalID     string `json:"external_id"`
+	LegacySourceID int64  `json:"legacy_source_id"`
+}
+
+func (q *Queries) GetMediaSourceByExtensionIdentity(ctx context.Context, arg GetMediaSourceByExtensionIdentityParams) (MediaSource, error) {
+	row := q.db.QueryRowContext(ctx, getMediaSourceByExtensionIdentity,
+		arg.ExtensionID, arg.ExternalID, arg.LegacySourceID, arg.LegacySourceID, arg.LegacySourceID,
+	)
+	var i MediaSource
+	err := row.Scan(
+		&i.ID, &i.MediaID, &i.Kind, &i.ExtensionID, &i.ExtensionName, &i.PackageName,
+		&i.ExternalID, &i.Title, &i.CoverUrl, &i.Description, &i.Status, &i.Author,
+		&i.Artist, &i.Priority, &i.AddedAt, &i.ChaptersSyncedAt, &i.ExtensionRemovedAt,
+		&i.LegacySourceID,
 	)
 	return i, err
 }

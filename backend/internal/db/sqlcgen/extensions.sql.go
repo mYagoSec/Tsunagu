@@ -22,7 +22,8 @@ func (q *Queries) ClearExtensionIconPaths(ctx context.Context) error {
 
 const countExtensions = `-- name: CountExtensions :one
 SELECT COUNT(*) FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS TEXT) IS NULL OR lang = ?3)
   AND (CAST(?4 AS BOOLEAN) IS NULL OR installed = ?4)
@@ -84,11 +85,14 @@ func (q *Queries) GetExtension(ctx context.Context, id int64) (Extension, error)
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const getExtensionByPackageName = `-- name: GetExtensionByPackageName :one
-SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions WHERE package_name = ?
+SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions
+WHERE package_name = ?
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = extensions.package_name) = 1
 `
 
 func (q *Queries) GetExtensionByPackageName(ctx context.Context, packageName string) (Extension, error) {
@@ -118,7 +122,61 @@ func (q *Queries) GetExtensionByPackageName(ctx context.Context, packageName str
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
+}
+
+const getExtensionsByPackageName = `-- name: GetExtensionsByPackageName :many
+SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions
+WHERE package_name = ?
+ORDER BY id
+LIMIT 2
+`
+
+func (q *Queries) GetExtensionsByPackageName(ctx context.Context, packageName string) ([]Extension, error) {
+	rows, err := q.db.QueryContext(ctx, getExtensionsByPackageName, packageName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Extension{}
+	for rows.Next() {
+		var i Extension
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepositoryID,
+			&i.PackageName,
+			&i.Name,
+			&i.Version,
+			&i.ContentType,
+			&i.Lang,
+			&i.IconUrl,
+			&i.IconLocalPath,
+			&i.ApkUrl,
+			&i.JarUrl,
+			&i.JarPath,
+			&i.Installed,
+			&i.Enabled,
+			&i.DiscoveredAt,
+			&i.InstalledAt,
+			&i.InstalledVersion,
+			&i.NeedsUpdate,
+			&i.IsNsfw,
+			&i.SupportsLatest,
+			&i.SourceID,
+			&i.BaseUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const getExtensionsByIDs = `-- name: GetExtensionsByIDs :many
@@ -179,12 +237,13 @@ func (q *Queries) GetExtensionsByIDs(ctx context.Context, ids []int64) ([]Extens
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listExtensionLanguages = `-- name: ListExtensionLanguages :many
 SELECT DISTINCT lang FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS BOOLEAN) IS NULL OR installed = ?3)
   AND (CAST(?4 AS TEXT) IS NULL
@@ -230,7 +289,7 @@ func (q *Queries) ListExtensionLanguages(ctx context.Context, arg ListExtensionL
 }
 
 const listExtensionsByRepository = `-- name: ListExtensionsByRepository :many
-SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions WHERE repository_id = ? ORDER BY name
+SELECT extensions.id, extensions.repository_id, extensions.package_name, extensions.name, extensions.version, extensions.content_type, extensions.lang, extensions.icon_url, extensions.icon_local_path, extensions.apk_url, extensions.jar_url, extensions.jar_path, extensions.installed, extensions.enabled, extensions.discovered_at, extensions.installed_at, extensions.installed_version, extensions.needs_update, extensions.is_nsfw, extensions.supports_latest, extensions.source_id, extensions.base_url FROM extensions WHERE repository_id = ? AND repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL) ORDER BY extensions.name
 `
 
 func (q *Queries) ListExtensionsByRepository(ctx context.Context, repositoryID int64) ([]Extension, error) {
@@ -276,7 +335,7 @@ func (q *Queries) ListExtensionsByRepository(ctx context.Context, repositoryID i
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listInstalledExtensions = `-- name: ListInstalledExtensions :many
@@ -326,7 +385,7 @@ func (q *Queries) ListInstalledExtensions(ctx context.Context) ([]Extension, err
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const listInstalledExtensionsWithSourceID = `-- name: ListInstalledExtensionsWithSourceID :many
@@ -376,7 +435,7 @@ func (q *Queries) ListInstalledExtensionsWithSourceID(ctx context.Context) ([]Ex
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const markExtensionInstalled = `-- name: MarkExtensionInstalled :one
@@ -418,7 +477,8 @@ func (q *Queries) MarkExtensionInstalled(ctx context.Context, arg MarkExtensionI
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const markExtensionUninstalled = `-- name: MarkExtensionUninstalled :one
@@ -455,7 +515,8 @@ func (q *Queries) MarkExtensionUninstalled(ctx context.Context, id int64) (Exten
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const markExtensionUpdated = `-- name: MarkExtensionUpdated :one
@@ -497,7 +558,8 @@ func (q *Queries) MarkExtensionUpdated(ctx context.Context, arg MarkExtensionUpd
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const moveInstalledExtensions = `-- name: MoveInstalledExtensions :exec
@@ -517,7 +579,8 @@ func (q *Queries) MoveInstalledExtensions(ctx context.Context, arg MoveInstalled
 
 const queryExtensions = `-- name: QueryExtensions :many
 SELECT id, repository_id, package_name, name, version, content_type, lang, icon_url, icon_local_path, apk_url, jar_url, jar_path, installed, enabled, discovered_at, installed_at, installed_version, needs_update, is_nsfw, supports_latest, source_id, base_url FROM extensions
-WHERE (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
+WHERE repository_id IN (SELECT id FROM repositories WHERE archived_at IS NULL)
+  AND (CAST(?1 AS INTEGER) IS NULL OR repository_id = ?1)
   AND (CAST(?2 AS TEXT) IS NULL OR content_type = ?2)
   AND (CAST(?3 AS TEXT) IS NULL OR lang = ?3)
   AND (CAST(?4 AS BOOLEAN) IS NULL OR installed = ?4)
@@ -590,7 +653,7 @@ func (q *Queries) QueryExtensions(ctx context.Context, arg QueryExtensionsParams
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return q.hydrateExtensionRuntimeIDs(ctx, items)
 }
 
 const updateExtensionBaseURL = `-- name: UpdateExtensionBaseURL :one
@@ -630,7 +693,8 @@ func (q *Queries) UpdateExtensionBaseURL(ctx context.Context, arg UpdateExtensio
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const updateExtensionIconLocalPath = `-- name: UpdateExtensionIconLocalPath :exec
@@ -684,7 +748,8 @@ func (q *Queries) UpdateExtensionSourceID(ctx context.Context, arg UpdateExtensi
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const updateExtensionSupportsLatest = `-- name: UpdateExtensionSupportsLatest :one
@@ -724,7 +789,8 @@ func (q *Queries) UpdateExtensionSupportsLatest(ctx context.Context, arg UpdateE
 		&i.SourceID,
 		&i.BaseUrl,
 	)
-	return i, err
+		if err != nil { return Extension{}, err }
+	return q.hydrateExtensionRuntimeID(ctx, i)
 }
 
 const upsertExtension = `-- name: UpsertExtension :one
@@ -762,44 +828,7 @@ type UpsertExtensionParams struct {
 
 // Another repo's sync doesn't take over a row; a sideloaded row is handed back.
 func (q *Queries) UpsertExtension(ctx context.Context, arg UpsertExtensionParams) (Extension, error) {
-	row := q.db.QueryRowContext(ctx, upsertExtension,
-		arg.RepositoryID,
-		arg.PackageName,
-		arg.Name,
-		arg.Version,
-		arg.ContentType,
-		arg.Lang,
-		arg.IconUrl,
-		arg.ApkUrl,
-		arg.JarUrl,
-		arg.IsNsfw,
-	)
-	var i Extension
-	err := row.Scan(
-		&i.ID,
-		&i.RepositoryID,
-		&i.PackageName,
-		&i.Name,
-		&i.Version,
-		&i.ContentType,
-		&i.Lang,
-		&i.IconUrl,
-		&i.IconLocalPath,
-		&i.ApkUrl,
-		&i.JarUrl,
-		&i.JarPath,
-		&i.Installed,
-		&i.Enabled,
-		&i.DiscoveredAt,
-		&i.InstalledAt,
-		&i.InstalledVersion,
-		&i.NeedsUpdate,
-		&i.IsNsfw,
-		&i.SupportsLatest,
-		&i.SourceID,
-		&i.BaseUrl,
-	)
-	return i, err
+	return q.upsertExtensionForDetectedSchema(ctx, arg)
 }
 
 const upsertSideloadedExtension = `-- name: UpsertSideloadedExtension :one
@@ -828,38 +857,5 @@ type UpsertSideloadedExtensionParams struct {
 
 // A sideload replaces whatever version a repo provided.
 func (q *Queries) UpsertSideloadedExtension(ctx context.Context, arg UpsertSideloadedExtensionParams) (Extension, error) {
-	row := q.db.QueryRowContext(ctx, upsertSideloadedExtension,
-		arg.RepositoryID,
-		arg.PackageName,
-		arg.Name,
-		arg.Version,
-		arg.ContentType,
-		arg.Lang,
-	)
-	var i Extension
-	err := row.Scan(
-		&i.ID,
-		&i.RepositoryID,
-		&i.PackageName,
-		&i.Name,
-		&i.Version,
-		&i.ContentType,
-		&i.Lang,
-		&i.IconUrl,
-		&i.IconLocalPath,
-		&i.ApkUrl,
-		&i.JarUrl,
-		&i.JarPath,
-		&i.Installed,
-		&i.Enabled,
-		&i.DiscoveredAt,
-		&i.InstalledAt,
-		&i.InstalledVersion,
-		&i.NeedsUpdate,
-		&i.IsNsfw,
-		&i.SupportsLatest,
-		&i.SourceID,
-		&i.BaseUrl,
-	)
-	return i, err
+	return q.upsertSideloadedExtensionForDetectedSchema(ctx, arg)
 }

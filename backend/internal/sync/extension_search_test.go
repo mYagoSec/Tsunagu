@@ -17,7 +17,11 @@ func TestExtensionSearchIgnoresSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url) VALUES (1, 'https://a/index.min.json')`); err != nil {
+	repoKey, err := repository.RepositoryIdentityKey("https://a/index.min.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO repositories (id, index_url, repository_key) VALUES (1, 'https://a/index.min.json', ?)`, repoKey); err != nil {
 		t.Fatal(err)
 	}
 	s := New(conn, sqlcgen.New(conn), dir, dir)

@@ -47,3 +47,35 @@ func TestLibraryPagesReturnEveryTitleOnce(t *testing.T) {
 		}
 	}
 }
+
+
+func TestLibraryDoesNotHideContentRankedTitles(t *testing.T) {
+	conn, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	for _, item := range []struct {
+		externalID string
+		title      string
+		rank       int
+	}{
+		{externalID: "blocked-moderate", title: "Moderate-ranked title", rank: 1},
+		{externalID: "blocked-strict", title: "Strict-ranked title", rank: 2},
+	} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO media (external_id, content_type, title, added_at, content_block_rank)
+			VALUES (?, 'manga', ?, '2026-01-01 00:00:00', ?)`, item.externalID, item.title, item.rank); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(conn, sqlcgen.New(conn), t.TempDir(), t.TempDir())
+	inLibrary := true
+	rows, total, err := s.QueryLibrary(ctx, LibraryQuery{InLibrary: &inLibrary, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(rows) != 2 {
+		t.Fatalf("library returned %d rows (total %d), want both ranked titles", len(rows), total)
+	}
+}

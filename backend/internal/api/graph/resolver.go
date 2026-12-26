@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"tsunagu/backend/internal/metadata"
 	"tsunagu/backend/internal/mokusync"
 	"tsunagu/backend/internal/sandbox"
-	sandboxv1 "tsunagu/backend/internal/sandbox/gen/sandbox/v1"
 	"tsunagu/backend/internal/streamresolve"
 	syncpkg "tsunagu/backend/internal/sync"
 	"tsunagu/backend/internal/titles"
@@ -59,6 +59,16 @@ type Resolver struct {
 	storageInfoMu      sync.Mutex
 	storageInfoCache   *model.StorageInfo
 	storageInfoCacheAt time.Time
+
+}
+
+func logExtensionPerf(operation, stage string, started time.Time, err error) {
+	status := "success"
+	if err != nil {
+		status = "error"
+	}
+	log.Printf("extension_perf operation=%s stage=%s duration_ms=%d status=%s",
+		operation, stage, time.Since(started).Milliseconds(), status)
 }
 
 func (r *Resolver) validateChapterMedia(ctx context.Context, mediaID, chapterID int64) (sqlcgen.Chapter, error) {
@@ -70,13 +80,6 @@ func (r *Resolver) validateChapterMedia(ctx context.Context, mediaID, chapterID 
 		return ch, fmt.Errorf("chapter %d does not belong to media %d", chapterID, mediaID)
 	}
 	return ch, nil
-}
-
-func (r *Resolver) persistSupportsLatest(ctx context.Context, ext sqlcgen.Extension, loaded *sandboxv1.ExtensionList) sqlcgen.Extension {
-	if len(loaded.GetExtensions()) == 0 {
-		return ext
-	}
-	return r.Sy.PersistExtensionMeta(ctx, ext, loaded.GetExtensions()[0])
 }
 
 func (r *mutationResolver) refreshMediaFull(ctx context.Context, c *sandbox.Client, id int64, syncChapters bool) (sqlcgen.Medium, error) {

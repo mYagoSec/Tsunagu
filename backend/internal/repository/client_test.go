@@ -1,10 +1,14 @@
 package repository
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -58,6 +62,57 @@ func TestFetchIndexFollowsIndexV2(t *testing.T) {
 	exts, err := FetchIndex(srv.URL + "/plain/index.min.json")
 	if err != nil || len(exts) != 1 || exts[0].Name != "Outdated App" {
 		t.Fatalf("plain index: %+v %v", exts, err)
+	}
+}
+
+func TestIndexV2URLReportsDiscoveryFailures(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	mux.HandleFunc("/http/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("/invalid/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{"))
+	})
+	mux.HandleFunc("/missing/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"meta":{"name":"Legacy repository"}}`))
+	})
+
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "http status", path: "http", want: "HTTP 503"},
+		{name: "invalid JSON", path: "invalid", want: "decode"},
+		{name: "missing index_v2", path: "missing", want: "does not declare"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := indexV2URL(context.Background(), srv.URL+"/"+tc.path+"/index.json")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("indexV2URL() = %q, %v; want an error containing %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFetchIndexFallsBackWhenIndexV2DiscoveryFails(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	mux.HandleFunc("/repo/repo.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("not-json"))
+	})
+	mux.HandleFunc("/repo/index.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"name":"Tachiyomi: Example","pkg":"eu.kanade.tachiyomi.extension.all.example","apk":"x.apk","lang":"all","version":"1.4.1"}]`))
+	})
+
+	exts, err := FetchIndex(srv.URL + "/repo/index.json")
+	if err != nil || len(exts) != 1 || exts[0].PackageName != "eu.kanade.tachiyomi.extension.all.example" {
+		t.Fatalf("got %+v %v", exts, err)
 	}
 }
 
@@ -131,5 +186,114 @@ func TestDownloadExtensionFileStaysInCache(t *testing.T) {
 	}
 	if filepath.Dir(path) != cache {
 		t.Fatalf("downloaded to %s, outside %s", path, cache)
+	}
+}
+
+
+func TestDownloadExtensionFileContextRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := DownloadExtensionFileContext(ctx, t.TempDir(), "eu.kanade.tachiyomi.extension.en.x", "1", "http://127.0.0.1/file.jar", "jar"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadExtensionFileContext with canceled context returned %v, want context.Canceled", err)
+	}
+}
+
+func TestDownloadExtensionFileContextCancelsInFlightRequest(t *testing.T) {
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cacheDir := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := DownloadExtensionFileContext(ctx, cacheDir, "eu.kanade.tachiyomi.extension.en.x", "1", srv.URL+"/file.jar", "jar")
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download request did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("download returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not stop after context cancellation")
+	}
+}
+
+func TestFetchIndexContextRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := FetchIndexContext(ctx, "http://127.0.0.1/index.pb"); err != context.Canceled {
+		t.Fatalf("FetchIndexContext with canceled context returned %v, want context.Canceled", err)
+	}
+}
+
+func TestNovelToParsedExtensionsNormalizesPortugueseLanguage(t *testing.T) {
+	parsed := novelToParsedExtensions([]novelRepoEntry{
+		{
+			ID:      "blogdoamonnovels",
+			Name:    "Blog do Amon Novels",
+			Lang:    "Português",
+			Version: "1.0.2",
+			URL:     "https://example.com/blogdoamon.js",
+		},
+		{
+			ID:      "novel-en",
+			Name:    "Example English Novels",
+			Lang:    "English",
+			Version: "1.0.0",
+			URL:     "https://example.com/english.js",
+		},
+	})
+
+	if len(parsed) != 2 {
+		t.Fatalf("got %d parsed extensions, want 2", len(parsed))
+	}
+	if parsed[0].Lang != "pt-br" {
+		t.Errorf("Portuguese novel language = %q, want pt-br", parsed[0].Lang)
+	}
+	if parsed[1].Lang != "en" {
+		t.Errorf("English novel language = %q, want en", parsed[1].Lang)
+	}
+	if parsed[0].ContentType != "novel" || parsed[0].JarURL == "" {
+		t.Errorf("Portuguese plugin metadata was not preserved: %+v", parsed[0])
+	}
+}
+
+
+func TestDownloadExtensionFileUsesDistinctLocalArtifactKeys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("jar"))
+	}))
+	defer srv.Close()
+
+	cache := t.TempDir()
+	first, err := DownloadExtensionFile(cache, "ext-42", "1.0", srv.URL, "jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := DownloadExtensionFile(cache, "ext-91", "1.0", srv.URL, "jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("two local extension rows shared one artifact path: %q", first)
+	}
+	if filepath.Base(first) != "ext-42-1.0.jar" || filepath.Base(second) != "ext-91-1.0.jar" {
+		t.Fatalf("unexpected artifact paths: %q, %q", first, second)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"time"
 
 	"tsunagu/backend/internal/db"
 	"tsunagu/backend/internal/db/sqlcgen"
@@ -17,16 +19,93 @@ type Store struct {
 
 func New(db *sql.DB) *Store { return &Store{db: db} }
 
-func (s *Store) tx(ctx context.Context, fn func(*sql.Tx, *sqlcgen.Queries) error) error {
+func (s *Store) tx(ctx context.Context, operation string, fn func(*sql.Tx, *sqlcgen.Queries) error) error {
+	started := time.Now()
+	var beginDuration, bodyDuration, commitDuration time.Duration
+	status := "success"
+	defer func() {
+		total := time.Since(started)
+		if status != "success" || total >= 100*time.Millisecond ||
+			beginDuration >= 50*time.Millisecond || bodyDuration >= 100*time.Millisecond ||
+			commitDuration >= 50*time.Millisecond {
+			log.Printf("sqlite_tx_perf subsystem=titles operation=%s status=%s begin_ms=%d body_ms=%d commit_ms=%d total_ms=%d",
+				operation, status, beginDuration.Milliseconds(), bodyDuration.Milliseconds(),
+				commitDuration.Milliseconds(), total.Milliseconds())
+		}
+	}()
+
+	beginStarted := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
+	beginDuration = time.Since(beginStarted)
 	if err != nil {
+		status = "begin_error"
 		return err
 	}
 	defer tx.Rollback()
+
+	bodyStarted := time.Now()
 	if err := fn(tx, sqlcgen.New(tx)); err != nil {
+		bodyDuration = time.Since(bodyStarted)
+		status = "body_error"
 		return err
 	}
-	return tx.Commit()
+	bodyDuration = time.Since(bodyStarted)
+
+	commitStarted := time.Now()
+	err = tx.Commit()
+	commitDuration = time.Since(commitStarted)
+	if err != nil {
+		status = "commit_error"
+		return err
+	}
+	return nil
+}
+
+
+func (s *Store) readUnchangedListings(ctx context.Context, listings []Listing) ([]Found, bool, error) {
+	if len(listings) == 0 {
+		return []Found{}, true, nil
+	}
+	q := sqlcgen.New(s.db)
+	sources := make([]sqlcgen.MediaSource, len(listings))
+	mediaIDs := make([]int64, 0, len(listings))
+	for i, listing := range listings {
+		src, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+			ExtensionID: listing.Extension.ID,
+			ExternalID: listing.ExternalID,
+			LegacySourceID: listing.Extension.SourceID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("check unchanged source %s/%s: %w", listing.Extension.PackageName, listing.ExternalID, err)
+		}
+		if sourceListingNeedsUpdate(src, listing) {
+			return nil, false, nil
+		}
+		sources[i] = src
+		mediaIDs = append(mediaIDs, src.MediaID)
+	}
+
+	mediaRows, err := q.ListMediaByIDs(ctx, mediaIDs)
+	if err != nil {
+		return nil, false, fmt.Errorf("read unchanged source titles: %w", err)
+	}
+	mediaByID := make(map[int64]sqlcgen.Medium, len(mediaRows))
+	for _, media := range mediaRows {
+		mediaByID[media.ID] = media
+	}
+
+	found := make([]Found, len(listings))
+	for i, src := range sources {
+		media, ok := mediaByID[src.MediaID]
+		if !ok || (src.Priority == 0 && mediaListingNeedsUpdate(media, listings[i])) {
+			return nil, false, nil
+		}
+		found[i] = Found{Title: media, Source: src}
+	}
+	return found, true, nil
 }
 
 // Found is one entry's title and source, from ForSources.
@@ -46,9 +125,18 @@ func (s *Store) ForSource(ctx context.Context, l Listing) (sqlcgen.Medium, sqlcg
 
 // ForSources runs ForSource for several entries, like a page of search results, in one transaction.
 func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, error) {
+	// Search and Popular often revisit the same source pages. A read-only
+	// fast path avoids opening an IMMEDIATE SQLite transaction or rewriting
+	// every media/source row when the source has returned identical data.
+	if unchanged, ok, err := s.readUnchangedListings(ctx, listings); err != nil {
+		return nil, err
+	} else if ok {
+		return unchanged, nil
+	}
+
 	run := func() ([]Found, error) {
 		out := make([]Found, len(listings))
-		err := s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+		err := s.tx(ctx, "ForSources", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 			for i, l := range listings {
 				m, src, err := ForSource(ctx, q, l)
 				if err != nil {
@@ -68,8 +156,20 @@ func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, er
 	return out, err
 }
 
+func sourceIdentityNeedsUpdate(existing sqlcgen.MediaSource, extension sqlcgen.Extension) bool {
+	if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != extension.ID {
+		return true
+	}
+	// An imported/legacy source can already point to this extension row while
+	// lacking the language-specific source ID. Persist the explicit variant
+	// before chapter synchronization, or the backend will use the preferred
+	// variant (commonly English) for the newly selected Portuguese source.
+	return extension.SourceID > 0 &&
+		(!existing.LegacySourceID.Valid || existing.LegacySourceID.Int64 != extension.SourceID)
+}
+
 func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool) (src sqlcgen.MediaSource, err error) {
-	err = s.tx(ctx, func(tx *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Attach", func(tx *sql.Tx, q *sqlcgen.Queries) error {
 		title, err := q.GetMedia(ctx, mediaID)
 		if err != nil {
 			return fmt.Errorf("title %d: %w", mediaID, ErrNotFound)
@@ -77,14 +177,41 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 		if l.Extension.ContentType != title.ContentType {
 			return ErrKindMismatch
 		}
-		existing, err := q.GetMediaSourceByIdentity(ctx, sqlcgen.GetMediaSourceByIdentityParams{
-			PackageName: l.Extension.PackageName, ExternalID: l.ExternalID,
+		existing, err := q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+			ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
 		})
+		if errors.Is(err, sql.ErrNoRows) {
+			existing, err = q.GetMediaSourceByExtensionIdentity(ctx, sqlcgen.GetMediaSourceByExtensionIdentityParams{
+				ExtensionID: l.Extension.ID, ExternalID: l.ExternalID, LegacySourceID: l.Extension.SourceID,
+			})
+		}
 		switch {
 		case err == nil && existing.MediaID == mediaID:
+			if sourceIdentityNeedsUpdate(existing, l.Extension) {
+				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
+					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+					Title: l.Title, CoverUrl: nullString(l.CoverURL), Description: nullString(l.Description),
+					Status: nullString(l.Status), Author: nullString(l.Author), Artist: nullString(l.Artist),
+					LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+					ID: existing.ID,
+				})
+				if err != nil { return err }
+			}
 			src = existing
 			return nil
 		case err == nil:
+			if sourceIdentityNeedsUpdate(existing, l.Extension) {
+				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
+					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
+					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
+					Title: l.Title, CoverUrl: nullString(l.CoverURL), Description: nullString(l.Description),
+					Status: nullString(l.Status), Author: nullString(l.Author), Artist: nullString(l.Artist),
+					LegacySourceID: sql.NullInt64{Int64: l.Extension.SourceID, Valid: l.Extension.SourceID != 0},
+					ID: existing.ID,
+				})
+				if err != nil { return err }
+			}
 			if err := merge(ctx, tx, mediaID, existing.MediaID, force); err != nil {
 				return err
 			}
@@ -106,7 +233,7 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 }
 
 func (s *Store) SetActive(ctx context.Context, sourceID int64) (mediaID int64, err error) {
-	err = s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "SetActive", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 		src, err := q.GetMediaSource(ctx, sourceID)
 		if err != nil {
 			return fmt.Errorf("source %d: %w", sourceID, ErrNotFound)
@@ -148,7 +275,7 @@ func without(sources []sqlcgen.MediaSource, id int64) []int64 {
 
 // Reorder sets the order of a title's sources; the first becomes active.
 func (s *Store) Reorder(ctx context.Context, mediaID int64, order []int64) error {
-	return s.tx(ctx, func(_ *sql.Tx, q *sqlcgen.Queries) error {
+	return s.tx(ctx, "Reorder", func(_ *sql.Tx, q *sqlcgen.Queries) error {
 		sources, err := q.ListMediaSources(ctx, mediaID)
 		if err != nil {
 			return err
@@ -200,7 +327,7 @@ func (s *Store) Remove(ctx context.Context, sourceID int64, deleteDownloads Dele
 			return src.MediaID, fmt.Errorf("delete downloads of source %d: %w", sourceID, err)
 		}
 	}
-	err = s.tx(ctx, func(tx *sql.Tx, q *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Detach", func(tx *sql.Tx, q *sqlcgen.Queries) error {
 		if err := detach(ctx, tx, sourceID); err != nil {
 			return err
 		}
@@ -243,7 +370,7 @@ func SplitKey(from sqlcgen.Medium, src sqlcgen.MediaSource) string {
 }
 
 func (s *Store) Split(ctx context.Context, sourceID int64) (newTitle sqlcgen.Medium, err error) {
-	err = s.tx(ctx, func(tx *sql.Tx, _ *sqlcgen.Queries) error {
+	err = s.tx(ctx, "Split", func(tx *sql.Tx, _ *sqlcgen.Queries) error {
 		newTitle, err = split(ctx, tx, sourceID)
 		return err
 	})
@@ -338,7 +465,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func (s *Store) Merge(ctx context.Context, intoID, fromID int64, force bool) error {
-	return s.tx(ctx, func(tx *sql.Tx, _ *sqlcgen.Queries) error {
+	return s.tx(ctx, "Merge", func(tx *sql.Tx, _ *sqlcgen.Queries) error {
 		return merge(ctx, tx, intoID, fromID, force)
 	})
 }

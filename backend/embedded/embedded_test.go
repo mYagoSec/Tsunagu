@@ -106,15 +106,29 @@ func TestStartDeferredThenAttach(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A host that is not listening is reported at attach time.
+	// Keep the port reserved while rejecting connections. Closing an ephemeral
+	// listener before AttachSandbox lets another parallel package test reuse it.
 	dead, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadAddr := dead.Addr().String()
-	dead.Close()
-	if err := AttachSandbox(deadAddr, "host-token"); err == nil {
-		t.Fatal("AttachSandbox succeeded with no host listening")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, acceptErr := dead.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	defer func() {
+		_ = dead.Close()
+		<-done
+	}()
+	if err := AttachSandbox(dead.Addr().String(), "host-token"); err == nil {
+		t.Fatal("AttachSandbox succeeded without a gRPC host")
 	}
 }
 

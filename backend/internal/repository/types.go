@@ -88,7 +88,7 @@ var langNormalizationMap = map[string]string{
 	"조선말":              "ko",
 	"한국어":              "ko",
 	"polski":           "pl",
-	"português":        "pt",
+	"português":        "pt-br",
 	"русский":          "ru",
 	"español":          "es",
 	"ไทย":              "th",
@@ -191,7 +191,7 @@ func novelToParsedExtensions(exts []novelRepoEntry) []ParsedExtension {
 			JarURL:      ext.URL,
 			IconURL:     ext.IconURL,
 			VersionName: ext.Version,
-			Lang:        ext.Lang,
+			Lang:        normalizeLang(ext.Lang),
 			ContentType: "novel",
 		})
 	}

@@ -7,6 +7,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MemoStoreTest {
     private fun memo(id: Int) = JsonObject(mapOf("id" to JsonPrimitive(id)))
@@ -45,4 +46,46 @@ class MemoStoreTest {
         assertEquals(memo(299), MemoStore.get("ext", "chapter", "/c/1"))
         assertEquals(1, file.readLines().size)
     }
+
+    @Test
+    fun clearExtensionDropsOnlyMemoryCacheAndReloadsPersistentFile() {
+        val dir = freshDir()
+        MemoStore.baseDir = dir
+        MemoStore.put("ext", "chapter", "/c/1", memo(1))
+        val file = File(dir, "ext.jsonl")
+        assertEquals(memo(1), MemoStore.get("ext", "chapter", "/c/1"))
+
+        MemoStore.clearExtension("ext")
+
+        assertTrue(file.isFile)
+        file.writeText("""{"k":"chapter","u":"/c/1","m":{"id":2}}""" + "\n")
+        assertEquals(memo(2), MemoStore.get("ext", "chapter", "/c/1"))
+        assertTrue(file.isFile)
+    }
+
+    @Test
+    fun clearExtensionAlsoDropsSourceVariantCachesButNotSimilarNamespaces() {
+        val dir = freshDir()
+        MemoStore.baseDir = dir
+        MemoStore.put("ext", "chapter", "/base", memo(1))
+        MemoStore.put("ext@17", "chapter", "/variant", memo(2))
+        MemoStore.put("ext-other", "chapter", "/other", memo(3))
+
+        val baseFile = File(dir, "ext.jsonl")
+        val variantFile = File(dir, "ext@17.jsonl")
+        val otherFile = File(dir, "ext-other.jsonl")
+        assertEquals(memo(1), MemoStore.get("ext", "chapter", "/base"))
+        assertEquals(memo(2), MemoStore.get("ext@17", "chapter", "/variant"))
+        assertEquals(memo(3), MemoStore.get("ext-other", "chapter", "/other"))
+
+        MemoStore.clearExtension("ext")
+
+        assertTrue(baseFile.isFile)
+        assertTrue(variantFile.isFile)
+        assertTrue(otherFile.isFile)
+        variantFile.writeText("""{"k":"chapter","u":"/variant","m":{"id":4}}""" + "\n")
+        assertEquals(memo(4), MemoStore.get("ext@17", "chapter", "/variant"))
+        assertEquals(memo(3), MemoStore.get("ext-other", "chapter", "/other"))
+    }
+
 }

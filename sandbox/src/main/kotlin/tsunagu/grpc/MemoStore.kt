@@ -24,6 +24,18 @@ object MemoStore {
         store(extensionId)?.put(kind, url, memo)
     }
 
+    /**
+     * Drops the in-memory memo map for an extension while preserving its JSONL file.
+     * The file is re-read lazily if the same extension is installed again.
+     */
+    fun clearExtension(extensionId: String) {
+        val dir = baseDir ?: return
+        stores.keys.removeIf { path ->
+            val namespace = File(path).name.removeSuffix(".jsonl")
+            namespace == extensionId || namespace.startsWith("$extensionId@")
+        }
+    }
+
     private fun store(extensionId: String): Store? {
         val dir = baseDir ?: return null
         val file = File(dir, "$extensionId.jsonl")

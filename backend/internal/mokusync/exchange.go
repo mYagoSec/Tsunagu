@@ -20,10 +20,11 @@ type ExchangeRequest struct {
 	Ops      []Op          `json:"ops"`
 	Complete bool          `json:"complete"`
 	// WaitMillis holds the reply until the receiver has something new or the time runs out.
-	WaitMillis int64 `json:"wait,omitempty"`
+	WaitMillis   int64          `json:"wait,omitempty"`
 	// Port is the caller's own sync port, so the receiver can dial it back at its current address.
-	Port int             `json:"port,omitempty"`
-	Seen map[string]Seen `json:"seen,omitempty"`
+	Port         int            `json:"port,omitempty"`
+	Seen         map[string]Seen `json:"seen,omitempty"`
+	Capabilities []string       `json:"capabilities,omitempty"`
 }
 
 // Seen is what a device last said it holds, and when.
@@ -78,7 +79,14 @@ func (e *Engine) Serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 
 func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	resp := ExchangeResponse{Node: e.node, Name: e.Name()}
-	err := e.write(ctx, func(tx *sql.Tx) error {
+	err := e.write(ctx, "serve_exchange", func(tx *sql.Tx) error {
+		// Reject an incompatible incoming delta before it can change local CRDT state.
+		if err := requireSyncCapabilities(req.Capabilities, req.Ops); err != nil {
+			return err
+		}
+		if err := requireLocalSyncCapabilities(req.Ops); err != nil {
+			return err
+		}
 		mine, err := versionVector(ctx, tx)
 		if err != nil {
 			return err
@@ -96,7 +104,16 @@ func (e *Engine) serve(ctx context.Context, req ExchangeRequest) (ExchangeRespon
 				return err
 			}
 		}
+		// Outgoing operations must be read after applying the caller's delta and merging its
+		// version vector. That ordering is part of the CRDT exchange contract.
 		if resp.Ops, resp.More, err = opsSince(ctx, tx, req.VV, batchLimit); err != nil {
+			return err
+		}
+		// Roll the whole exchange back if the caller cannot understand any operation we would send.
+		if err := requireSyncCapabilities(req.Capabilities, resp.Ops); err != nil {
+			return err
+		}
+		if err := requireLocalSyncCapabilities(resp.Ops); err != nil {
 			return err
 		}
 		if resp.VV, err = versionVector(ctx, tx); err != nil {
@@ -122,6 +139,7 @@ func (e *Engine) SyncWith(ctx context.Context, peer Peer, peerNode string) error
 
 // syncWith asks the peer to hold its first reply for up to wait, so it doubles as a change feed.
 func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait time.Duration) error {
+	capabilitiesChecked := false
 	for round := 0; round < 64; round++ {
 		if _, err := e.Capture(ctx); err != nil {
 			return err
@@ -138,12 +156,21 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if err != nil {
 			return err
 		}
+		if !capabilitiesChecked && operationsUseRepositorySourceV2(ops) {
+			if err := requirePeerCapabilities(ctx, peer, ops); err != nil {
+				return err
+			}
+			if err := requireLocalSyncCapabilities(ops); err != nil {
+				return err
+			}
+			capabilitiesChecked = true
+		}
 		seen, err := e.seenMatrix(ctx, e.db)
 		if err != nil {
 			return err
 		}
 		req := ExchangeRequest{Node: e.node, Name: e.Name(), VV: mine, Base: known, Ops: ops, Complete: !more,
-			Port: int(e.syncPort.Load()), Seen: seen}
+			Port: int(e.syncPort.Load()), Seen: seen, Capabilities: supportedSyncCapabilities()}
 		if round == 0 {
 			req.WaitMillis = wait.Milliseconds()
 		}
@@ -157,7 +184,13 @@ func (e *Engine) syncWith(ctx context.Context, peer Peer, peerNode string, wait 
 		if resp.Node != peerNode {
 			return fmt.Errorf("peer answered as %s, expected %s", resp.Node, peerNode)
 		}
-		err = e.write(ctx, func(tx *sql.Tx) error {
+		// A peer may be older, buggy, or otherwise fail to honor the capability
+		// list in our request. Never apply a repository-aware delta unless this
+		// local build has implemented every projection and key codec it needs.
+		if err := requireLocalSyncCapabilities(resp.Ops); err != nil {
+			return err
+		}
+		err = e.write(ctx, "apply_peer_exchange", func(tx *sql.Tx) error {
 			if err := e.apply(ctx, tx, resp.Ops); err != nil {
 				return err
 			}
@@ -214,6 +247,8 @@ func savePeer(ctx context.Context, tx *sql.Tx, node, name string, vv VersionVect
 
 // LocalPeer connects two engines in one process; tests and same-host setups use it.
 type LocalPeer struct{ E *Engine }
+
+func (p LocalPeer) Hello(context.Context) (PeerHello, error) { return p.E.Hello(), nil }
 
 func (p LocalPeer) Exchange(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	// A JSON round trip keeps in-process syncs honest about what crosses the wire.

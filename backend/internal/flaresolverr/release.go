@@ -2,7 +2,7 @@ package flaresolverr
 
 import "runtime"
 
-const PinnedVersion = "v3.5.0"
+const PinnedVersion = "v3.5.2"
 
 type asset struct {
 	url     string

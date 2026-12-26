@@ -34,11 +34,80 @@ ORDER BY source_order, number;
 SELECT * FROM chapters WHERE source_id = ? ORDER BY source_order, number;
 
 -- name: CountChaptersByMediaIDs :many
--- A chapter number counts once however many scanlators released it.
-SELECT c.media_id, COUNT(DISTINCT CASE WHEN c.number > 0 THEN c.number ELSE -c.id END) AS chapter_count
+-- Every source chapter record counts, including duplicate numbers and unnumbered extras.
+SELECT c.media_id, COUNT(*) AS chapter_count
 FROM chapters c
 WHERE c.media_id IN (sqlc.slice('media_ids')) AND c.source_id IN (SELECT source_id FROM active_sources)
 GROUP BY c.media_id;
+
+-- name: LibraryChapterMetricsByMediaIDs :many
+-- Batch chapter metrics and file-backed download counts in one database read.
+WITH target_media AS (
+    SELECT id FROM media WHERE id IN (sqlc.slice('media_ids'))
+),
+completed_chapters AS (
+    -- Read state is sparse compared with the chapter list. Materialize it once
+    -- instead of rescanning all chapters for every chapter in the unread count.
+    SELECT c.id, c.media_id, c.source_id, c.number
+    FROM chapters c
+    JOIN target_media tm ON tm.id = c.media_id
+    JOIN reading_progress rp ON rp.chapter_id = c.id AND rp.completed = TRUE
+    WHERE c.source_id IN (SELECT source_id FROM active_sources)
+),
+completed_numbers AS (
+    -- A completed numbered chapter marks every duplicate/scanlator row with
+    -- that number in the same active source as read, matching the old rule.
+    SELECT media_id, source_id, number
+    FROM completed_chapters
+    WHERE number > 0
+    GROUP BY media_id, source_id, number
+),
+active_chapter_metrics AS (
+    SELECT
+        c.media_id,
+        COUNT(*) AS chapter_count,
+        COUNT(DISTINCT CASE
+            WHEN (c.number > 0 AND cn.number IS NULL)
+              OR ((c.number IS NULL OR c.number <= 0) AND ce.id IS NULL)
+            THEN CASE WHEN c.number > 0 THEN c.number ELSE -c.id END
+        END) AS unread_count,
+        SUM(CASE WHEN c.bookmarked THEN 1 ELSE 0 END) AS bookmark_count
+    FROM chapters c
+    JOIN target_media tm ON tm.id = c.media_id
+    LEFT JOIN completed_numbers cn
+        ON cn.media_id = c.media_id
+       AND cn.source_id = c.source_id
+       AND cn.number = c.number
+    LEFT JOIN completed_chapters ce
+        ON ce.id = c.id AND (c.number IS NULL OR c.number <= 0)
+    WHERE c.source_id IN (SELECT source_id FROM active_sources)
+    GROUP BY c.media_id
+),
+download_metrics AS (
+    -- Preserve DownloadedCount semantics: active and alternate sources count,
+    -- but a completed download without a local content file does not.
+    SELECT c.media_id, COUNT(DISTINCT c.id) AS downloaded_count
+    FROM target_media tm
+    JOIN chapters c ON c.media_id = tm.id
+    JOIN downloads d ON d.chapter_id = c.id AND d.status = 'done'
+    WHERE
+        EXISTS (SELECT 1 FROM manga_pages mp
+                WHERE mp.chapter_id = c.id AND mp.local_path IS NOT NULL AND mp.local_path != '')
+        OR EXISTS (SELECT 1 FROM novel_chapter_content nc
+                   WHERE nc.chapter_id = c.id AND nc.local_path IS NOT NULL AND nc.local_path != '')
+        OR EXISTS (SELECT 1 FROM anime_episode_streams a
+                   WHERE a.chapter_id = c.id AND a.local_path IS NOT NULL AND a.local_path != '')
+    GROUP BY c.media_id
+)
+SELECT
+    tm.id AS media_id,
+    COALESCE(acm.chapter_count, 0) AS chapter_count,
+    COALESCE(acm.unread_count, 0) AS unread_count,
+    COALESCE(acm.bookmark_count, 0) AS bookmark_count,
+    COALESCE(dm.downloaded_count, 0) AS downloaded_count
+FROM target_media tm
+LEFT JOIN active_chapter_metrics acm ON acm.media_id = tm.id
+LEFT JOIN download_metrics dm ON dm.media_id = tm.id;
 
 -- name: GetChapterBySourceAndExternalID :one
 SELECT * FROM chapters WHERE source_id = ? AND external_id = ?;
@@ -83,14 +152,14 @@ WHERE c.media_id IN (sqlc.slice('media_ids'))
 -- name: LatestChapterByMediaIDs :many
 
 SELECT c.*
-FROM chapters c
-WHERE c.media_id IN (sqlc.slice('media_ids'))
-  AND c.id = (
+FROM active_sources a
+JOIN chapters c ON c.id = (
     SELECT c2.id FROM chapters c2
-    WHERE c2.media_id = c.media_id AND c2.source_id IN (SELECT source_id FROM active_sources)
+    WHERE c2.source_id = a.source_id
     ORDER BY c2.number DESC, c2.source_order DESC
     LIMIT 1
-  );
+)
+WHERE a.media_id IN (sqlc.slice('media_ids'));
 
 -- name: UpsertMangaPage :exec
 INSERT INTO manga_pages (chapter_id, page_number, local_path)
@@ -182,6 +251,47 @@ SELECT media_id, local_path FROM (
   WHERE c.media_id IN (sqlc.slice('media_ids')) AND a.local_path IS NOT NULL AND a.local_path != ''
 ) WHERE rn = 1;
 
+-- name: AnyDownloadedPathByMediaIDs :many
+-- One read for every content type; preserve manga > novel > anime path priority.
+WITH target_media AS (
+  SELECT id FROM media WHERE id IN (sqlc.slice('media_ids'))
+),
+candidates AS (
+  SELECT c.media_id AS media_id, mp.local_path AS local_path, 'manga' AS content_type,
+         0 AS content_priority, mp.chapter_id AS chapter_order, mp.page_number AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN manga_pages mp ON mp.chapter_id = c.id
+  WHERE mp.local_path IS NOT NULL AND mp.local_path != ''
+
+  UNION ALL
+
+  SELECT c.media_id AS media_id, nc.local_path AS local_path, 'novel' AS content_type,
+         1 AS content_priority, nc.chapter_id AS chapter_order, 0 AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN novel_chapter_content nc ON nc.chapter_id = c.id
+  WHERE nc.local_path IS NOT NULL AND nc.local_path != ''
+
+  UNION ALL
+
+  SELECT c.media_id AS media_id, a.local_path AS local_path, 'anime' AS content_type,
+         2 AS content_priority, a.chapter_id AS chapter_order, 0 AS item_order
+  FROM target_media tm
+  JOIN chapters c ON c.media_id = tm.id
+  JOIN anime_episode_streams a ON a.chapter_id = c.id
+  WHERE a.local_path IS NOT NULL AND a.local_path != ''
+),
+ranked AS (
+  SELECT media_id, local_path, content_type,
+         ROW_NUMBER() OVER (
+           PARTITION BY media_id
+           ORDER BY content_priority, chapter_order, item_order
+         ) AS rn
+  FROM candidates
+)
+SELECT media_id, local_path, content_type FROM ranked WHERE rn = 1;
+
 -- name: DeleteMangaPage :exec
 DELETE FROM manga_pages WHERE chapter_id = ? AND page_number = ?;
 
@@ -203,7 +313,14 @@ SELECT
     s.external_id AS source_entry_id,
     m.title AS library_title,
     m.content_type AS content_type,
-    e.package_name AS extension_package_name,
+    CASE
+      WHEN s.extension_id IS NULL THEN ''
+      WHEN s.legacy_source_id IS NOT NULL AND s.legacy_source_id != 0
+        THEN 'ext-' || CAST(s.extension_id AS TEXT) || '@' || CAST(s.legacy_source_id AS TEXT)
+      WHEN e.source_id IS NOT NULL AND e.source_id != 0
+        THEN 'ext-' || CAST(s.extension_id AS TEXT) || '@' || CAST(e.source_id AS TEXT)
+      ELSE 'ext-' || CAST(s.extension_id AS TEXT)
+    END AS extension_package_name,
     -- Another chapter would get the same folder name.
     CAST(EXISTS (
         SELECT 1 FROM chapters o
@@ -212,7 +329,7 @@ SELECT
 FROM chapters c
 JOIN media m ON m.id = c.media_id
 JOIN media_sources s ON s.id = c.source_id
-JOIN extensions e ON e.id = s.extension_id
+LEFT JOIN extensions e ON e.id = s.extension_id
 WHERE c.id = ?;
 
 -- name: DeleteMangaPages :exec

@@ -3,6 +3,7 @@ package repository
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,14 @@ import (
 )
 
 var repoClient = &http.Client{Timeout: 60 * time.Second}
+
+func getWithContext(ctx context.Context, target string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return repoClient.Do(request)
+}
 
 type FetchError struct {
 	msg string
@@ -58,21 +67,47 @@ func DeriveRepoName(indexURL string) string {
 	return u.Host
 }
 
-func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext string) (string, error) {
+func DownloadExtensionFile(cacheDir, artifactKey, version, downloadURL, ext string) (string, error) {
+	return DownloadExtensionFileContext(context.Background(), cacheDir, artifactKey, version, downloadURL, ext)
+}
+
+// DownloadExtensionFileContext downloads an extension artifact while honoring cancellation.
+func DownloadExtensionFileContext(ctx context.Context, cacheDir, artifactKey, version, downloadURL, ext string) (path string, resultErr error) {
+	started := time.Now()
+	status := "downloaded"
+	defer func() {
+		if resultErr != nil {
+			status = "error"
+		}
+		log.Printf("extension_perf operation=artifact stage=cache_or_download duration_ms=%d status=%s",
+			time.Since(started).Milliseconds(), status)
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if downloadURL == "" {
-		return "", fetchErrorf("no download url available for %s", packageName)
+		return "", fetchErrorf("no download url available for %s", artifactKey)
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return "", fmt.Errorf("create cache dir %s: %w", cacheDir, err)
 	}
 
-	dest := filepath.Join(cacheDir, fmt.Sprintf("%s-%s.%s", packageName, unsafeFileChars.ReplaceAllString(version, "_"), ext))
+	dest := filepath.Join(cacheDir, fmt.Sprintf("%s-%s.%s", artifactKey, unsafeFileChars.ReplaceAllString(version, "_"), ext))
 	if _, err := os.Stat(dest); err == nil {
+		status = "cache_hit"
 		return dest, nil
 	}
 
-	resp, err := repoClient.Get(downloadURL)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
+		return "", fetchErrorf("invalid download request for %s: %v", ext, err)
+	}
+	resp, err := repoClient.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fetchErrorf("failed to fetch %s %s: %v", ext, downloadURL, err)
 	}
 	defer resp.Body.Close()
@@ -88,11 +123,18 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		f.Close()
 		os.Remove(tmp)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("write %s to %s: %w", ext, tmp, err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("close %s file: %w", ext, err)
+	}
+	if err := ctx.Err(); err != nil {
+		os.Remove(tmp)
+		return "", err
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		os.Remove(tmp)
@@ -100,7 +142,6 @@ func DownloadExtensionFile(cacheDir, packageName, version, downloadURL, ext stri
 	}
 	return dest, nil
 }
-
 func filterValid(indexURL string, exts []ParsedExtension) []ParsedExtension {
 	out := make([]ParsedExtension, 0, len(exts))
 	var skipped []string
@@ -118,49 +159,73 @@ func filterValid(indexURL string, exts []ParsedExtension) []ParsedExtension {
 }
 
 // Some repos serve a placeholder index.min.json to apps predating index_v2.
-func indexV2URL(indexURL string) string {
+func indexV2URL(ctx context.Context, indexURL string) (string, error) {
 	if !strings.HasSuffix(indexURL, ".json") {
-		return ""
+		return "", nil
 	}
 	repoJSON := indexURL
 	if !strings.HasSuffix(indexURL, "/repo.json") {
 		i := strings.LastIndex(indexURL, "/")
 		if i < 0 {
-			return ""
+			return "", fmt.Errorf("cannot derive repo.json URL from %q", indexURL)
 		}
 		repoJSON = indexURL[:i] + "/repo.json"
 	}
-	resp, err := repoClient.Get(repoJSON)
+	resp, err := getWithContext(ctx, repoJSON)
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("fetch %s: %w", repoJSON, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", fmt.Errorf("GET %s returned HTTP %d", repoJSON, resp.StatusCode)
 	}
 	var meta struct {
 		IndexV2 string `json:"index_v2"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
-		return ""
+		return "", fmt.Errorf("decode %s: %w", repoJSON, err)
 	}
-	return meta.IndexV2
+	if strings.TrimSpace(meta.IndexV2) == "" {
+		return "", fmt.Errorf("%s does not declare a non-empty index_v2", repoJSON)
+	}
+	return strings.TrimSpace(meta.IndexV2), nil
 }
 
 func FetchIndex(indexURL string) ([]ParsedExtension, error) {
-	if v2 := indexV2URL(indexURL); v2 != "" && v2 != indexURL {
+	return FetchIndexContext(context.Background(), indexURL)
+}
+
+// FetchIndexContext fetches a repository index while honoring the caller's cancellation.
+func FetchIndexContext(ctx context.Context, indexURL string) ([]ParsedExtension, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	v2, discoveryErr := indexV2URL(ctx, indexURL)
+	if discoveryErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Printf("repo %s: index_v2 discovery failed (%v); using the index as given", indexURL, discoveryErr)
+	}
+	if v2 != "" && v2 != indexURL {
 		// Some repo.json files point at a dead index; fall back to the one added.
-		exts, err := fetchIndexAt(v2)
+		exts, err := fetchIndexAt(ctx, v2)
 		if err == nil {
 			return exts, nil
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		log.Printf("repo %s: index_v2 %s unusable (%v), using the index as given", indexURL, v2, err)
 	}
-	return fetchIndexAt(indexURL)
+	return fetchIndexAt(ctx, indexURL)
 }
 
-func fetchIndexAt(indexURL string) ([]ParsedExtension, error) {
-	resp, err := repoClient.Get(indexURL)
+func fetchIndexAt(ctx context.Context, indexURL string) ([]ParsedExtension, error) {
+	resp, err := getWithContext(ctx, indexURL)
 	if err != nil {
 		return nil, fetchErrorf("failed to fetch %s: %v", indexURL, err)
 	}

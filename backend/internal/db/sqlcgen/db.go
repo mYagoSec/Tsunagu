@@ -7,6 +7,7 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"sync"
 )
 
 type DBTX interface {
@@ -17,15 +18,41 @@ type DBTX interface {
 }
 
 func New(db DBTX) *Queries {
-	return &Queries{db: db}
+	return &Queries{
+		db:                         db,
+		sourceVariantIdentityCache: &extensionSourceVariantIdentityCache{},
+	}
 }
 
 type Queries struct {
 	db DBTX
+
+	// Shared by transaction-bound query sets so schema inspection happens once
+	// for the lifetime of this database connection's query set.
+	sourceVariantIdentityCache *extensionSourceVariantIdentityCache
+
+	extensionIdentityMu      sync.Mutex
+	extensionIdentityInfo    extensionIdentitySchemaInfo
+	extensionIdentityInfoSet bool
+
+	extensionRuntimeIDMu sync.Mutex
+	extensionRuntimeIDAvailable bool
+	extensionRuntimeIDChecked bool
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
+	q.extensionIdentityMu.Lock()
+	info, infoSet := q.extensionIdentityInfo, q.extensionIdentityInfoSet
+	q.extensionIdentityMu.Unlock()
+	q.extensionRuntimeIDMu.Lock()
+	runtimeAvailable, runtimeChecked := q.extensionRuntimeIDAvailable, q.extensionRuntimeIDChecked
+	q.extensionRuntimeIDMu.Unlock()
 	return &Queries{
-		db: tx,
+		db:                          tx,
+		sourceVariantIdentityCache:  q.sourceVariantIdentityCache,
+		extensionIdentityInfo:       info,
+		extensionIdentityInfoSet:    infoSet,
+		extensionRuntimeIDAvailable: runtimeAvailable,
+		extensionRuntimeIDChecked:   runtimeChecked,
 	}
 }

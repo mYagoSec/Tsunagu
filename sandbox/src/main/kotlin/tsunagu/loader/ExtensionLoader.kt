@@ -12,18 +12,47 @@ import java.util.zip.ZipFile
 import tsunagu.novel.NovelPluginLoader
 import javax.xml.parsers.DocumentBuilderFactory
 
-data class LoadedExtension(
+internal data class LoadedExtension(
     val packageName: String,
     val source: Any,
     val classLoader: ClassLoader,
     val contentType: ContentType,
-)
+    // Factory extensions register one source per language. Keep all variants alive
+    // under the same classloader so chapter/page requests can select the exact source ID.
+    val sources: List<Any> = listOf(source),
+    // Local ID used for registry, RPC routing, and isolated storage. The package
+    // declared inside the APK remains packageName and may collide across repositories.
+    val runtimeId: String = packageName,
+) {
+    fun forSourceId(sourceId: Long): LoadedExtension? {
+        val match = sources.firstOrNull { sourceIdOf(it) == sourceId } ?: return null
+        return copy(source = match)
+    }
+
+    private fun sourceIdOf(source: Any): Long = when (source) {
+        is Source -> source.id
+        is AnimeSource -> source.id
+        else -> 0L
+    }
+}
 
 class ExtensionLoadException(message: String) : Exception(message)
 
-// Multi-language extensions register one Source per language; index 0 would be whichever sorts first.
-private fun List<Source>.pickPreferredLang(): Source? = find { it.lang == "en" } ?: firstOrNull()
-private fun List<AnimeSource>.pickPreferredLang(): AnimeSource? = find { it.lang == "en" } ?: firstOrNull()
+internal fun <T> withClassLoaderCleanup(
+    classLoader: java.net.URLClassLoader,
+    block: () -> T,
+): T =
+    try {
+        block()
+    } catch (failure: Throwable) {
+        runCatching { classLoader.close() }
+        throw failure
+    }
+
+// Preserve every language variant while keeping English (or the first source) as the
+// backwards-compatible default for callers that still address an extension by package name.
+private fun List<Source>.preferredLang(): Source? = find { it.lang.equals("en", ignoreCase = true) } ?: firstOrNull()
+private fun List<AnimeSource>.preferredLang(): AnimeSource? = find { it.lang.equals("en", ignoreCase = true) } ?: firstOrNull()
 
 object ExtensionLoader {
     private val SOURCE_CLASS_KEYS = listOf(
@@ -48,11 +77,10 @@ object ExtensionLoader {
                 return doc.documentElement.getAttribute("package")
             }
         }
-        val apk = ApkFile(file)
-        return apk.apkMeta.packageName
+        return ApkFile(file).use { apk -> apk.apkMeta.packageName }
     }
 
-    fun load(file: File): LoadedExtension {
+    internal fun load(file: File): LoadedExtension {
         if (file.extension == "js") {
             return NovelPluginLoader.load(file)
         }
@@ -75,42 +103,58 @@ object ExtensionLoader {
             }
             jarFile = file
         } else {
-            val apk = ApkFile(file)
-            packageName = apk.apkMeta.packageName
-
-            val dbFactory = DocumentBuilderFactory.newInstance()
-            val dBuilder = dbFactory.newDocumentBuilder()
-            val doc = apk.manifestXml.byteInputStream().use { dBuilder.parse(it) }
-
-            className = sourceClassName(doc, packageName)
-
+            val (apkPackageName, apkClassName) = ApkFile(file).use { apk ->
+                val packageName = apk.apkMeta.packageName
+                val dbFactory = DocumentBuilderFactory.newInstance()
+                val dBuilder = dbFactory.newDocumentBuilder()
+                val doc = apk.manifestXml.byteInputStream().use { dBuilder.parse(it) }
+                packageName to sourceClassName(doc, packageName)
+            }
+            packageName = apkPackageName
+            className = apkClassName
             jarFile = Dex2JarConverter.convert(file)
         }
 
         val classLoader = ChildFirstURLClassLoader(arrayOf(jarFile.toURI().toURL()), javaClass.classLoader)
 
-        val clazz = classLoader.loadClass(className)
-        val instance = clazz.getDeclaredConstructor().newInstance()
+        return withClassLoaderCleanup(classLoader) {
+            val clazz = classLoader.loadClass(className)
+            val instance = clazz.getDeclaredConstructor().newInstance()
 
-        val source: Any = when (instance) {
-            is Source -> instance
-            is SourceFactory -> instance.createSources().pickPreferredLang()
-                ?: throw ExtensionLoadException("$className is a SourceFactory but createSources() returned nothing")
-            is AnimeSource -> instance
-            is AnimeSourceFactory -> instance.createSources().pickPreferredLang()
-                ?: throw ExtensionLoadException("$className is an AnimeSourceFactory but createSources() returned nothing")
-            else -> throw ExtensionLoadException(
-                "$className does not implement eu.kanade.tachiyomi.source.Source, SourceFactory, " +
-                    "eu.kanade.tachiyomi.animesource.AnimeSource, or AnimeSourceFactory " +
-                    "(loaded as ${instance.javaClass.name} — check for a duplicate/stub definition " +
-                    "of eu.kanade.tachiyomi.source.Source on the classpath)",
-            )
+            val sources: List<Any> = when (instance) {
+                is Source -> listOf(instance)
+                is SourceFactory -> {
+                    val created = instance.createSources().distinctBy { it.id }
+                    if (created.isEmpty()) throw ExtensionLoadException("$className is a SourceFactory but createSources() returned nothing")
+                    created
+                }
+                is AnimeSource -> listOf(instance)
+                is AnimeSourceFactory -> {
+                    val created = instance.createSources().distinctBy { it.id }
+                    if (created.isEmpty()) throw ExtensionLoadException("$className is an AnimeSourceFactory but createSources() returned nothing")
+                    created
+                }
+                else -> throw ExtensionLoadException(
+                    "$className does not implement eu.kanade.tachiyomi.source.Source, SourceFactory, " +
+                        "eu.kanade.tachiyomi.animesource.AnimeSource, or AnimeSourceFactory " +
+                        "(loaded as ${instance.javaClass.name} — check for a duplicate/stub definition " +
+                        "of eu.kanade.tachiyomi.source.Source on the classpath)",
+                )
+            }
+
+            val preferred = when (instance) {
+                is SourceFactory -> (sources.filterIsInstance<Source>().preferredLang())
+                is AnimeSourceFactory -> (sources.filterIsInstance<AnimeSource>().preferredLang())
+                else -> sources.firstOrNull()
+            } ?: throw ExtensionLoadException("$className did not register a supported source")
+
+            // Keep the compatibility default deterministic while retaining every language variant.
+            val orderedSources = listOf(preferred) + sources.filterNot { it === preferred }
+            val contentType = ContentTypeClassifier.classify(preferred.javaClass)
+                ?: throw ExtensionLoadException("could not classify content type for $className")
+
+            LoadedExtension(packageName, preferred, classLoader, contentType, orderedSources)
         }
-
-        val contentType = ContentTypeClassifier.classify(source.javaClass)
-            ?: throw ExtensionLoadException("could not classify content type for $className")
-
-        return LoadedExtension(packageName, source, classLoader, contentType)
     }
 
     private fun sourceClassName(doc: org.w3c.dom.Document, packageName: String): String {

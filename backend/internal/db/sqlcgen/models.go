@@ -79,8 +79,23 @@ type Download struct {
 	CompletedAt     sql.NullTime    `json:"completed_at"`
 }
 
+type ExtensionSourceVariant struct {
+	RepositoryKey   sql.NullString `json:"repository_key"`
+	PackageName     string         `json:"package_name"`
+	SourceID        int64          `json:"source_id"`
+	ExtensionID     sql.NullInt64  `json:"extension_id"`
+	Name            string         `json:"name"`
+	Lang            string         `json:"lang"`
+	IconUrl         sql.NullString `json:"icon_url"`
+	ContentType     string         `json:"content_type"`
+	SupportsLatest  bool           `json:"supports_latest"`
+	BaseUrl         string         `json:"base_url"`
+	IsPreferred     bool           `json:"is_preferred"`
+	Available       bool           `json:"available"`
+}
 type Extension struct {
 	ID               int64          `json:"id"`
+	RuntimeID        string         `json:"-"` // Hydrated only when the active SQLite schema has runtime_id.
 	RepositoryID     int64          `json:"repository_id"`
 	PackageName      string         `json:"package_name"`
 	Name             string         `json:"name"`
@@ -180,6 +195,7 @@ type MediaSource struct {
 	AddedAt            time.Time      `json:"added_at"`
 	ChaptersSyncedAt   sql.NullTime   `json:"chapters_synced_at"`
 	ExtensionRemovedAt sql.NullTime   `json:"extension_removed_at"`
+	LegacySourceID     sql.NullInt64  `json:"legacy_source_id"`
 }
 
 type MediaSyncAlias struct {

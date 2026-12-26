@@ -11,7 +11,10 @@ type MediaSource {
   kind: String!
   "Null once the extension's repository is removed; the source comes back if it is re-added."
   extensionId: ID
+  sourceId: ID
   extensionName: String!
+  extensionIconUrl: String
+  extensionLang: String
   packageName: String!
   externalId: String!
   "What the source says about the entry."

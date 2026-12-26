@@ -14,6 +14,11 @@ RETURNING *;
 -- name: UpdateMediaBare :one
 UPDATE media SET
     title = COALESCE(NULLIF(sqlc.arg('title'), ''), title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND sqlc.narg('cover_path') IS NOT NULL
+         AND sqlc.narg('cover_path') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(sqlc.narg('cover_path'), cover_path)
 WHERE id = sqlc.arg('id')
 RETURNING *;
@@ -21,6 +26,11 @@ RETURNING *;
 -- name: UpdateMediaDetails :one
 UPDATE media SET
     title       = COALESCE(NULLIF(sqlc.arg('title'), ''),       title),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND NULLIF(sqlc.narg('cover_path'), '') IS NOT NULL
+         AND NULLIF(sqlc.narg('cover_path'), '') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path  = COALESCE(NULLIF(sqlc.narg('cover_path'), ''),  cover_path),
     description = COALESCE(NULLIF(sqlc.narg('description'), ''), description),
     status      = COALESCE(NULLIF(sqlc.narg('status'), ''),      status),
@@ -34,10 +44,35 @@ RETURNING *;
 
 SELECT * FROM media WHERE id = ?;
 
+-- name: GetMediaByExtensionID :one
+-- Resolve through the selected local extension row and enforce the same
+-- repository provenance as GetMediaSourceByExtensionID.
+SELECT m.* FROM media m
+JOIN media_sources s ON s.media_id = m.id
+JOIN extensions e ON e.id = ? AND e.package_name = s.package_name
+JOIN repositories r ON r.id = e.repository_id
+WHERE s.kind = 'extension' AND s.extension_id = e.id AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (
+      s.repository_key IS NULL
+      OR s.repository_key = r.repository_key
+      OR (r.index_url = 'local:sideload' AND e.apk_url != '')
+  )
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1;
+
 -- name: GetMediaBySource :one
--- The title a source's entry belongs to, whether or not it is the title's active source.
+-- Legacy package/source lookup retained for imports and old backup callers.
 SELECT m.* FROM media m JOIN media_sources s ON s.media_id = m.id
-WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?;
+WHERE s.kind = 'extension' AND s.package_name = ? AND s.external_id = ?
+  AND (? = 0 OR s.legacy_source_id = ? OR s.legacy_source_id IS NULL)
+  AND (SELECT COUNT(*) FROM extensions candidate WHERE candidate.package_name = s.package_name) = 1
+ORDER BY CASE WHEN s.legacy_source_id = ? THEN 0
+              WHEN s.legacy_source_id IS NULL THEN 1 ELSE 2 END,
+         s.priority, s.id
+LIMIT 1;
 
 -- name: ListMediaByIDs :many
 SELECT * FROM media WHERE id IN (sqlc.slice('ids'));
@@ -122,9 +157,14 @@ RETURNING *;
 
 -- name: UpdateSourcelessMedia :one
 UPDATE media SET
-    title = ?,
+    title = sqlc.arg('title'),
+    cover_local_path = CASE
+        WHEN (cover_override IS NULL OR cover_override = '')
+         AND sqlc.narg('cover_path') IS NOT NULL
+         AND sqlc.narg('cover_path') IS NOT cover_path
+        THEN NULL ELSE cover_local_path END,
     cover_path = COALESCE(sqlc.narg('cover_path'), cover_path)
-WHERE id = ?
+WHERE id = sqlc.arg('id')
 RETURNING *;
 
 -- name: UpdateLocalMedia :one
@@ -158,3 +198,17 @@ DELETE FROM media WHERE id IN (
     LIMIT 500
 )
 RETURNING id;
+
+
+-- name: UpdateMetadataCoverPath :exec
+-- A metadata-derived cover may be refreshed, but never replace an explicit
+-- source cover or a user-selected override.
+UPDATE media
+SET cover_path = NULLIF(sqlc.arg('cover_path'), ''),
+    cover_local_path = CASE
+        WHEN sqlc.arg('clear_local_cache') THEN NULL
+        ELSE cover_local_path
+    END
+WHERE id = sqlc.arg('id')
+  AND (cover_override IS NULL OR cover_override = '')
+  AND (cover_path IS NULL OR cover_path = '' OR cover_path = sqlc.arg('previous_cover_path'));

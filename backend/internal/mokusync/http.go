@@ -73,8 +73,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == previewPath && r.Method == http.MethodPost:
 		h.preview(w, r)
 	case r.URL.Path == helloPath && r.Method == http.MethodGet:
-		// The node is already public in the header and the mDNS advert; this just gives probes a 200.
-		writeJSON(w, r, map[string]string{"node": h.E.node})
+		// Only public protocol metadata is exposed here; credentials and library state stay private.
+		writeJSON(w, r, h.E.Hello())
 	case r.URL.Path == "/api/sync/v1/pairing-code" && r.Method == http.MethodPost:
 		h.pairingCode(w, r)
 	case r.URL.Path == "/api/sync/v1/connect" && r.Method == http.MethodPost:
@@ -107,6 +107,10 @@ func (h *Handler) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.E.Serve(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, ErrPeerUpgradeRequired) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -393,6 +397,41 @@ type HTTPPeer struct {
 	Node string
 }
 
+func (p HTTPPeer) Hello(ctx context.Context) (PeerHello, error) {
+	var hello PeerHello
+	client := p.Client
+	if client == nil {
+		client = defaultClient
+	}
+	url := strings.TrimRight(p.Address, "/") + PeerPrefix + "hello"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return hello, err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return hello, explainDial(url, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		if res.StatusCode == http.StatusNotFound {
+			return hello, fmt.Errorf("%w: peer does not expose capability discovery", ErrPeerUpgradeRequired)
+		}
+		return hello, fmt.Errorf("peer hello %s: %s", res.Status, strings.TrimSpace(string(msg)))
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&hello); err != nil {
+		return hello, fmt.Errorf("decode peer hello: %w", err)
+	}
+	if p.Node != "" && hello.Node != "" && hello.Node != p.Node {
+		return hello, errWrongDevice
+	}
+	if p.Node != "" && hello.Node == "" && res.Header.Get(nodeHeader) != p.Node {
+		return hello, errWrongDevice
+	}
+	return hello, nil
+}
+
 func (p HTTPPeer) Exchange(ctx context.Context, req ExchangeRequest) (ExchangeResponse, error) {
 	var resp ExchangeResponse
 	err := postJSON(ctx, p.Client, strings.TrimRight(p.Address, "/")+exchangePath, p.Token, req, &resp, p.Node)
@@ -440,6 +479,10 @@ func postJSON(ctx context.Context, client *http.Client, url, token string, body,
 	}
 	if res.StatusCode == http.StatusUnauthorized && token != "" {
 		return errUnauthorized
+	}
+	if res.StatusCode == http.StatusConflict {
+		msg, _ := io.ReadAll(io.LimitReader(rd, 4096))
+		return fmt.Errorf("%w: %s", ErrPeerUpgradeRequired, strings.TrimSpace(string(msg)))
 	}
 	if res.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(rd, 4096))
