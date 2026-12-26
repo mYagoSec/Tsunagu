@@ -430,6 +430,7 @@ func TestResolveExtensionByIDDisambiguatesSharedPackageNames(t *testing.T) {
 		supports_latest BOOLEAN NOT NULL,
 		base_url TEXT NOT NULL,
 		is_preferred BOOLEAN NOT NULL DEFAULT FALSE,
+		available BOOLEAN NOT NULL DEFAULT TRUE,
 		PRIMARY KEY(repository_key, package_name, source_id)
 	)`); err != nil {
 		t.Fatalf("create repository-scoped source variants schema: %v", err)
