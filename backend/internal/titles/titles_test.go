@@ -193,6 +193,61 @@ func TestLanguageVariantsOfOnePackageKeepDistinctChapterRoutes(t *testing.T) {
 	}
 }
 
+
+func TestAttachPersistsExplicitLanguageVariantOnLegacySourceRows(t *testing.T) {
+	for _, crossTitle := range []bool{false, true} {
+		name := "same title"
+		if crossTitle {
+			name = "source from another title"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			base := f.exts["src.a"] // legacy row with no variant ID
+			original, originalSource, err := f.store.ForSource(f.ctx, titles.Listing{
+				Extension: base, ExternalID: "/language-work", Title: "Language Work",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.chapters(originalSource, 1, 2)
+
+			target := original
+			if crossTitle {
+				target, _ = f.title("src.b", "/other-work", "Other Work", 7)
+			}
+			portuguese := base
+			portuguese.SourceID = 22002
+			attached, err := f.store.Attach(f.ctx, target.ID, titles.Listing{
+				Extension: portuguese, ExternalID: "/language-work", Title: "Language Work",
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if attached.MediaID != target.ID {
+				t.Fatalf("attached source media ID = %d, want target %d", attached.MediaID, target.ID)
+			}
+			if attached.ID != originalSource.ID {
+				t.Fatalf("attached source ID = %d, want existing legacy source %d", attached.ID, originalSource.ID)
+			}
+			if !attached.LegacySourceID.Valid || attached.LegacySourceID.Int64 != portuguese.SourceID {
+				t.Fatalf("legacy source ID = %+v, want selected PT-BR variant %d", attached.LegacySourceID, portuguese.SourceID)
+			}
+
+			resolved, err := f.q.GetMediaSourceByExtensionID(f.ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+				ExtensionID: portuguese.ID,
+				ExternalID: "/language-work",
+				LegacySourceID: portuguese.SourceID,
+			})
+			if err != nil {
+				t.Fatalf("resolve attached language variant: %v", err)
+			}
+			if resolved.ID != originalSource.ID || !resolved.LegacySourceID.Valid || resolved.LegacySourceID.Int64 != portuguese.SourceID {
+				t.Fatalf("resolved source = %+v; want exact PT-BR source row %d", resolved, originalSource.ID)
+			}
+		})
+	}
+}
+
 func TestMissingLanguageVariantKeepsItsSourceMetadata(t *testing.T) {
 	f := newFixture(t)
 	ext := f.exts["src.a"]
