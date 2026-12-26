@@ -80,19 +80,19 @@ type Download struct {
 }
 
 type ExtensionSourceVariant struct {
-	RepositoryKey  sql.NullString `json:"repository_key"`
-    PackageName   string         `json:"package_name"`
-    SourceID      int64          `json:"source_id"`
-    ExtensionID   sql.NullInt64  `json:"extension_id"`
-    Name          string         `json:"name"`
-    Lang          string         `json:"lang"`
-    IconUrl       sql.NullString `json:"icon_url"`
-    ContentType   string         `json:"content_type"`
-    SupportsLatest bool          `json:"supports_latest"`
-    BaseUrl       string         `json:"base_url"`
-    IsPreferred   bool           `json:"is_preferred"`
+	RepositoryKey   sql.NullString `json:"repository_key"`
+	PackageName     string         `json:"package_name"`
+	SourceID        int64          `json:"source_id"`
+	ExtensionID     sql.NullInt64  `json:"extension_id"`
+	Name            string         `json:"name"`
+	Lang            string         `json:"lang"`
+	IconUrl         sql.NullString `json:"icon_url"`
+	ContentType     string         `json:"content_type"`
+	SupportsLatest  bool           `json:"supports_latest"`
+	BaseUrl         string         `json:"base_url"`
+	IsPreferred     bool           `json:"is_preferred"`
+	Available       bool           `json:"available"`
 }
-
 type Extension struct {
 	ID               int64          `json:"id"`
 	RuntimeID        string         `json:"-"` // Hydrated only when the active SQLite schema has runtime_id.

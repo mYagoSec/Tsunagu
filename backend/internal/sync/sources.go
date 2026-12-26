@@ -2,6 +2,8 @@ package sync
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -86,15 +88,25 @@ func (s *Syncer) extensionForSourceVariant(ctx context.Context, extensionID, sou
 	if err != nil {
 		return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", extensionID, err)
 	}
-	if sourceID == 0 || sourceID == ext.SourceID {
+	if sourceID == 0 {
 		return ext, nil
 	}
 	variant, err := s.q.GetExtensionSourceVariantByExtensionID(ctx, extensionID, sourceID)
 	if err != nil {
+		if sourceID == ext.SourceID && errors.Is(err, sql.ErrNoRows) {
+			// Legacy extension rows may predate the source-variant catalog.
+			return ext, nil
+		}
 		return sqlcgen.Extension{}, fmt.Errorf("lookup source variant for extension %d/source %d: %w", extensionID, sourceID, err)
 	}
 	if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != extensionID {
 		return sqlcgen.Extension{}, fmt.Errorf("source variant %d does not belong to extension %d", sourceID, extensionID)
+	}
+	if !variant.Available {
+		return sqlcgen.Extension{}, fmt.Errorf("source variant %d for extension %d is unavailable", sourceID, extensionID)
+	}
+	if sourceID == ext.SourceID {
+		return ext, nil
 	}
 	ext.SourceID = variant.SourceID
 	ext.Lang = variant.Lang

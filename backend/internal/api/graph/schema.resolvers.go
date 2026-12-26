@@ -1704,7 +1704,7 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 		for _, variant := range variants {
 			// The catalog retains unavailable variants for backup recovery; only advertise
 			// variants that currently belong to this installed extension.
-			if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != ext.ID || variant.SourceID == 0 {
+			if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != ext.ID || variant.SourceID == 0 || !variant.Available {
 				continue
 			}
 			item := toExtension(ext, r.MediaDir)
@@ -1716,8 +1716,9 @@ func (r *queryResolver) InstalledExtensions(ctx context.Context) ([]*model.Exten
 			out = append(out, item)
 			addedVariant = true
 		}
-		if !addedVariant {
-			// Keep legacy/sideloaded entries visible if the sandbox is unavailable.
+		if !addedVariant && len(variants) == 0 {
+			// Keep legacy entries visible when no variant catalog exists. A catalog
+			// containing only unavailable variants must not advertise a stale source.
 			out = append(out, toExtension(ext, r.MediaDir))
 		}
 	}

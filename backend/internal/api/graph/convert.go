@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -731,6 +732,9 @@ func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sq
 		if !variant.ExtensionID.Valid || variant.ExtensionID.Int64 != id {
 			return sqlcgen.Extension{}, fmt.Errorf("source variant %s/%d is not installed", ext.PackageName, sourceID)
 		}
+		if !variant.Available {
+			return sqlcgen.Extension{}, fmt.Errorf("source variant %s/%d is unavailable", ext.PackageName, sourceID)
+		}
 		ext.SourceID = variant.SourceID
 		ext.Lang = variant.Lang
 		ext.SupportsLatest = variant.SupportsLatest
@@ -741,6 +745,15 @@ func (r *Resolver) resolveExtension(ctx context.Context, extensionID string) (sq
 		ext, err := r.Q.GetExtension(ctx, id)
 		if err != nil {
 			return sqlcgen.Extension{}, fmt.Errorf("lookup extension %d: %w", id, err)
+		}
+		if ext.SourceID > 0 {
+			variant, variantErr := r.Q.GetExtensionSourceVariantByExtensionID(ctx, ext.ID, ext.SourceID)
+			if variantErr == nil && !variant.Available {
+				return sqlcgen.Extension{}, fmt.Errorf("preferred source variant %s/%d is unavailable", ext.PackageName, ext.SourceID)
+			}
+			if variantErr != nil && !errors.Is(variantErr, sql.ErrNoRows) {
+				return sqlcgen.Extension{}, fmt.Errorf("lookup preferred source variant %s/%d: %w", ext.PackageName, ext.SourceID, variantErr)
+			}
 		}
 		return ext, nil
 	}
