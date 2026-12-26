@@ -125,7 +125,14 @@ func ContainsLoadedExtension(loaded *sandboxv1.ExtensionList, runtimeID string) 
 		return false
 	}
 	for _, extension := range loaded.GetExtensions() {
-		if extension != nil && extension.GetId() == baseID && extension.GetSourceId() > 0 {
+		if extension == nil || extension.GetId() != baseID {
+			continue
+		}
+		// Novel plugins are JavaScript sources, not Tachiyomi catalogue sources.
+		// They legitimately expose sourceId=0; APK/JAR sources must still expose
+		// a positive source ID before the sandbox load is considered usable.
+		if extension.GetSourceId() > 0 ||
+			(extension.GetSourceId() == 0 && extension.GetContentType() == sandboxv1.ContentType_NOVEL) {
 			return true
 		}
 	}

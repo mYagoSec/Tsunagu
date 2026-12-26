@@ -1042,6 +1042,7 @@ class ExtensionServiceImpl(
         when (source) {
             is eu.kanade.tachiyomi.source.CatalogueSource -> source.lang
             is eu.kanade.tachiyomi.animesource.AnimeCatalogueSource -> source.lang
+            is NovelPlugin -> source.lang
             else -> "all"
         }
 
@@ -1049,6 +1050,7 @@ class ExtensionServiceImpl(
         when (source) {
             is eu.kanade.tachiyomi.source.Source -> source.name
             is eu.kanade.tachiyomi.animesource.AnimeSource -> source.name
+            is NovelPlugin -> source.name
             else -> null
         }
 

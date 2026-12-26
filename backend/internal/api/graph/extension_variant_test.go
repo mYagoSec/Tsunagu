@@ -71,6 +71,9 @@ func TestContainsLoadedExtension(t *testing.T) {
 		{Id: "ext-42", SourceId: 123, Lang: "en"},
 		{Id: "ext-42", SourceId: 0, Lang: "all"},
 		{Id: "ext-91", SourceId: 789, Lang: "en"},
+		{Id: "novel-pt", SourceId: 0, Lang: "pt-br", ContentType: sandboxv1.ContentType_NOVEL},
+		{Id: "manga-empty", SourceId: 0, Lang: "en", ContentType: sandboxv1.ContentType_MANGA},
+		{Id: "anime-empty", SourceId: 0, Lang: "en", ContentType: sandboxv1.ContentType_ANIME},
 		nil,
 	}}
 	if !sandbox.ContainsLoadedExtension(loaded, "ext-42") {
@@ -81,6 +84,15 @@ func TestContainsLoadedExtension(t *testing.T) {
 	}
 	if sandbox.ContainsLoadedExtension(loaded, "ext-99") {
 		t.Fatal("unknown runtime ID must not be considered loaded")
+	}
+	if !sandbox.ContainsLoadedExtension(loaded, "novel-pt") {
+		t.Fatal("NOVEL sourceId=0 must be considered loaded")
+	}
+	if sandbox.ContainsLoadedExtension(loaded, "manga-empty") {
+		t.Fatal("MANGA sourceId=0 must not be considered loaded")
+	}
+	if sandbox.ContainsLoadedExtension(loaded, "anime-empty") {
+		t.Fatal("ANIME sourceId=0 must not be considered loaded")
 	}
 	if sandbox.ContainsLoadedExtension(nil, "ext-42") {
 		t.Fatal("nil response must not be considered loaded")
