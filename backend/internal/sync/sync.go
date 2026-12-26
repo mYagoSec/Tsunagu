@@ -1292,6 +1292,27 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 }
 
 // ResolveMediaForExtension resolves an entry using a previously selected local extension row.
+func (s *Syncer) syncResolvedMediaSourceChapters(ctx context.Context, c *sandbox.Client, mediaID, extensionID, sourceID int64, externalID string) error {
+	src, err := s.q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
+		ExtensionID: extensionID,
+		ExternalID: externalID,
+		LegacySourceID: sourceID,
+	})
+	if err != nil {
+		return fmt.Errorf("get source %d/%s@%d for media %d: %w", extensionID, externalID, sourceID, mediaID, err)
+	}
+	if src.MediaID != mediaID {
+		return fmt.Errorf("source %d/%s@%d belongs to media %d, not %d", extensionID, externalID, sourceID, src.MediaID, mediaID)
+	}
+	if err := s.syncSourceChapters(ctx, c, src); err != nil {
+		return fmt.Errorf("sync chapters for source %d of media %d: %w", src.ID, mediaID, err)
+	}
+	return nil
+}
+
+// ResolveMediaForExtension resolves one exact extension variant. Chapter sync must
+// stay scoped to that source; SyncChapters intentionally uses the media's active
+// source and would silently replace the language variant the caller selected.
 func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client, ext sqlcgen.Extension, sourceID int64, sourceEntryID string, syncChapters bool) (sqlcgen.Medium, error) {
 	if sourceID == 0 {
 		sourceID = ext.SourceID
@@ -1312,8 +1333,8 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
 		if syncChapters {
-			if _, err := s.SyncChapters(ctx, c, existing.ID); err != nil {
-				return sqlcgen.Medium{}, fmt.Errorf("sync chapters for media %d: %w", existing.ID, err)
+			if err := s.syncResolvedMediaSourceChapters(ctx, c, existing.ID, ext.ID, sourceID, sourceEntryID); err != nil {
+				return sqlcgen.Medium{}, err
 			}
 		}
 		_ = s.q.TouchMediaViewed(ctx, existing.ID)
@@ -1329,8 +1350,8 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 		return sqlcgen.Medium{}, err
 	}
 	if syncChapters {
-		if _, err := s.SyncChapters(ctx, c, entry.ID); err != nil {
-			return sqlcgen.Medium{}, fmt.Errorf("sync chapters for media %d: %w", entry.ID, err)
+		if err := s.syncResolvedMediaSourceChapters(ctx, c, entry.ID, ext.ID, sourceID, sourceEntryID); err != nil {
+			return sqlcgen.Medium{}, err
 		}
 	}
 	_ = s.q.TouchMediaViewed(ctx, entry.ID)
