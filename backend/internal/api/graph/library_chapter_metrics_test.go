@@ -17,6 +17,14 @@ func TestLibraryChapterMetricsMatchExistingQueries(t *testing.T) {
 	defer conn.Close()
 
 	ctx := context.Background()
+	var metricIndexCount int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'index' AND name = 'idx_chapters_media_source_number'`).Scan(&metricIndexCount); err != nil {
+		t.Fatal(err)
+	}
+	if metricIndexCount != 1 {
+		t.Fatalf("active-source chapter metrics index count = %d, want 1", metricIndexCount)
+	}
 	insertMedia := func(externalID string) int64 {
 		t.Helper()
 		result, err := conn.ExecContext(ctx, `INSERT INTO media (external_id, content_type, title)
