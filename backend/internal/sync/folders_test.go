@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -40,9 +41,13 @@ func createFolderTestRows(t *testing.T, conn *sql.DB, ctx context.Context, added
 func TestAddMediaToFolderDoesNotRewriteExistingLibraryMembership(t *testing.T) {
 	s, ctx, conn := openFolderTestSyncer(t)
 	mediaID, folderID := createFolderTestRows(t, conn, ctx, "2026-12-26 00:00:00")
+	if _, err := conn.ExecContext(ctx, "CREATE TABLE library_write_audit (writes INTEGER NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO library_write_audit (writes) VALUES (0)"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.ExecContext(ctx, `
-		CREATE TABLE library_write_audit (writes INTEGER NOT NULL);
-		INSERT INTO library_write_audit (writes) VALUES (0);
 		CREATE TRIGGER audit_redundant_library_write
 		AFTER UPDATE OF added_at ON media
 		BEGIN
