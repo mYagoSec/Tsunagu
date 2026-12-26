@@ -1291,18 +1291,36 @@ func (s *Syncer) ResolveMediaForSource(ctx context.Context, c *sandbox.Client, p
 	return s.ResolveMediaForExtension(ctx, c, ext, sourceID, sourceEntryID, syncChapters)
 }
 
-// ResolveMediaForExtension resolves an entry using a previously selected local extension row.
-func (s *Syncer) syncResolvedMediaSourceChapters(ctx context.Context, c *sandbox.Client, mediaID, extensionID, sourceID int64, externalID string) error {
+// syncResolvedMediaSourceChapters syncs chapters from the exact selected source variant.
+// If a source row disappeared during an extension update, it reattaches that exact
+// identity to the already-resolved media instead of falling back to the active source.
+func (s *Syncer) syncResolvedMediaSourceChapters(ctx context.Context, c *sandbox.Client, mediaID int64, ext sqlcgen.Extension, sourceID int64, externalID string) error {
 	src, err := s.q.GetMediaSourceByExtensionID(ctx, sqlcgen.GetMediaSourceByExtensionIDParams{
-		ExtensionID: extensionID,
+		ExtensionID: ext.ID,
 		ExternalID: externalID,
 		LegacySourceID: sourceID,
 	})
-	if err != nil {
-		return fmt.Errorf("get source %d/%s@%d for media %d: %w", extensionID, externalID, sourceID, mediaID, err)
+	if errors.Is(err, sql.ErrNoRows) {
+		selected := ext
+		selected.SourceID = sourceID
+		details, detailsErr := c.GetDetails(ctx, RuntimeExtensionIDForExtension(selected, sourceID), externalID)
+		if detailsErr != nil {
+			return fmt.Errorf("restore source %d/%s@%d for media %d: fetch selected-variant details: %w", ext.ID, externalID, sourceID, mediaID, detailsErr)
+		}
+		attached, attachErr := s.titles.Attach(ctx, mediaID, listingFromDetails(selected, details), false)
+		if attachErr != nil {
+			return fmt.Errorf("restore source %d/%s@%d for media %d: attach selected variant: %w", ext.ID, externalID, sourceID, mediaID, attachErr)
+		}
+		if attached.MediaID != mediaID {
+			return fmt.Errorf("restore source %d/%s@%d resolved to media %d, expected %d", ext.ID, externalID, sourceID, attached.MediaID, mediaID)
+		}
+		src = attached
+		log.Printf("sync: restored missing source link extension=%d source=%d media=%d", ext.ID, sourceID, mediaID)
+	} else if err != nil {
+		return fmt.Errorf("get source %d/%s@%d for media %d: %w", ext.ID, externalID, sourceID, mediaID, err)
 	}
 	if src.MediaID != mediaID {
-		return fmt.Errorf("source %d/%s@%d belongs to media %d, not %d", extensionID, externalID, sourceID, src.MediaID, mediaID)
+		return fmt.Errorf("source %d/%s@%d belongs to media %d, not %d", ext.ID, externalID, sourceID, src.MediaID, mediaID)
 	}
 	if err := s.syncSourceChapters(ctx, c, src); err != nil {
 		return fmt.Errorf("sync chapters for source %d of media %d: %w", src.ID, mediaID, err)
@@ -1333,7 +1351,7 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 	})
 	if err == nil && existing.DetailsFetchedAt.Valid {
 		if syncChapters {
-			if err := s.syncResolvedMediaSourceChapters(ctx, c, existing.ID, ext.ID, sourceID, sourceEntryID); err != nil {
+			if err := s.syncResolvedMediaSourceChapters(ctx, c, existing.ID, ext, sourceID, sourceEntryID); err != nil {
 				return sqlcgen.Medium{}, err
 			}
 		}
@@ -1350,7 +1368,7 @@ func (s *Syncer) ResolveMediaForExtension(ctx context.Context, c *sandbox.Client
 		return sqlcgen.Medium{}, err
 	}
 	if syncChapters {
-		if err := s.syncResolvedMediaSourceChapters(ctx, c, entry.ID, ext.ID, sourceID, sourceEntryID); err != nil {
+		if err := s.syncResolvedMediaSourceChapters(ctx, c, entry.ID, ext, sourceID, sourceEntryID); err != nil {
 			return sqlcgen.Medium{}, err
 		}
 	}
