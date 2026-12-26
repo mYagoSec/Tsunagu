@@ -4537,3 +4537,30 @@ No perfil isolado Moku Test, sem reset/import/export e sem tocar no perfil princ
 - O código e CI estão verdes, mas ainda falta teste manual do comportamento real no Windows/Moku Test, especialmente Xcomic PT-BR, MangaBowl PT-BR, novels, scroll longo, rotação/ambiente Home e as duas novas opções do leitor.
 - Não declarar a divergência de idioma aceita só pela label PT-BR: confirmar nomes/números dos capítulos e páginas realmente servidos pelo source PT-BR.
 - Não iniciar repository isolation nem o roadmap Chapters antes dessa rodada manual. Não alterar perfil Moku normal nem dados do Suwayomi.
+
+## Correção final de idioma em registros legacy: detalhes e inventário (26/12/2026)
+
+### Diagnóstico complementar
+- Mesmo após o reparo do SourceID no caminho de attach/migração, a abertura de uma obra já hidratada podia retornar imediatamente os metadados antigos. ResolveMediaForExtension encontrava DetailsFetchedAt preenchido e devolvia a ficha armazenada sem consultar os detalhes da variante explicitamente selecionada.
+- Em registros legacy sem legacy_source_id, isso permitia que a UI e os capítulos usassem PT-BR enquanto título, sinopse e demais detalhes permaneciam em inglês.
+
+### Moku
+- preferredLegacySourceLanguage aplica a prioridade de idioma configurada somente quando há exatamente uma variante instalada correspondente ao mesmo pacote/extension row; rotas @variant permanecem autoritativas. Pacotes ausentes ou candidatos ambíguos não são adivinhados.
+- buildChapterSourceRequests conserva a fonte legacy sem SourceID como referência do cache, mas invalida o timestamp para sincronizar o inventário pela variante exata quando uma variante é inferida/selecionada.
+- SeriesDetail resolve novamente os metadados uma vez pela variante inferida quando uma rota antiga de biblioteca ainda usa o ID-base. O resultado corrigido também é gravado na chave de cache da rota-base.
+- MediaPreview aplica a mesma inferência e só faz a resolução adicional quando o ID da variante escolhida difere do ID-base. Não força uma consulta extra quando a variante padrão já é a escolhida.
+- Testes novos cobrem rota PT-BR explícita sobre fonte legacy não identificada, inferência pela preferência e escolha segura quando há ambiguidade.
+
+### Tsunagu
+- No caminho rápido de ResolveMediaForExtension, quando a obra já tem detalhes e a fonte ainda não guarda legacy_source_id, o backend consulta a identidade preferida real da extensão. Só se a rota selecionou uma variante não padrão ele chama GetDetails com o runtime ID exato.
+- upsertEntryFromDetails atualiza a listagem da fonte e persiste o SourceID selecionado pela rotina existente de titles.ForSource. Para a próxima abertura, a identidade já está registrada e o fast path não repete a busca remota de detalhes.
+- A atualização de detalhes permanece anterior ao sync dos capítulos; assim, o mesmo caminho de variante fornece ficha e inventário. A variante padrão e fontes já identificadas preservam o cache.
+- Testes cobrem a condição de refresh somente para registro legacy sem identidade e a atualização de título/sinopse PT-BR na mesma linha de fonte, sem duplicar a obra.
+
+### CI, commits e entrega
+- Moku code/cache: 4bdcb0630bb96a427686d235f08c8a5eeeffe758; validação 51980748302 success (Svelte/TypeScript, traduções, testes unitários e build frontend).
+- Moku workflow: 2662119c9abefe372b49fd06ec1d8473390545d2 torna o Windows Test Installer exclusivamente workflow_dispatch; a validação automática continua no push. Run 51980927200 success nesse commit.
+- Moku preview: otimização c0af4854656e5b4e7a53ef34e8bcffc365fa6b6b remove a resolução extra quando a variante selecionada já é a default; validação 51986302371 estava em execução no último checkpoint.
+- Tsunagu: 8c67c572408c0d67c6c5b57cf79ba740082d83af; CI push 51980507635 e PR 51980514278 success, incluindo backend build/vet/test, cross-compile e sandbox Gradle.
+- O workflow antigo disparou automaticamente um Windows Test Installer (51980748268) no commit 4bdcb06, antes de o gatilho ser mudado para manual; ele terminou success, mas o artefato não foi baixado, inspecionado nem distribuído. Não é entrega desta revisão nem motivo para instalar.
+- Não preparar outro Setup nesta etapa. A validação funcional final continua manual no Moku Test: confirmar em Xcomic e MangaBowl PT-BR que título/sinopse, nomes/numeração e páginas/imagens pertencem à variante PT-BR; reabrir a mesma obra para confirmar que a ficha e o inventário corrigidos são reutilizados sem nova busca remota.
