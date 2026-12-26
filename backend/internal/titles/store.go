@@ -156,6 +156,18 @@ func (s *Store) ForSources(ctx context.Context, listings []Listing) ([]Found, er
 	return out, err
 }
 
+func sourceIdentityNeedsUpdate(existing sqlcgen.MediaSource, extension sqlcgen.Extension) bool {
+	if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != extension.ID {
+		return true
+	}
+	// An imported/legacy source can already point to this extension row while
+	// lacking the language-specific source ID. Persist the explicit variant
+	// before chapter synchronization, or the backend will use the preferred
+	// variant (commonly English) for the newly selected Portuguese source.
+	return extension.SourceID > 0 &&
+		(!existing.LegacySourceID.Valid || existing.LegacySourceID.Int64 != extension.SourceID)
+}
+
 func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool) (src sqlcgen.MediaSource, err error) {
 	err = s.tx(ctx, "Attach", func(tx *sql.Tx, q *sqlcgen.Queries) error {
 		title, err := q.GetMedia(ctx, mediaID)
@@ -175,7 +187,7 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 		}
 		switch {
 		case err == nil && existing.MediaID == mediaID:
-			if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != l.Extension.ID {
+			if sourceIdentityNeedsUpdate(existing, l.Extension) {
 				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
 					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
 					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
@@ -189,7 +201,7 @@ func (s *Store) Attach(ctx context.Context, mediaID int64, l Listing, force bool
 			src = existing
 			return nil
 		case err == nil:
-			if !existing.ExtensionID.Valid || existing.ExtensionID.Int64 != l.Extension.ID {
+			if sourceIdentityNeedsUpdate(existing, l.Extension) {
 				existing, err = q.UpdateMediaSourceListing(ctx, sqlcgen.UpdateMediaSourceListingParams{
 					ExtensionID: sql.NullInt64{Int64: l.Extension.ID, Valid: true},
 					ExtensionName: l.Extension.Name, PackageName: l.Extension.PackageName,
